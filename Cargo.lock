@@ -1188,6 +1188,7 @@ name = "gnom3d-artnet"
 version = "0.4.0"
 dependencies = [
  "gnom3d-core",
+ "serde_json",
 ]
 
 [[package]]
