@@ -8,8 +8,10 @@ use eframe::egui::{self, Color32, Key, KeyboardShortcut, Modifiers, RichText, Se
 use eframe::egui_wgpu;
 use glam::{EulerRot, Quat, Vec2, Vec3};
 use gnom3d_artnet::discovery::{self, NodeStatus};
+use gnom3d_artnet::ltc::{self, LtcReceiver};
+use gnom3d_artnet::mtc::{self, MidiReceiver};
 use gnom3d_artnet::recording::{self, Player, Recorder};
-use gnom3d_artnet::{InputState, Merge, Protocol, Receiver};
+use gnom3d_artnet::{InputState, Merge, Protocol, Receiver, TimeCodeSource};
 use gnom3d_core::arrange::{self, Axis};
 use gnom3d_core::camera::Camera;
 use gnom3d_core::command::Command;
@@ -134,10 +136,92 @@ struct Playback {
     name: String,
 }
 
+/// External timecode source state (Art-Net by default; MIDI/audio open only when chosen).
+struct TimeCodeInput {
+    source: TimeCodeSource,
+    midi_ports: Option<Result<Vec<String>, String>>,
+    midi_selected: Option<String>,
+    midi: Option<Result<MidiReceiver, String>>,
+    audio_devices: Option<Result<Vec<String>, String>>,
+    audio_selected: Option<String>,
+    ltc: Option<Result<LtcReceiver, String>>,
+}
+
+impl Default for TimeCodeInput {
+    fn default() -> Self {
+        Self {
+            source: TimeCodeSource::ArtNet,
+            midi_ports: None,
+            midi_selected: None,
+            midi: None,
+            audio_devices: None,
+            audio_selected: None,
+            ltc: None,
+        }
+    }
+}
+
+impl TimeCodeInput {
+    fn set_source(&mut self, source: TimeCodeSource, state: &Arc<Mutex<InputState>>) {
+        if self.source == source {
+            return;
+        }
+        // Close any previously opened MIDI/audio device immediately.
+        self.midi = None;
+        self.midi_selected = None;
+        self.ltc = None;
+        self.audio_selected = None;
+        self.source = source;
+        if let Ok(mut s) = state.lock() {
+            s.set_timecode_source(source);
+        }
+        match source {
+            TimeCodeSource::Midi => self.refresh_midi_ports(),
+            TimeCodeSource::Ltc => self.refresh_audio_devices(),
+            TimeCodeSource::ArtNet | TimeCodeSource::None => {}
+        }
+    }
+
+    fn refresh_midi_ports(&mut self) {
+        self.midi_ports = Some(mtc::list_ports());
+    }
+
+    fn refresh_audio_devices(&mut self) {
+        self.audio_devices = Some(ltc::list_input_devices());
+    }
+
+    fn select_midi_port(&mut self, port: Option<String>, state: &Arc<Mutex<InputState>>) {
+        self.midi = None;
+        self.midi_selected = port.clone();
+        if let Ok(mut s) = state.lock() {
+            s.timecode = None;
+        }
+        if let Some(name) = port {
+            self.midi = Some(MidiReceiver::open(&name, state.clone()));
+        }
+    }
+
+    fn select_audio_device(&mut self, device: Option<String>, state: &Arc<Mutex<InputState>>) {
+        self.ltc = None;
+        self.audio_selected = device.clone();
+        if let Ok(mut s) = state.lock() {
+            s.timecode = None;
+        }
+        if let Some(name) = device {
+            self.ltc = Some(LtcReceiver::open(&name, state.clone()));
+        }
+    }
+
+    fn listening(&self) -> bool {
+        matches!(self.midi, Some(Ok(_))) || matches!(self.ltc, Some(Ok(_)))
+    }
+}
+
 struct Input {
     state: Arc<Mutex<InputState>>,
     artnet: Option<Result<Receiver, String>>,
     sacn: Option<Result<Receiver, String>>,
+    timecode: TimeCodeInput,
 }
 
 impl Input {
@@ -148,7 +232,12 @@ impl Input {
 
     fn new() -> Self {
         let state = Arc::default();
-        Self { artnet: Some(Self::listen(Protocol::ArtNet, &state)), sacn: Some(Self::listen(Protocol::Sacn, &state)), state }
+        Self {
+            artnet: Some(Self::listen(Protocol::ArtNet, &state)),
+            sacn: Some(Self::listen(Protocol::Sacn, &state)),
+            timecode: TimeCodeInput::default(),
+            state,
+        }
     }
 
     fn slot(&mut self, p: Protocol) -> &mut Option<Result<Receiver, String>> {
@@ -1175,9 +1264,9 @@ impl App {
                     theme::badge(ui, "GRABACIÓN", WARN).on_hover_text(format!("Reproduciendo {} en lugar de la red", pb.name));
                 }
                 let st = self.input.snapshot();
-                if let Some((tc, _)) = st.timecode.filter(|(_, at)| at.elapsed() < Duration::from_secs(2)) {
-                    ui.label(RichText::new(format!("TC {tc}")).monospace().color(theme::TEXT))
-                        .on_hover_text(format!("Timecode de la consola (ArtTimeCode, {})", tc.rate()));
+                if let Some((tc, src, _)) = st.timecode.filter(|(_, _, at)| at.elapsed() < Duration::from_secs(2)) {
+                    ui.label(RichText::new(format!("TC {} {tc}", src.label())).monospace().color(theme::TEXT))
+                        .on_hover_text(format!("Timecode por {} ({})", src.label(), tc.rate()));
                 }
                 for p in [Protocol::Sacn, Protocol::ArtNet] {
                     let live = st.universe_ids().filter(|&u| st.sources(u).iter().any(|s| s.protocol == p && s.is_live())).count();
@@ -1911,6 +2000,159 @@ impl App {
         }
     }
 
+    fn timecode_section(&mut self, ui: &mut egui::Ui) {
+        let mut source = self.input.timecode.source;
+        let options = [
+            (TimeCodeSource::ArtNet, "Art-Net", "ArtTimeCode en el puerto UDP 6454"),
+            (TimeCodeSource::Midi, "MIDI", "MIDI Time Code (MTC) desde un puerto MIDI"),
+            (TimeCodeSource::Ltc, "LTC", "Timecode de audio SMPTE (LTC)"),
+            (TimeCodeSource::None, "Ninguno", "Sin recepción de timecode"),
+        ];
+        if theme::segmented(ui, &mut source, &options) {
+            let state = self.input.state.clone();
+            self.input.timecode.set_source(source, &state);
+        }
+
+        let state = self.input.state.clone();
+        match source {
+            TimeCodeSource::ArtNet => {
+                if !matches!(self.input.artnet, Some(Ok(_))) {
+                    theme::hint(ui, "Activa Art-Net en Entradas para recibir ArtTimeCode en UDP 6454.");
+                }
+            }
+            TimeCodeSource::Midi => {
+                let mut pick: Option<Option<String>> = None;
+                let refresh = match self.input.timecode.midi_ports.clone() {
+                    Some(Ok(ports)) if ports.is_empty() => {
+                        theme::warn(ui, "No se detecta ningún puerto MIDI de entrada.");
+                        let r = ui.button("Actualizar puertos").clicked();
+                        theme::hint(ui, "Conecta una interfaz o puerto MIDI virtual y pulsa «Actualizar puertos».");
+                        r
+                    }
+                    Some(Ok(ports)) => {
+                        let cur = self.input.timecode.midi_selected.clone();
+                        let selected = cur.as_deref().unwrap_or("Sin seleccionar");
+                        theme::props(ui, "tc-midi", |ui| {
+                            theme::prop(ui, "Puerto", |ui| {
+                                let mut next = cur.clone();
+                                let cb = egui::ComboBox::from_id_salt("tc-midi-port")
+                                    .width(190.0)
+                                    .truncate()
+                                    .selected_text(selected)
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(&mut next, None, "Sin seleccionar");
+                                        for p in &ports {
+                                            ui.selectable_value(&mut next, Some(p.clone()), p);
+                                        }
+                                    });
+                                if let Some(full) = &cur {
+                                    cb.response.on_hover_text(full);
+                                }
+                                if next != cur {
+                                    pick = Some(next);
+                                }
+                            });
+                        });
+                        ui.small_button("Actualizar puertos").clicked()
+                    }
+                    Some(Err(e)) => {
+                        theme::warn(ui, &e);
+                        ui.button("Reintentar").clicked()
+                    }
+                    None => true,
+                };
+                if refresh {
+                    self.input.timecode.refresh_midi_ports();
+                }
+                if let Some(port) = pick {
+                    self.input.timecode.select_midi_port(port, &state);
+                }
+                if let Some(Err(e)) = &self.input.timecode.midi {
+                    theme::warn(ui, e);
+                }
+            }
+            TimeCodeSource::Ltc => {
+                let mut pick: Option<Option<String>> = None;
+                let refresh = match self.input.timecode.audio_devices.clone() {
+                    Some(Ok(devices)) if devices.is_empty() => {
+                        theme::warn(ui, "No se detecta ninguna entrada de audio.");
+                        let r = ui.button("Actualizar entradas").clicked();
+                        theme::hint(ui, "Comprueba las conexiones y los permisos de micrófono del sistema.");
+                        r
+                    }
+                    Some(Ok(devices)) => {
+                        let cur = self.input.timecode.audio_selected.clone();
+                        let selected = cur.as_deref().unwrap_or("Sin seleccionar");
+                        theme::props(ui, "tc-ltc", |ui| {
+                            theme::prop(ui, "Audio", |ui| {
+                                let mut next = cur.clone();
+                                let cb = egui::ComboBox::from_id_salt("tc-ltc-device")
+                                    .width(190.0)
+                                    .truncate()
+                                    .selected_text(selected)
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(&mut next, None, "Sin seleccionar");
+                                        for d in &devices {
+                                            ui.selectable_value(&mut next, Some(d.clone()), d);
+                                        }
+                                    });
+                                if let Some(full) = &cur {
+                                    cb.response.on_hover_text(full);
+                                }
+                                if next != cur {
+                                    pick = Some(next);
+                                }
+                            });
+                        });
+                        ui.small_button("Actualizar entradas").clicked()
+                    }
+                    Some(Err(e)) => {
+                        theme::warn(ui, &e);
+                        ui.button("Reintentar").clicked()
+                    }
+                    None => true,
+                };
+                if refresh {
+                    self.input.timecode.refresh_audio_devices();
+                }
+                if let Some(dev) = pick {
+                    self.input.timecode.select_audio_device(dev, &state);
+                }
+                match &self.input.timecode.ltc {
+                    Some(Err(e)) => theme::warn(ui, e),
+                    Some(Ok(rx)) => {
+                        if let Some(e) = rx.error() {
+                            theme::warn(ui, &e);
+                        } else {
+                            theme::hint(ui, &format!("Escuchando a {} Hz ({} ch).", rx.sample_rate, rx.channels));
+                        }
+                    }
+                    None => {}
+                }
+            }
+            TimeCodeSource::None => {}
+        }
+
+        let snap = self.input.snapshot();
+        theme::props(ui, "tc-value", |ui| {
+            theme::prop(ui, "Valor", |ui| {
+                if let Some((tc, _, _)) = snap.timecode.filter(|(_, _, at)| at.elapsed() < Duration::from_secs(2)) {
+                    ui.label(RichText::new(tc.to_string()).monospace().color(theme::TEXT));
+                    ui.label(RichText::new(format!("· {}", tc.rate())).small().color(theme::MUTED));
+                } else {
+                    let msg = match source {
+                        TimeCodeSource::None => "Desactivado",
+                        TimeCodeSource::Midi if self.input.timecode.midi_selected.is_none() => "Elige un puerto",
+                        TimeCodeSource::Ltc if self.input.timecode.audio_selected.is_none() => "Elige una entrada",
+                        _ => "Sin señal",
+                    };
+                    ui.label(RichText::new(msg).color(theme::FAINT));
+                }
+            });
+        });
+        theme::hint(ui, "Solo informativo: se muestra en la barra de estado y no se guarda en .g3drec.");
+    }
+
     fn live_panel(&mut self, ui: &mut egui::Ui) {
         theme::title(ui, "En vivo", Some("GNOM3D dibuja lo que manda tu consola por la red. Solo escucha: nunca envía."));
         theme::section(ui, "Entradas", true, |ui| {
@@ -1934,6 +2176,7 @@ impl App {
                 "sACN: multicast de los universos que usa el rig, o unicast a este equipo. Si llegan los dos, manda la prioridad más alta (Art-Net cuenta como 100).",
             );
         });
+        theme::section(ui, "Timecode", true, |ui| self.timecode_section(ui));
         theme::section(ui, "Grabación", true, |ui| self.recording_section(ui));
         theme::section(ui, "Nodos", false, |ui| self.nodes_section(ui));
         theme::section(ui, "Mezcla", true, |ui| {
@@ -2663,6 +2906,9 @@ impl App {
             self.status = format!("Aviso: sACN no puede unirse al multicast: {e}");
         }
         let st = self.input.snapshot();
+        if st.timecode.is_some_and(|(_, _, at)| at.elapsed() < Duration::from_secs(2)) {
+            live = true;
+        }
         if let Some(r) = &mut self.recorder {
             r.sample(&st.universes);
             live = true; // keep the recording clock on screen ticking
@@ -2692,8 +2938,8 @@ impl App {
         });
         if moving || live || animated {
             ui.ctx().request_repaint_after(Duration::from_millis(16));
-        } else if self.input.listening() {
-            // Idle but listening: wake up often enough to notice a console starting to send.
+        } else if self.input.listening() || self.input.timecode.listening() {
+            // Idle but listening: wake up often enough to notice a console or timecode starting.
             ui.ctx().request_repaint_after(Duration::from_millis(250));
         }
 
