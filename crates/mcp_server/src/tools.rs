@@ -120,6 +120,22 @@ const TOOLS: &[Tool] = &[
         },
     },
     Tool {
+        name: "scene_set_parent",
+        description: "Attach an object to a parent (e.g. hang a fixture on a truss) or detach it with parent:null. With keep_world:true (default), its world position and orientation stay unchanged and its local transform is recomputed. Refuses cycles.",
+        read_only: false,
+        destructive: false,
+        schema: || {
+            obj(
+                json!({
+                    "id": {"type": "integer", "minimum": 1},
+                    "parent": {"type": ["integer", "null"], "minimum": 1},
+                    "keep_world": {"type": "boolean"}
+                }),
+                &["id"],
+            )
+        },
+    },
+    Tool {
         name: "scene_delete_objects",
         description: "Delete objects. Destructive: requires confirm:true (still undoable).",
         read_only: false,
@@ -140,7 +156,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "scene_batch_execute",
-        description: "Execute typed core commands atomically (all or nothing). Ops: insert, delete, set_name, set_transform, set_kind, set_fixture_state, set_patch, set_visible, set_locked, set_atmosphere, batch.",
+        description: "Execute typed core commands atomically (all or nothing). Ops: insert, delete, set_name, set_transform, set_parent, set_kind, set_fixture_state, set_patch, set_visible, set_locked, set_atmosphere, batch.",
         read_only: false,
         destructive: false,
         schema: || obj(json!({ "commands": {"type": "array", "items": {"type": "object"}} }), &["commands"]),
@@ -434,10 +450,12 @@ pub fn call(s: &mut Server, name: &str, args: &Value) -> Option<Value> {
     })
 }
 
-fn summary(o: &SceneObject) -> Value {
+fn summary(o: &SceneObject, world: Transform) -> Value {
     let mut v = json!({
         "id": o.id, "name": o.name, "kind": o.kind.label(),
+        "parent": o.parent,
         "position": o.transform.position, "rotation_deg": o.transform.rotation_deg,
+        "world_position": world.position, "world_rotation_deg": world.rotation_deg,
         "visible": o.visible, "locked": o.locked,
     });
     if let Some(f) = o.fixture() {
@@ -523,24 +541,29 @@ fn run(s: &mut Server, name: &str, a: &Value) -> ToolResult {
         "project_validate" => {
             let sc = &s.session.doc.scene;
             let issues = dmx::find_conflicts(sc);
+            let hierarchy_issues = sc.hierarchy_issues();
             let unpatched: Vec<_> = sc.fixtures().filter(|(_, f)| f.patch.is_none()).map(|(o, _)| o.id).collect();
-            Ok(json!({ "valid": issues.is_empty(), "patch_issues": issues, "unpatched_fixtures": unpatched }))
+            Ok(json!({
+                "valid": issues.is_empty() && hierarchy_issues.is_empty(),
+                "patch_issues": issues,
+                "hierarchy_issues": hierarchy_issues,
+                "unpatched_fixtures": unpatched,
+            }))
         }
         "scene_list_objects" => {
             let kind: Option<String> = opt(a, "kind")?;
             let needle = opt::<String>(a, "name_contains")?.map(|n| n.to_lowercase());
             let offset: usize = opt(a, "offset")?.unwrap_or(0);
             let limit: usize = opt::<usize>(a, "limit")?.unwrap_or(50).clamp(1, 500);
-            let matching: Vec<&SceneObject> = s
-                .session
-                .doc
-                .scene
+            let sc = &s.session.doc.scene;
+            let worlds = sc.world_transforms();
+            let matching: Vec<&SceneObject> = sc
                 .objects
                 .iter()
                 .filter(|o| kind.as_deref().is_none_or(|k| o.kind.label() == k))
                 .filter(|o| needle.as_deref().is_none_or(|n| o.name.to_lowercase().contains(n)))
                 .collect();
-            let page: Vec<Value> = matching.iter().skip(offset).take(limit).map(|o| summary(o)).collect();
+            let page: Vec<Value> = matching.iter().skip(offset).take(limit).map(|o| summary(o, worlds[&o.id])).collect();
             let next = (offset + page.len() < matching.len()).then_some(offset + page.len());
             Ok(json!({ "total": matching.len(), "offset": offset, "next_offset": next, "objects": page }))
         }
@@ -579,6 +602,12 @@ fn run(s: &mut Server, name: &str, a: &Value) -> ToolResult {
             }
             exec(s, Command::Batch { commands: cmds })
         }
+        "scene_set_parent" => {
+            let id: ObjectId = req(a, "id")?;
+            let parent: Option<ObjectId> = opt(a, "parent")?;
+            let keep_world: bool = opt(a, "keep_world")?.unwrap_or(true);
+            exec(s, Command::SetParent { id, parent, keep_world })
+        }
         "scene_delete_objects" => {
             if opt::<bool>(a, "confirm")? != Some(true) {
                 return Err("deleting objects requires confirm:true".into());
@@ -588,6 +617,8 @@ fn run(s: &mut Server, name: &str, a: &Value) -> ToolResult {
         }
         "scene_duplicate_object" => {
             let src = get(s, req(a, "id")?)?.clone();
+            let src_world = s.session.doc.scene.world_transform(src.id).unwrap_or(src.transform);
+            let parent_world = src.parent.and_then(|pid| s.session.doc.scene.world_transform(pid));
             let offset: Vec3 = opt(a, "offset")?.unwrap_or(Vec3::new(1.0, 0.0, 0.0));
             let count: usize = opt::<usize>(a, "count")?.unwrap_or(1).clamp(1, 1000);
             let cmds = (1..=count)
@@ -595,7 +626,12 @@ fn run(s: &mut Server, name: &str, a: &Value) -> ToolResult {
                     let mut o = src.clone();
                     o.id = ObjectId(0);
                     o.name = format!("{} ({})", src.name, i);
-                    o.transform.position += offset * i as f32;
+                    if let Some(pw) = parent_world {
+                        let w = Transform { position: src_world.position + offset * i as f32, ..src_world };
+                        o.transform = w.relative_to(pw);
+                    } else {
+                        o.transform.position += offset * i as f32;
+                    }
                     if let ObjectKind::Fixture(f) = &mut o.kind {
                         f.patch = None; // a copy must not collide with the original's address
                     }
@@ -882,7 +918,7 @@ fn run(s: &mut Server, name: &str, a: &Value) -> ToolResult {
 fn capture(s: &mut Server, a: &Value) -> Result<Value, String> {
     let d = Camera::default();
     let cam = match opt::<ObjectId>(a, "camera_id")? {
-        Some(id) => Camera::from_object(get(s, id)?).ok_or_else(|| format!("object {id} is not a camera"))?,
+        Some(id) => Camera::from_object(&s.session.doc.scene, get(s, id)?).ok_or_else(|| format!("object {id} is not a camera"))?,
         None => Camera {
             eye: opt(a, "eye")?.unwrap_or(d.eye),
             target: opt(a, "target")?.unwrap_or(d.target),
@@ -933,7 +969,11 @@ pub fn resource_list() -> Vec<Value> {
 pub fn read_resource(s: &mut Server, uri: &str) -> Option<Value> {
     Some(match uri {
         "gnom3d://project/current" => run(s, "project_get_info", &json!({})).ok()?,
-        "gnom3d://scene/objects" => json!(s.session.doc.scene.objects.iter().map(summary).collect::<Vec<_>>()),
+        "gnom3d://scene/objects" => {
+            let sc = &s.session.doc.scene;
+            let worlds = sc.world_transforms();
+            json!(sc.objects.iter().map(|o| summary(o, worlds[&o.id])).collect::<Vec<_>>())
+        }
         "gnom3d://fixtures/library" => run(s, "fixture_search_library", &json!({})).ok()?,
         "gnom3d://dmx/universes" => {
             let u = dmx::encode(&s.session.doc.scene);
