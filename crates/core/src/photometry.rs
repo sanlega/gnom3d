@@ -120,13 +120,15 @@ impl Emitter {
 
 /// All fixtures that currently emit light.
 pub fn emitters(scene: &Scene) -> Vec<Emitter> {
+    let worlds = scene.world_transforms();
     let mut out = Vec::new();
     for o in &scene.objects {
         let Some(f) = o.fixture() else { continue };
         if !o.visible || !f.state.shutter_open || f.state.dimmer <= 0.0 {
             continue;
         }
-        let (Some(t), Some(beam)) = (fixtures::find(&f.type_id), geometry::fixture_beam(o)) else { continue };
+        let world = worlds.get(&o.id).copied().unwrap_or(o.transform).matrix();
+        let (Some(t), Some(beam)) = (fixtures::find(&f.type_id), geometry::fixture_beam_at(o, world)) else { continue };
         let color = match t.color {
             ColorSystem::FixedCct { kelvin } => cct_to_rgb(kelvin),
             _ => f.state.color,

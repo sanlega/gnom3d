@@ -140,7 +140,8 @@ En el panel izquierdo, debajo de **Añadir desde la biblioteca**, también tiene
 ### Añadir y colgar focos
 
 - **En el suelo / punto de órbita:** haz doble clic en una tarjeta o pulsa **Añadir a la escena**.
-- **Colgar en un truss:** selecciona un truss en la escena (antes o con la biblioteca abierta). El botón principal de la biblioteca cambia a **Colgar en \<nombre del truss\>**. Al pulsarlo, el foco se añade invertido (`180°` en X), 18 cm por debajo del truss, en el primer hueco libre de 60 cm (un hueco se considera ocupado si ya hay otro foco a menos de 30 cm). Si el truss se llena, el foco se coloca en el suelo y aparece un aviso en la barra de estado. Para volver a colocar en el suelo sin deseleccionar el truss, pulsa **Mejor en el suelo**.
+- **Colgar en un truss:** selecciona un truss en la escena (antes o con la biblioteca abierta). El botón principal de la biblioteca cambia a **Colgar en \<nombre del truss\>**. Al pulsarlo, el foco se añade como hijo de ese truss, invertido (`180°` en X), 18 cm por debajo, en el primer hueco libre de 60 cm (un hueco se considera ocupado si ya hay otro foco a menos de 30 cm). Si el truss se llena, el foco se coloca en el suelo y aparece un aviso en la barra de estado. Para volver a colocar en el suelo sin deseleccionar el truss, pulsa **Mejor en el suelo**.
+- **Jerarquías («Colgar de»):** puedes colgar o soltar cualquier objeto desde el selector **Colgar de** en la sección **Objeto** del inspector (mantiene su posición mundial y convierte sus coordenadas a locales respecto al padre). En la lista **Escena**, los hijos aparecen sangrados bajo su padre y se pueden plegar. Al mover o girar un truss con el ratón o el gizmo, todos los focos colgados de él se mueven juntos; si borras un padre, sus hijos pasan a quedar libres en su posición mundial y `Ctrl+Z` restaura el vínculo. Las plantillas ya cuelgan sus focos en los trusses y torres correspondientes.
 - **Unir trusses:** al arrastrar un truss con el ratón cerca del extremo de otro (a menos de 40 cm), los extremos se acoplan automáticamente.
 - **Organizar varios objetos:** selecciona varios objetos (`Ctrl+clic` o arrastrando un rectángulo en vacío) y abre la sección **Organizar** del inspector para **Alinear** (respecto al último objeto clicado, requiere 2+), **Repartir** a distancias iguales (requiere 3+) o **Crear matriz** lineal o **Circular**.
 - **Edición en grupo de focos:** si seleccionas varios focos y modificas un control en **Luz** u **Óptica**, solo se aplica el parámetro que tocas a todos los focos seleccionados, manteniendo sus demás valores.
@@ -443,12 +444,12 @@ GNOM3D incluye un servidor Model Context Protocol (`gnom3d-mcp`) que permite a c
 - **Red HTTP:** por defecto solo acepta direcciones loopback (`127.*`, `localhost:*`, `[::1]:*`); escuchar en otra dirección exige `--token` (`Authorization: Bearer <token>`). Valida la cabecera `Origin` permitiendo solo orígenes locales.
 - **Sin salida física ni ejecución de órdenes:** no existe ninguna herramienta para ejecutar comandos del sistema ni para emitir DMX a equipos reales. El texto contenido en archivos importados se declara como dato, nunca como instrucción.
 
-### Herramientas disponibles (40)
+### Herramientas disponibles (41)
 
 | Grupo | Herramientas (`tools.rs`) | Para qué sirven |
 | --- | --- | --- |
 | Proyecto | `project_create`, `project_open`, `project_save`, `project_get_info`, `project_validate` | Crear (con plantillas), abrir y guardar `.g3d`, consultar resumen y comprobar conflictos de patch. |
-| Escena y edición | `scene_list_objects`, `scene_get_object`, `scene_create_object`, `scene_update_object`, `scene_delete_objects`, `scene_duplicate_object`, `scene_arrange`, `scene_array`, `scene_batch_execute`, `scene_undo`, `scene_redo` | Listar, consultar, crear, editar, borrar (`confirm:true`), duplicar, alinear/repartir, crear matrices lineales o circulares, ejecutar lotes atómicos y deshacer/rehacer. |
+| Escena y edición | `scene_list_objects`, `scene_get_object`, `scene_create_object`, `scene_update_object`, `scene_set_parent`, `scene_delete_objects`, `scene_duplicate_object`, `scene_arrange`, `scene_array`, `scene_batch_execute`, `scene_undo`, `scene_redo` | Listar, consultar, crear, editar, colgar/soltar jerarquía (`scene_set_parent`), borrar (`confirm:true`), duplicar, alinear/repartir, crear matrices lineales o circulares, ejecutar lotes atómicos y deshacer/rehacer. |
 | Transacciones | `transaction_begin`, `transaction_diff`, `transaction_commit`, `transaction_rollback` | Agrupar varios pasos, inspeccionar qué cambió y confirmar o revertir todo el bloque. |
 | Recinto | `venue_create_stage`, `venue_create_truss` | Crear un escenario rectangular o un truss recto genérico. |
 | Focos, luz y DMX | `fixture_search_library`, `fixture_get_specifications`, `fixture_add`, `fixture_set_attributes`, `fixture_set_patch`, `fixture_auto_patch`, `fixture_get_dmx_state`, `lighting_calculate_illuminance`, `atmosphere_set` | Buscar y consultar la biblioteca, añadir/colgar focos, ajustar luz y óptica, patchear, leer canales DMX, calcular lux en puntos y configurar haze. |
@@ -564,6 +565,6 @@ Según `FEATURES.md` y `ROADMAP.md`, estas capacidades aún no están disponible
 - **Focos GDTF:** aún no se simulan obturador, gobos ni prisma por tablas de funciones ni se exporta GDTF.
 - **Fotometría y render:** el haz medido IES/LDT usa el perfil axial medio (sin asimetrías horizontales); el sombreado de superficies es Lambert + Blinn-Phong sin IBL ni texturas en `.glb`; solo las primeras 48 luces en orden de escena proyectan sombras y ocluyen haces en la niebla; el cálculo de lux es directo sin oclusión; sin light culling clustered.
 - **Intercambio y 3D:** MVR no lee ni escribe geometría 3D (los trusses importan con 4 m y escenarios/bloques como cubos de 1 m); en modelos 3D solo se importa `.glb` (sin OBJ, FBX ni STEP).
-- **Editor:** sin capas ni jerarquías de grupos con padre, y sin piezas de esquina o unión para truss.
+- **Editor:** sin capas y sin piezas de esquina o unión para truss.
 - **Red y sincronía:** RDM, OSC, MIDI y timecode MIDI/LTC están planificados; sACN multicast solo se une en la interfaz de red por defecto y falta validarlo con consola física; los nodos DMX-GNOME se ven y se leen, pero se configuran desde su propia web.
 - **Fuera de alcance por diseño:** cues y línea de tiempo de espectáculo (se programan en la consola externa).

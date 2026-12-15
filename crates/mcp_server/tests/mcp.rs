@@ -286,3 +286,54 @@ fn cmy_cto_and_color_wheel_types_are_exposed_in_mcp() {
     assert_eq!(slots[0]["start_dmx"], 0);
     std::fs::remove_dir_all(root).ok();
 }
+
+#[test]
+fn scene_set_parent_hierarchy_and_listings() {
+    let root = temp_root("parent");
+    let mut s = server(root.clone(), false);
+    let truss = ok(&mut s, "venue_create_truss", json!({ "name": "Front", "length": 10, "position": [0, 7, 0] }))["affected"][0].clone();
+    let spot = ok(
+        &mut s,
+        "fixture_add",
+        json!({ "type_id": "generic.spot", "name": "S1", "position": [2, 6.82, 0], "hung": true, "state": { "dimmer": 1.0, "zoom_deg": 20.0 } }),
+    )["affected"][0]
+        .clone();
+
+    // Hang spot on truss keeping world position.
+    ok(&mut s, "scene_set_parent", json!({ "id": spot, "parent": truss, "keep_world": true }));
+    let list = ok(&mut s, "scene_list_objects", json!({ "kind": "fixture" }));
+    let item = &list["objects"][0];
+    assert_eq!(item["parent"], truss);
+    assert!((item["position"][1].as_f64().unwrap() - (-0.18)).abs() < 1e-3, "local y: {item}");
+    assert!((item["world_position"][1].as_f64().unwrap() - 6.82).abs() < 1e-3, "world y: {item}");
+
+    // Moving the truss moves the fixture's world position and illuminated floor spot.
+    ok(&mut s, "scene_update_object", json!({ "id": truss, "position": [5, 7, 0] }));
+    let list = ok(&mut s, "scene_list_objects", json!({ "kind": "fixture" }));
+    assert!((list["objects"][0]["world_position"][0].as_f64().unwrap() - 7.0).abs() < 1e-3);
+    let lux = ok(&mut s, "lighting_calculate_illuminance", json!({ "points": [[7.0, 0.0, 0.0], [2.0, 0.0, 0.0]] }));
+    assert!(lux["lux"][0].as_f64().unwrap() > 100.0, "beam followed truss: {lux}");
+    assert!(lux["lux"][1].as_f64().unwrap() < 1.0, "old position is dark: {lux}");
+
+    // Validation & argument checks: cycles, missing ids, read-only.
+    assert_eq!(call(&mut s, "scene_set_parent", json!({ "id": truss, "parent": spot }))["isError"], true, "cycle refused");
+    assert_eq!(call(&mut s, "scene_set_parent", json!({ "id": spot, "parent": spot }))["isError"], true, "self-parent refused");
+    assert_eq!(call(&mut s, "scene_set_parent", json!({ "id": spot, "parent": 9999 }))["isError"], true, "missing parent refused");
+    assert_eq!(call(&mut s, "scene_set_parent", json!({ "id": "bad" }))["isError"], true, "bad id type refused");
+
+    // Deleting the parent keeps the child at its world position, and undo restores the link.
+    ok(&mut s, "scene_delete_objects", json!({ "ids": [truss], "confirm": true }));
+    let after_del = ok(&mut s, "scene_get_object", json!({ "id": spot }));
+    assert_eq!(after_del["parent"], Value::Null);
+    assert!((after_del["transform"]["position"][0].as_f64().unwrap() - 7.0).abs() < 1e-3);
+    ok(&mut s, "scene_undo", json!({}));
+    let restored = ok(&mut s, "scene_get_object", json!({ "id": spot }));
+    assert_eq!(restored["parent"], truss);
+    assert_eq!(ok(&mut s, "project_validate", json!({}))["valid"], true);
+
+    // Detach with parent:null.
+    ok(&mut s, "scene_set_parent", json!({ "id": spot, "parent": null }));
+    assert_eq!(ok(&mut s, "scene_get_object", json!({ "id": spot }))["parent"], Value::Null);
+
+    std::fs::remove_dir_all(root).ok();
+}

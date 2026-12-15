@@ -1,6 +1,6 @@
 use glam::{EulerRot, Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use crate::model::ModelMesh;
@@ -42,6 +42,31 @@ impl Transform {
     }
     pub fn matrix(&self) -> Mat4 {
         Mat4::from_rotation_translation(self.rotation(), self.position)
+    }
+    pub fn from_rotation_translation(rotation: Quat, position: Vec3) -> Self {
+        let (yaw, pitch, roll) = rotation.normalize().to_euler(EulerRot::YXZ);
+        let deg = 180.0 / std::f32::consts::PI;
+        Self { position, rotation_deg: Vec3::new(pitch * deg, yaw * deg, roll * deg) }
+    }
+    pub fn from_matrix(m: Mat4) -> Self {
+        let (_, rot, pos) = m.to_scale_rotation_translation();
+        Self::from_rotation_translation(rot, pos)
+    }
+    /// Compose `self` (parent world) × `local` = child world.
+    pub fn compose(self, local: Self) -> Self {
+        if self.rotation_deg == Vec3::ZERO {
+            return Self { position: self.position + local.position, rotation_deg: local.rotation_deg };
+        }
+        let r = self.rotation();
+        Self::from_rotation_translation(r * local.rotation(), self.position + r * local.position)
+    }
+    /// Express `self` (a world transform) in `parent`'s local space: `parent.compose(result) == self`.
+    pub fn relative_to(self, parent: Self) -> Self {
+        if parent.rotation_deg == Vec3::ZERO {
+            return Self { position: self.position - parent.position, rotation_deg: self.rotation_deg };
+        }
+        let inv_r = parent.rotation().conjugate();
+        Self::from_rotation_translation(inv_r * self.rotation(), inv_r * (self.position - parent.position))
     }
     pub fn is_finite(&self) -> bool {
         self.position.is_finite() && self.rotation_deg.is_finite()
@@ -167,6 +192,9 @@ pub struct SceneObject {
     #[serde(default)]
     pub id: ObjectId,
     pub name: String,
+    /// Optional parent object whose world transform this object's `transform` is relative to.
+    #[serde(default)]
+    pub parent: Option<ObjectId>,
     #[serde(default)]
     pub transform: Transform,
     pub kind: ObjectKind,
@@ -182,7 +210,7 @@ fn yes() -> bool {
 
 impl SceneObject {
     pub fn new(name: impl Into<String>, transform: Transform, kind: ObjectKind) -> Self {
-        Self { id: ObjectId(0), name: name.into(), transform, kind, visible: true, locked: false }
+        Self { id: ObjectId(0), name: name.into(), parent: None, transform, kind, visible: true, locked: false }
     }
     pub fn fixture(&self) -> Option<&Fixture> {
         match &self.kind {
@@ -241,5 +269,193 @@ impl Scene {
     }
     pub fn fixtures(&self) -> impl Iterator<Item = (&SceneObject, &Fixture)> {
         self.objects.iter().filter_map(|o| o.fixture().map(|f| (o, f)))
+    }
+
+    /// Compute the world-space transform of every object (`parent_world × local`).
+    ///
+    /// Cycle-safe and dangling-parent-safe: any cycle or missing parent link is broken rather
+    /// than recursing forever.
+    pub fn world_transforms(&self) -> BTreeMap<ObjectId, Transform> {
+        let n = self.objects.len();
+        let index: HashMap<ObjectId, usize> = self.objects.iter().enumerate().map(|(i, o)| (o.id, i)).collect();
+        // 0 = unvisited, 1 = visiting (on current recursion stack), 2 = resolved
+        let mut state = vec![0u8; n];
+        let mut resolved = vec![Transform::default(); n];
+
+        fn resolve(
+            i: usize,
+            objects: &[SceneObject],
+            index: &HashMap<ObjectId, usize>,
+            state: &mut [u8],
+            resolved: &mut [Transform],
+        ) -> Transform {
+            if state[i] == 2 {
+                return resolved[i];
+            }
+            state[i] = 1;
+            let o = &objects[i];
+            let world = match o.parent.and_then(|pid| index.get(&pid).copied()) {
+                Some(pi) if state[pi] != 1 => resolve(pi, objects, index, state, resolved).compose(o.transform),
+                _ => o.transform,
+            };
+            resolved[i] = world;
+            state[i] = 2;
+            world
+        }
+
+        let mut out = BTreeMap::new();
+        for i in 0..n {
+            let w = resolve(i, &self.objects, &index, &mut state, &mut resolved);
+            out.insert(self.objects[i].id, w);
+        }
+        out
+    }
+
+    /// World-space transform of a single object (cycle-safe).
+    pub fn world_transform(&self, id: ObjectId) -> Option<Transform> {
+        let mut chain = Vec::new();
+        let mut cur = Some(id);
+        while let Some(cid) = cur {
+            if chain.contains(&cid) {
+                break;
+            }
+            let o = self.get(cid)?;
+            chain.push(cid);
+            cur = o.parent.filter(|&pid| self.get(pid).is_some());
+        }
+        let mut acc: Option<Transform> = None;
+        for cid in chain.into_iter().rev() {
+            let t = self.get(cid)?.transform;
+            acc = Some(match acc {
+                None => t,
+                Some(p) => p.compose(t),
+            });
+        }
+        acc
+    }
+
+    /// True if setting `child.parent = Some(parent)` would form a cycle (`parent == child` or
+    /// `child` is already an ancestor of `parent`). Cycle-safe even on malformed scenes.
+    pub fn would_cycle(&self, child: ObjectId, parent: ObjectId) -> bool {
+        let mut visited = Vec::new();
+        let mut cur = Some(parent);
+        while let Some(id) = cur {
+            if id == child {
+                return true;
+            }
+            if visited.contains(&id) {
+                return false;
+            }
+            visited.push(id);
+            cur = self.get(id).and_then(|o| o.parent);
+        }
+        false
+    }
+
+    /// Hierarchy errors in `self`: dangling parent ids or parent cycles.
+    pub fn hierarchy_issues(&self) -> Vec<String> {
+        let mut issues = Vec::new();
+        for o in &self.objects {
+            let Some(pid) = o.parent else { continue };
+            if self.get(pid).is_none() {
+                issues.push(format!("object {} ('{}') references missing parent {pid}", o.id, o.name));
+                continue;
+            }
+            let mut visited = vec![o.id];
+            let mut cur = Some(pid);
+            while let Some(id) = cur {
+                if id == o.id {
+                    issues.push(format!("parent cycle involving object {} ('{}')", o.id, o.name));
+                    break;
+                }
+                if visited.contains(&id) {
+                    break;
+                }
+                visited.push(id);
+                cur = self.get(id).and_then(|p| p.parent);
+            }
+        }
+        issues
+    }
+
+    pub fn validate_hierarchy(&self) -> Result<(), String> {
+        let issues = self.hierarchy_issues();
+        if issues.is_empty() { Ok(()) } else { Err(issues.join("; ")) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn block(id: u64, parent: Option<ObjectId>, transform: Transform) -> SceneObject {
+        let mut o = SceneObject::new(format!("b{id}"), transform, ObjectKind::Block { size: Vec3::ONE, color: [1.0; 3] });
+        o.id = ObjectId(id);
+        o.parent = parent;
+        o
+    }
+
+    #[test]
+    fn world_transforms_compose_translation_and_rotation() {
+        let mut s = Scene::default();
+        // Truss at (0, 6, 0) rotated +90° around Y (local +X points to -Z).
+        s.objects.push(block(1, None, Transform { position: Vec3::new(0.0, 6.0, 0.0), rotation_deg: Vec3::new(0.0, 90.0, 0.0) }));
+        // Child at local (2, -0.5, 0), upside down (180° about X).
+        s.objects.push(block(
+            2,
+            Some(ObjectId(1)),
+            Transform { position: Vec3::new(2.0, -0.5, 0.0), rotation_deg: Vec3::new(180.0, 0.0, 0.0) },
+        ));
+        // Grandchild at local (0, 1, 0) (which is -Y in world because child is upside down).
+        s.objects.push(block(3, Some(ObjectId(2)), Transform::at(Vec3::new(0.0, 1.0, 0.0))));
+
+        let worlds = s.world_transforms();
+        let w1 = worlds[&ObjectId(1)];
+        let w2 = worlds[&ObjectId(2)];
+        let w3 = worlds[&ObjectId(3)];
+        assert!(w1.position.abs_diff_eq(Vec3::new(0.0, 6.0, 0.0), 1e-5));
+        assert!(w2.position.abs_diff_eq(Vec3::new(0.0, 5.5, -2.0), 1e-4), "got {:?}", w2.position);
+        assert!(w3.position.abs_diff_eq(Vec3::new(0.0, 4.5, -2.0), 1e-4), "got {:?}", w3.position);
+        // Single-object world_transform agrees with world_transforms.
+        for id in [ObjectId(1), ObjectId(2), ObjectId(3)] {
+            let single = s.world_transform(id).unwrap();
+            assert!(single.position.abs_diff_eq(worlds[&id].position, 1e-5));
+            assert!(single.rotation().dot(worlds[&id].rotation()).abs() > 0.9999);
+        }
+        // Matrix composition matches parent_world * local.
+        let m2 = w1.matrix() * s.get(ObjectId(2)).unwrap().transform.matrix();
+        assert!(m2.abs_diff_eq(w2.matrix(), 1e-4));
+        assert!(s.validate_hierarchy().is_ok());
+    }
+
+    #[test]
+    fn world_transforms_and_validation_handle_cycles_and_dangling_parents() {
+        let mut s = Scene::default();
+        s.objects.push(block(1, Some(ObjectId(2)), Transform::at(Vec3::X)));
+        s.objects.push(block(2, Some(ObjectId(1)), Transform::at(Vec3::Y)));
+        s.objects.push(block(3, Some(ObjectId(99)), Transform::at(Vec3::Z)));
+
+        // Must terminate without hanging and produce finite transforms for every object.
+        let worlds = s.world_transforms();
+        assert_eq!(worlds.len(), 3);
+        assert!(worlds.values().all(|t| t.is_finite()));
+        assert!(s.world_transform(ObjectId(1)).unwrap().is_finite());
+        assert_eq!(s.world_transform(ObjectId(3)).unwrap().position, Vec3::Z);
+
+        // Validation refuses both the cycle and the missing parent.
+        let issues = s.hierarchy_issues();
+        assert!(issues.iter().any(|m| m.contains("cycle")), "{issues:?}");
+        assert!(issues.iter().any(|m| m.contains("missing parent")), "{issues:?}");
+        assert!(s.validate_hierarchy().is_err());
+    }
+
+    #[test]
+    fn relative_to_is_the_inverse_of_compose() {
+        let parent = Transform { position: Vec3::new(3.0, 7.0, -2.0), rotation_deg: Vec3::new(15.0, 40.0, -25.0) };
+        let world = Transform { position: Vec3::new(-1.0, 5.5, 4.0), rotation_deg: Vec3::new(180.0, 30.0, 10.0) };
+        let local = world.relative_to(parent);
+        let back = parent.compose(local);
+        assert!(back.position.abs_diff_eq(world.position, 1e-4), "{:?} vs {:?}", back.position, world.position);
+        assert!(back.rotation().dot(world.rotation()).abs() > 0.9999);
     }
 }

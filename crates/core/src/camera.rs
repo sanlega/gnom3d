@@ -25,11 +25,12 @@ impl Default for Camera {
 }
 
 impl Camera {
-    /// Camera of a scene camera object (looks along its local -Z).
-    pub fn from_object(o: &crate::SceneObject) -> Option<Camera> {
+    /// Camera of a scene camera object (looks along its local -Z, in world space).
+    pub fn from_object(scene: &crate::Scene, o: &crate::SceneObject) -> Option<Camera> {
         let crate::ObjectKind::Camera { fov_y_deg } = o.kind else { return None };
-        let forward = o.transform.rotation() * Vec3::NEG_Z;
-        Some(Camera { eye: o.transform.position, target: o.transform.position + forward * 10.0, fov_y_deg, ortho_height: None })
+        let world = scene.world_transform(o.id).unwrap_or(o.transform);
+        let forward = world.rotation() * Vec3::NEG_Z;
+        Some(Camera { eye: world.position, target: world.position + forward * 10.0, fov_y_deg, ortho_height: None })
     }
 
     /// Transform that places a camera object at `eye` looking at `target` (yaw, pitch, no roll).
@@ -87,7 +88,7 @@ mod tests {
         for target in [Vec3::new(3.0, 1.0, -4.0), Vec3::new(-2.0, 8.0, 5.0), Vec3::new(0.0, 0.0, 30.0)] {
             let c = Camera { eye: Vec3::new(1.0, 2.0, 3.0), target, fov_y_deg: 40.0, ortho_height: None };
             let o = crate::SceneObject::new("cam", c.object_transform(), crate::ObjectKind::Camera { fov_y_deg: 40.0 });
-            let back = Camera::from_object(&o).unwrap();
+            let back = Camera::from_object(&crate::Scene::default(), &o).unwrap();
             assert!((back.target - back.eye).normalize().abs_diff_eq((target - c.eye).normalize(), 1e-5));
         }
     }

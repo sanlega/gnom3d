@@ -47,10 +47,10 @@ struct Head {
     head: Mat4,
 }
 
-fn moving_head_frames(obj: &SceneObject, base: [f32; 3], head_radius: f32) -> Head {
+fn moving_head_frames(obj: &SceneObject, world: Mat4, base: [f32; 3], head_radius: f32) -> Head {
     let (pan, tilt) = obj.fixture().map(|f| (f.state.pan_deg, f.state.tilt_deg)).unwrap_or_default();
     let pivot = head_radius + 0.08;
-    let yoke = obj.transform.matrix() * Mat4::from_translation(Vec3::Y * base[1]) * Mat4::from_rotation_y(pan.to_radians());
+    let yoke = world * Mat4::from_translation(Vec3::Y * base[1]) * Mat4::from_rotation_y(pan.to_radians());
     let head = yoke * Mat4::from_translation(Vec3::Y * pivot) * Mat4::from_rotation_x(tilt.to_radians());
     Head { yoke, head }
 }
@@ -61,24 +61,35 @@ pub struct Beam {
     pub direction: Vec3,
 }
 
-/// World-space beam origin and direction of a fixture (beam leaves along local +Y at rest).
-pub fn fixture_beam(obj: &SceneObject) -> Option<Beam> {
+/// World-space beam origin and direction of a fixture placed at `world` (beam leaves along local +Y at rest).
+pub fn fixture_beam_at(obj: &SceneObject, world: Mat4) -> Option<Beam> {
     let f = obj.fixture()?;
     let t = fixtures::find(&f.type_id)?;
     let (frame, front) = match t.body {
         Body::MovingHead { base, head_radius, head_length } => {
-            let h = moving_head_frames(obj, base, head_radius);
+            let h = moving_head_frames(obj, world, base, head_radius);
             (h.head, head_length / 2.0)
         }
-        Body::Can { length, .. } => (obj.transform.matrix(), length),
-        Body::Bar { height, .. } => (obj.transform.matrix(), height),
+        Body::Can { length, .. } => (world, length),
+        Body::Bar { height, .. } => (world, height),
     };
     Some(Beam { origin: frame.transform_point3(Vec3::Y * (front + 0.005)), direction: frame.transform_vector3(Vec3::Y).normalize() })
 }
 
-/// Append the world-space parts of `obj` (`scene` supplies model assets).
+/// World-space beam origin and direction of a fixture in `scene` (resolves parenting).
+pub fn fixture_beam(scene: &Scene, obj: &SceneObject) -> Option<Beam> {
+    let world = scene.world_transform(obj.id).unwrap_or(obj.transform).matrix();
+    fixture_beam_at(obj, world)
+}
+
+/// Append the world-space parts of `obj` (`scene` supplies model assets and resolves parenting).
 pub fn parts(scene: &Scene, obj: &SceneObject, out: &mut Vec<Part>) {
-    let m = obj.transform.matrix();
+    let world = scene.world_transform(obj.id).unwrap_or(obj.transform).matrix();
+    parts_at(scene, obj, world, out);
+}
+
+/// Append the world-space parts of `obj` using a precomputed world matrix `m`.
+pub fn parts_at(scene: &Scene, obj: &SceneObject, m: Mat4, out: &mut Vec<Part>) {
     let mut push = |primitive, matrix, color, surface, emission| out.push(Part { primitive, matrix, color, surface, emission });
     match &obj.kind {
         ObjectKind::Stage { width, depth, height } => {
@@ -147,7 +158,7 @@ pub fn parts(scene: &Scene, obj: &SceneObject, out: &mut Vec<Part>) {
             let cd = photometry::peak_candela(t.luminous_flux_lm, f.state.zoom_deg) * on;
             match t.body {
                 Body::MovingHead { base, head_radius: r, head_length: hl } => {
-                    let h = moving_head_frames(obj, base, r);
+                    let h = moving_head_frames(obj, m, base, r);
                     push(Primitive::Cube, m * box_at(Vec3::Y * base[1] / 2.0, Vec3::from(base)), BODY, Surface::Matte, 0.0);
                     let pivot = r + 0.08;
                     for side in [-1.0, 1.0] {
@@ -190,11 +201,13 @@ pub fn parts(scene: &Scene, obj: &SceneObject, out: &mut Vec<Part>) {
 
 /// Nearest visible object hit by the ray (origin, unit direction), with hit distance.
 pub fn pick(scene: &Scene, origin: Vec3, dir: Vec3) -> Option<(ObjectId, f32)> {
+    let worlds = scene.world_transforms();
     let mut best: Option<(ObjectId, f32)> = None;
     let mut buf = Vec::new();
     for o in scene.objects.iter().filter(|o| o.visible) {
         buf.clear();
-        parts(scene, o, &mut buf);
+        let m = worlds.get(&o.id).copied().unwrap_or(o.transform).matrix();
+        parts_at(scene, o, m, &mut buf);
         for p in &buf {
             if let Some(t) = ray_unit_box(p.matrix, origin, dir)
                 && best.is_none_or(|(_, b)| t < b)
@@ -216,14 +229,16 @@ pub fn closest_on_axis(ray_o: Vec3, ray_d: Vec3, axis_o: Vec3, axis_d: Vec3) -> 
     (denom.abs() > 1e-6).then(|| (b * e - c * d) / denom)
 }
 
-/// Visible, unlocked objects whose origin projects inside the NDC rectangle (box selection).
+/// Visible, unlocked objects whose world origin projects inside the NDC rectangle (box selection).
 pub fn select_in_rect(scene: &Scene, view_proj: Mat4, min: glam::Vec2, max: glam::Vec2) -> Vec<ObjectId> {
+    let worlds = scene.world_transforms();
     scene
         .objects
         .iter()
         .filter(|o| o.visible && !o.locked)
         .filter(|o| {
-            let c = view_proj * o.transform.position.extend(1.0);
+            let pos = worlds.get(&o.id).copied().unwrap_or(o.transform).position;
+            let c = view_proj * pos.extend(1.0);
             if c.w <= 0.0 {
                 return false;
             }
@@ -280,14 +295,15 @@ mod tests {
 
     #[test]
     fn pan_and_tilt_aim_the_beam() {
-        assert!(fixture_beam(&spot(0.0, 0.0)).unwrap().direction.abs_diff_eq(Vec3::Y, 1e-5));
+        let empty = Scene::default();
+        assert!(fixture_beam(&empty, &spot(0.0, 0.0)).unwrap().direction.abs_diff_eq(Vec3::Y, 1e-5));
         // tilt +90° about X turns +Y towards +Z; pan +90° about Y turns +Z towards +X
-        assert!(fixture_beam(&spot(0.0, 90.0)).unwrap().direction.abs_diff_eq(Vec3::Z, 1e-5));
-        assert!(fixture_beam(&spot(90.0, 90.0)).unwrap().direction.abs_diff_eq(Vec3::X, 1e-5));
+        assert!(fixture_beam(&empty, &spot(0.0, 90.0)).unwrap().direction.abs_diff_eq(Vec3::Z, 1e-5));
+        assert!(fixture_beam(&empty, &spot(90.0, 90.0)).unwrap().direction.abs_diff_eq(Vec3::X, 1e-5));
         // hung upside down, beam points at the floor
         let mut hung = spot(0.0, 0.0);
         hung.transform.rotation_deg.x = 180.0;
-        assert!(fixture_beam(&hung).unwrap().direction.abs_diff_eq(-Vec3::Y, 1e-5));
+        assert!(fixture_beam(&empty, &hung).unwrap().direction.abs_diff_eq(-Vec3::Y, 1e-5));
     }
 
     #[test]

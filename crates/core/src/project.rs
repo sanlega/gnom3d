@@ -45,6 +45,7 @@ pub fn load(path: &Path) -> Result<ProjectFile, String> {
         return Err(format!("project version {} is newer than this build supports ({VERSION})", p.version));
     }
     // Migrations from older versions go here, one step per version.
+    p.scene.validate_hierarchy().map_err(|e| format!("{}: invalid hierarchy: {e}", path.display()))?;
     for t in &p.scene.fixture_types {
         crate::fixtures::register(t.clone()).map_err(|e| format!("{}: fixture type: {e}", path.display()))?;
     }
@@ -75,7 +76,29 @@ mod tests {
         // 0.3.0 development builds stored a cue list; GNOM3D is now a visualiser and ignores it.
         let mut v = serde_json::to_value(ProjectFile::new("Old", crate::templates::concert(2))).unwrap();
         v["scene"]["cues"] = serde_json::json!([{ "name": "Cue 1", "fade_s": 3.0, "states": [] }]);
+        for o in v["scene"]["objects"].as_array_mut().unwrap() {
+            o.as_object_mut().unwrap().remove("parent");
+        }
         let p: ProjectFile = serde_json::from_value(v).unwrap();
         assert_eq!(p.name, "Old");
+        assert!(p.scene.objects.iter().all(|o| o.parent.is_none()));
+    }
+
+    #[test]
+    fn load_rejects_cyclic_parent_hierarchy() {
+        let dir = std::env::temp_dir().join(format!("gnom3d-cycle-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("cycle.g3d");
+        let mut s = Scene::default();
+        let mut a = crate::SceneObject::new("A", crate::Transform::default(), crate::ObjectKind::Truss { length: 4.0 });
+        a.id = crate::ObjectId(1);
+        a.parent = Some(crate::ObjectId(2));
+        let mut b = crate::SceneObject::new("B", crate::Transform::default(), crate::ObjectKind::Truss { length: 4.0 });
+        b.id = crate::ObjectId(2);
+        b.parent = Some(crate::ObjectId(1));
+        s.objects = vec![a, b];
+        save(&path, &ProjectFile::new("Bad", s)).unwrap();
+        assert!(load(&path).unwrap_err().contains("cycle"));
+        std::fs::remove_dir_all(dir).ok();
     }
 }

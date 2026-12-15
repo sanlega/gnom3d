@@ -145,12 +145,20 @@ fn run(args: &[String]) -> Result<(), String> {
         Some("validate") => {
             let p = project::load(Path::new(positional(args, 1)?))?;
             let issues = dmx::find_conflicts(&p.scene);
+            let hierarchy = p.scene.hierarchy_issues();
             let unpatched: Vec<_> = p.scene.fixtures().filter(|(_, f)| f.patch.is_none()).map(|(o, _)| o.name.clone()).collect();
             println!(
                 "{}",
-                serde_json::to_string_pretty(&serde_json::json!({ "patch_issues": issues, "unpatched_fixtures": unpatched })).unwrap()
+                serde_json::to_string_pretty(
+                    &serde_json::json!({ "patch_issues": issues, "hierarchy_issues": hierarchy, "unpatched_fixtures": unpatched })
+                )
+                .unwrap()
             );
-            if issues.is_empty() { Ok(()) } else { Err(format!("{} patch issue(s)", issues.len())) }
+            if issues.is_empty() && hierarchy.is_empty() {
+                Ok(())
+            } else {
+                Err(format!("{} patch issue(s), {} hierarchy issue(s)", issues.len(), hierarchy.len()))
+            }
         }
         Some("render") => {
             let p = project::load(Path::new(positional(args, 1)?))?;

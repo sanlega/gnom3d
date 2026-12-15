@@ -91,8 +91,9 @@ enum Pending {
     Quit,
 }
 
-/// Transforms of the dragged objects when the drag started.
-type Origins = Vec<(ObjectId, Transform)>;
+/// World transforms of the dragged objects when the drag started, plus their parent's world
+/// transform (if any) so world-space drags convert back into local coordinates.
+type Origins = Vec<(ObjectId, Transform, Option<Transform>)>;
 
 enum Drag {
     /// Drag the picked object on a horizontal plane (or vertically with Shift); the rest of the
@@ -401,11 +402,40 @@ impl App {
 
     /// Camera the viewport renders: a scene camera when looking through one, otherwise the orbit.
     fn view_camera(&self) -> Camera {
-        self.look_through.and_then(|id| self.scene().get(id)).and_then(Camera::from_object).unwrap_or_else(|| self.orbit.camera())
+        let sc = self.scene();
+        self.look_through.and_then(|id| sc.get(id).and_then(|o| Camera::from_object(sc, o))).unwrap_or_else(|| self.orbit.camera())
     }
 
     fn origins(&self) -> Origins {
-        self.selection.iter().filter_map(|&id| self.scene().get(id)).filter(|o| !o.locked).map(|o| (o.id, o.transform)).collect()
+        let sc = self.scene();
+        let worlds = sc.world_transforms();
+        let moving: Vec<ObjectId> = self.selection.iter().copied().filter(|&id| sc.get(id).is_some_and(|o| !o.locked)).collect();
+        moving
+            .iter()
+            .copied()
+            .filter(|&id| {
+                // Skip children whose unlocked ancestor is also moving (avoids double transform).
+                let mut cur = sc.get(id).and_then(|o| o.parent);
+                let mut steps = 0;
+                while let Some(pid) = cur {
+                    if moving.contains(&pid) {
+                        return false;
+                    }
+                    steps += 1;
+                    if steps > sc.objects.len() {
+                        break;
+                    }
+                    cur = sc.get(pid).and_then(|o| o.parent);
+                }
+                true
+            })
+            .filter_map(|id| {
+                let o = sc.get(id)?;
+                let w = worlds.get(&id).copied().unwrap_or(o.transform);
+                let pw = o.parent.and_then(|pid| worlds.get(&pid).copied());
+                Some((id, w, pw))
+            })
+            .collect()
     }
 
     fn title(&self) -> String {
@@ -580,16 +610,22 @@ impl App {
         if let ObjectKind::Fixture(f) = &obj.kind {
             let n = self.scene().fixtures().filter(|(_, g)| g.type_id == f.type_id).count() + 1;
             obj.name = format!("{} {n}", obj.name);
-            match self.lib_hang.and_then(|id| library::truss_slot(self.scene(), id)) {
-                Some(at) => obj.transform = at,
+            match self.lib_hang.and_then(|tid| library::truss_slot(self.scene(), tid).map(|at| (tid, at))) {
+                Some((tid, world_at)) => {
+                    let tw = self.scene().world_transform(tid).unwrap_or_default();
+                    obj.parent = Some(tid);
+                    obj.transform = world_at.relative_to(tw);
+                }
                 None => obj.transform.position = target,
             }
         } else {
             obj.transform.position += target;
         }
-        let hung = self.lib_hang.is_some() && obj.transform.position != target;
+        let hung = obj.parent.is_some();
         let name = obj.name.clone();
-        self.add_object(obj.name, obj.transform, obj.kind);
+        if let Some(o) = self.exec(Command::Insert { object: obj, index: None }) {
+            self.select(o.affected.first().copied());
+        }
         self.status = match (obj_is_fixture(item), hung, self.lib_hang.is_some()) {
             (true, false, true) => format!("{name}: el truss está lleno, colocado en el suelo"),
             _ => format!("Añadido {name}"),
@@ -890,12 +926,20 @@ impl App {
     }
 
     fn duplicate_selected(&mut self) {
+        let worlds = self.scene().world_transforms();
         let mut commands = Vec::new();
         for id in &self.selection {
             let Some(mut o) = self.scene().get(*id).cloned() else { continue };
+            let w = worlds.get(id).copied().unwrap_or(o.transform);
+            let pw = o.parent.and_then(|pid| worlds.get(&pid).copied());
             o.id = ObjectId(0);
             o.name = format!("{} copy", o.name);
-            o.transform.position.x += 1.0;
+            if let Some(pw) = pw {
+                let shifted = Transform { position: w.position + Vec3::X, ..w };
+                o.transform = shifted.relative_to(pw);
+            } else {
+                o.transform.position.x += 1.0;
+            }
             if let ObjectKind::Fixture(f) = &mut o.kind {
                 f.patch = None;
             }
@@ -918,9 +962,10 @@ impl App {
     /// Above the first stage (or the orbit target), clear of the highest rigging.
     fn work_light_position(&self) -> Vec3 {
         let sc = self.scene();
-        let c = sc.objects.iter().find(|o| matches!(o.kind, ObjectKind::Stage { .. })).map_or(self.orbit.target, |o| o.transform.position);
-        let top =
-            sc.objects.iter().filter(|o| !matches!(o.kind, ObjectKind::Camera { .. })).map(|o| o.transform.position.y).fold(6.5, f32::max);
+        let worlds = sc.world_transforms();
+        let pos = |o: &SceneObject| worlds.get(&o.id).copied().unwrap_or(o.transform).position;
+        let c = sc.objects.iter().find(|o| matches!(o.kind, ObjectKind::Stage { .. })).map_or(self.orbit.target, pos);
+        let top = sc.objects.iter().filter(|o| !matches!(o.kind, ObjectKind::Camera { .. })).map(pos).map(|p| p.y).fold(6.5, f32::max);
         Vec3::new(c.x, top + 1.5, c.z)
     }
 
@@ -1191,45 +1236,91 @@ impl App {
         let mut toggle = None;
         let additive = ui.input(|i| i.modifiers.command);
         let filter = self.explorer_filter.to_lowercase();
-        // Rows grouped by kind, groups in order of first appearance.
-        let mut groups = Vec::<(&str, Vec<_>)>::new();
-        for o in &self.scene().objects {
-            let kind = kind_names(o.kind.label());
-            let matches = |t: &str| t.to_lowercase().contains(&filter);
-            if !filter.is_empty() && !matches(&o.name) && !matches(kind.0) && !matches(kind.1) {
+        let sc = self.scene();
+        let rows: Vec<TreeRow> = sc
+            .objects
+            .iter()
+            .map(|o| {
+                let kind = kind_names(o.kind.label());
+                let matches = filter.is_empty()
+                    || o.name.to_lowercase().contains(&filter)
+                    || kind.0.to_lowercase().contains(&filter)
+                    || kind.1.to_lowercase().contains(&filter);
+                TreeRow {
+                    id: o.id,
+                    parent: o.parent.filter(|&pid| sc.get(pid).is_some()),
+                    name: o.name.clone(),
+                    kind: o.kind.label(),
+                    visible: o.visible,
+                    locked: o.locked,
+                    matches,
+                }
+            })
+            .collect();
+        let mut children_map: std::collections::HashMap<ObjectId, Vec<usize>> = Default::default();
+        for (idx, r) in rows.iter().enumerate() {
+            if let Some(pid) = r.parent {
+                children_map.entry(pid).or_default().push(idx);
+            }
+        }
+        let mut subtree_match = vec![false; rows.len()];
+        fn mark_match(
+            idx: usize,
+            rows: &[TreeRow],
+            children_map: &std::collections::HashMap<ObjectId, Vec<usize>>,
+            out: &mut [bool],
+            depth: usize,
+        ) -> bool {
+            if depth > 64 {
+                return rows[idx].matches;
+            }
+            let mut m = rows[idx].matches;
+            if let Some(kids) = children_map.get(&rows[idx].id) {
+                for &k in kids {
+                    if mark_match(k, rows, children_map, out, depth + 1) {
+                        m = true;
+                    }
+                }
+            }
+            out[idx] = m;
+            m
+        }
+        // Root objects grouped by kind, in order of first appearance.
+        let mut groups = Vec::<(&'static str, Vec<usize>)>::new();
+        for (idx, r) in rows.iter().enumerate() {
+            if r.parent.is_some() {
                 continue;
             }
-            let row = (o.id, o.name.clone(), o.visible, o.locked);
-            match groups.iter_mut().find(|(l, _)| *l == o.kind.label()) {
-                Some((_, rows)) => rows.push(row),
-                None => groups.push((o.kind.label(), vec![row])),
+            if !mark_match(idx, &rows, &children_map, &mut subtree_match, 0) {
+                continue;
+            }
+            match groups.iter_mut().find(|(l, _)| *l == r.kind) {
+                Some((_, list)) => list.push(idx),
+                None => groups.push((r.kind, vec![idx])),
             }
         }
         egui::ScrollArea::vertical().id_salt("explorer").max_height(ui.available_height() * 0.5).show(ui, |ui| {
-            for (label, rows) in groups {
-                egui::CollapsingHeader::new(RichText::new(format!("{} · {}", kind_names(label).1, rows.len())).color(theme::TEXT))
+            for (label, roots) in groups {
+                egui::CollapsingHeader::new(RichText::new(format!("{} · {}", kind_names(label).1, roots.len())).color(theme::TEXT))
                     .id_salt(label)
-                    .default_open(rows.len() <= 8)
+                    .default_open(roots.len() <= 8)
                     .open(if filter.is_empty() { None } else { Some(true) })
                     .show(ui, |ui| {
-                        if rows.len() > 1 && ui.small_button(format!("Seleccionar los {}", rows.len())).clicked() {
-                            select_group = Some(rows.iter().map(|r| r.0).collect::<Vec<_>>());
+                        if roots.len() > 1 && ui.small_button(format!("Seleccionar los {}", roots.len())).clicked() {
+                            select_group = Some(roots.iter().map(|&idx| rows[idx].id).collect::<Vec<_>>());
                         }
-                        for (id, name, mut visible, locked) in rows {
-                            ui.horizontal(|ui| {
-                                if ui.checkbox(&mut visible, "").on_hover_text("Visible").changed() {
-                                    toggle = Some((id, visible));
-                                }
-                                let lock = if locked { "  · bloqueado" } else { "" };
-                                let row = ui.selectable_label(self.selection.contains(&id), format!("{name}{lock}"));
-                                if row.clicked() {
-                                    select = Some(id);
-                                }
-                                if row.secondary_clicked() && !self.selection.contains(&id) {
-                                    self.select(Some(id));
-                                }
-                                row.context_menu(|ui| self.object_menu(ui));
-                            });
+                        for idx in roots {
+                            self.draw_explorer_row(
+                                ui,
+                                idx,
+                                0,
+                                &rows,
+                                &children_map,
+                                &subtree_match,
+                                !filter.is_empty(),
+                                &mut select,
+                                &mut toggle,
+                            );
                         }
                     });
             }
@@ -1245,6 +1336,80 @@ impl App {
         if let Some((id, visible)) = toggle {
             self.exec(Command::SetVisible { id, visible });
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_explorer_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        idx: usize,
+        depth: usize,
+        rows: &[TreeRow],
+        children_map: &std::collections::HashMap<ObjectId, Vec<usize>>,
+        subtree_match: &[bool],
+        searching: bool,
+        select: &mut Option<ObjectId>,
+        toggle: &mut Option<(ObjectId, bool)>,
+    ) {
+        if depth > 64 {
+            return;
+        }
+        let r = &rows[idx];
+        let visible_kids: Vec<usize> =
+            children_map.get(&r.id).map(|kids| kids.iter().copied().filter(|&k| subtree_match[k]).collect()).unwrap_or_default();
+        let total_kids = children_map.get(&r.id).map_or(0, Vec::len);
+        let mut visible = r.visible;
+        let lock = if r.locked { "  · bloqueado" } else { "" };
+
+        if visible_kids.is_empty() {
+            ui.horizontal(|ui| {
+                if depth > 0 {
+                    // Align child checkboxes clearly to the right of their parent's toggle + checkbox.
+                    ui.add_space(depth as f32 * 22.0 + 18.0);
+                }
+                if ui.checkbox(&mut visible, "").on_hover_text("Visible").changed() {
+                    *toggle = Some((r.id, visible));
+                }
+                let row = ui.selectable_label(self.selection.contains(&r.id), format!("{}{lock}", r.name));
+                if row.clicked() {
+                    *select = Some(r.id);
+                }
+                if row.secondary_clicked() && !self.selection.contains(&r.id) {
+                    self.select(Some(r.id));
+                }
+                row.context_menu(|ui| self.object_menu(ui));
+            });
+            return;
+        }
+
+        let mut state =
+            egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), ui.make_persistent_id(("tree", r.id)), true);
+        if searching {
+            state.set_open(true);
+        }
+        ui.horizontal(|ui| {
+            if depth > 0 {
+                ui.add_space(depth as f32 * 22.0);
+            }
+            state.show_toggle_button(ui, egui::collapsing_header::paint_default_icon);
+            if ui.checkbox(&mut visible, "").on_hover_text("Visible").changed() {
+                *toggle = Some((r.id, visible));
+            }
+            let row = ui.selectable_label(self.selection.contains(&r.id), format!("{}{lock}", r.name));
+            ui.label(RichText::new(format!("· {total_kids}")).small().color(theme::FAINT));
+            if row.clicked() {
+                *select = Some(r.id);
+            }
+            if row.secondary_clicked() && !self.selection.contains(&r.id) {
+                self.select(Some(r.id));
+            }
+            row.context_menu(|ui| self.object_menu(ui));
+        });
+        state.show_body_unindented(ui, |ui| {
+            for kid in visible_kids {
+                self.draw_explorer_row(ui, kid, depth + 1, rows, children_map, subtree_match, searching, select, toggle);
+            }
+        });
     }
 
     fn len_edit(&self, ui: &mut egui::Ui, v: &mut f32) -> bool {
@@ -1294,9 +1459,44 @@ impl App {
                         self.exec(Command::SetLocked { id, locked: l });
                     }
                 });
+                theme::prop(ui, "Colgar de", |ui| {
+                    let current_label =
+                        o.parent.and_then(|pid| self.scene().get(pid)).map(|p| p.name.as_str()).unwrap_or("Ninguno").to_owned();
+                    let mut candidates: Vec<(ObjectId, String, bool)> = self
+                        .scene()
+                        .objects
+                        .iter()
+                        .filter(|c| c.id != id && !self.scene().would_cycle(id, c.id))
+                        .map(|c| (c.id, c.name.clone(), matches!(c.kind, ObjectKind::Truss { .. })))
+                        .collect();
+                    candidates.sort_by_key(|&(_, _, is_truss)| !is_truss);
+                    let mut chosen = o.parent;
+                    ui.add_enabled_ui(!o.locked, |ui| {
+                        egui::ComboBox::from_id_salt(("parent", id)).width(170.0).selected_text(current_label).show_ui(ui, |ui| {
+                            ui.selectable_value(&mut chosen, None, "Ninguno");
+                            let mut saw_truss = false;
+                            let mut separated = false;
+                            for (cid, cname, is_truss) in &candidates {
+                                if *is_truss {
+                                    saw_truss = true;
+                                } else if saw_truss && !separated {
+                                    ui.separator();
+                                    separated = true;
+                                }
+                                ui.selectable_value(&mut chosen, Some(*cid), cname);
+                            }
+                        });
+                    });
+                    if chosen != o.parent {
+                        self.exec(Command::SetParent { id, parent: chosen, keep_world: true });
+                    }
+                });
             });
         });
         theme::section(ui, "Posición", true, |ui| {
+            if let Some(pname) = o.parent.and_then(|pid| self.scene().get(pid)).map(|p| p.name.as_str()) {
+                theme::hint(ui, &format!("Local respecto a {pname}."));
+            }
             let mut t = o.transform;
             let mut changed = false;
             ui.add_enabled_ui(!o.locked, |ui| {
@@ -1475,7 +1675,10 @@ impl App {
     }
 
     fn focus_selection(&mut self) {
-        let ps: Vec<Vec3> = self.selection.iter().filter_map(|&id| self.scene().get(id)).map(|o| o.transform.position).collect();
+        let sc = self.scene();
+        let worlds = sc.world_transforms();
+        let ps: Vec<Vec3> =
+            self.selection.iter().filter_map(|&id| sc.get(id).map(|o| worlds.get(&id).copied().unwrap_or(o.transform).position)).collect();
         if !ps.is_empty() {
             self.orbit.target = ps.iter().sum::<Vec3>() / ps.len() as f32;
             self.look_through = None;
@@ -2016,7 +2219,7 @@ impl App {
                 self.exec_gesture(format!("patch{id}"), Command::SetPatch { id, patch: patched.then_some(p) });
             }
             // Illuminance where the beam axis meets the floor: a quick sanity check of the photometry.
-            if let Some(beam) = self.scene().get(id).and_then(geometry::fixture_beam)
+            if let Some(beam) = self.scene().get(id).and_then(|o| geometry::fixture_beam(self.scene(), o))
                 && beam.direction.y < -0.05
             {
                 let hit = beam.origin + beam.direction * (-beam.origin.y / beam.direction.y);
@@ -2284,9 +2487,9 @@ impl App {
             })
         };
 
-        // Gizmo at the primary selection, sized to ~90 px on screen.
+        // Gizmo at the primary selection (world position), sized to ~90 px on screen.
         let gizmo = self.primary().and_then(|id| self.scene().get(id)).filter(|o| !o.locked && self.tool != Tool::Measure).map(|o| {
-            let pivot = o.transform.position;
+            let pivot = self.scene().world_transform(o.id).unwrap_or(o.transform).position;
             let world_per_px = match cam.ortho_height {
                 Some(h) => h / rect.height(),
                 None => 2.0 * (pivot - cam.eye).length() * (cam.fov_y_deg.to_radians() / 2.0).tan() / rect.height(),
@@ -2376,7 +2579,7 @@ impl App {
                 }
                 let obj = self.scene().get(id).expect("picked");
                 if !obj.locked {
-                    let (anchor, hit) = (obj.transform.position, o + d * t);
+                    let (anchor, hit) = (self.scene().world_transform(id).unwrap_or(obj.transform).position, o + d * t);
                     self.drag =
                         Some(Drag::Free { anchor, plane_y: hit.y, grab_offset: anchor - hit, vertical: shift, origins: self.origins() });
                 }
@@ -2407,14 +2610,14 @@ impl App {
                         to.z = snap(hit.z + grab_offset.z, 0.25);
                     }
                     let mut delta = to - *anchor;
-                    if let [(id, t)] = origins.as_slice() {
+                    if let [(id, t, _)] = origins.as_slice() {
                         delta += truss_snap(self.scene(), *id, *t, delta);
                     }
-                    Some(origins.iter().map(|&(id, t)| (id, Transform { position: t.position + delta, ..t })).collect())
+                    Some(origins.iter().map(|&(id, t, pw)| (id, to_local(Transform { position: t.position + delta, ..t }, pw))).collect())
                 }
                 Drag::Axis { axis, pivot, start, origins } => geometry::closest_on_axis(o, d, *pivot, *axis).map(|s| {
                     let delta = *axis * snap(s - start, 0.25);
-                    origins.iter().map(|&(id, t)| (id, Transform { position: t.position + delta, ..t })).collect()
+                    origins.iter().map(|&(id, t, pw)| (id, to_local(Transform { position: t.position + delta, ..t }, pw))).collect()
                 }),
                 Drag::Rotate { axis, pivot, center, start_angle, toward_camera, origins } => {
                     let mut deg = (screen_angle(*center, p) - start_angle).to_degrees();
@@ -2423,7 +2626,7 @@ impl App {
                         deg = -deg;
                     }
                     let q = Quat::from_axis_angle(*axis, snap(deg, 15.0).to_radians());
-                    Some(origins.iter().map(|&(id, t)| (id, rotate_about(t, *pivot, q))).collect())
+                    Some(origins.iter().map(|&(id, t, pw)| (id, to_local(rotate_about(t, *pivot, q), pw))).collect())
                 }
                 Drag::Box { .. } => None,
             };
@@ -2659,6 +2862,23 @@ impl App {
     }
 }
 
+struct TreeRow {
+    id: ObjectId,
+    parent: Option<ObjectId>,
+    name: String,
+    kind: &'static str,
+    visible: bool,
+    locked: bool,
+    matches: bool,
+}
+
+fn to_local(world: Transform, parent_world: Option<Transform>) -> Transform {
+    match parent_world {
+        Some(pw) => world.relative_to(pw),
+        None => world,
+    }
+}
+
 /// Ends of a truss (it runs along local X).
 fn obj_is_fixture(item: &library::Item) -> bool {
     matches!(item, library::Item::Fixture(_))
@@ -2672,12 +2892,19 @@ fn truss_ends(t: Transform, length: f32) -> [Vec3; 2] {
 /// Extra offset that joins a dragged truss end to the nearest other truss end within 40 cm.
 fn truss_snap(scene: &Scene, id: ObjectId, start: Transform, delta: Vec3) -> Vec3 {
     let Some(ObjectKind::Truss { length }) = scene.get(id).map(|o| &o.kind) else { return Vec3::ZERO };
+    let worlds = scene.world_transforms();
     let mine = truss_ends(Transform { position: start.position + delta, ..start }, *length);
     scene
         .objects
         .iter()
-        .filter(|o| o.id != id && o.visible)
-        .filter_map(|o| if let ObjectKind::Truss { length } = o.kind { Some(truss_ends(o.transform, length)) } else { None })
+        .filter(|o| o.id != id && o.visible && !scene.would_cycle(id, o.id))
+        .filter_map(|o| {
+            if let ObjectKind::Truss { length } = o.kind {
+                Some(truss_ends(worlds.get(&o.id).copied().unwrap_or(o.transform), length))
+            } else {
+                None
+            }
+        })
         .flatten()
         .flat_map(|other| mine.map(|m| other - m))
         .filter(|gap| gap.length() < 0.4)
