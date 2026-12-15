@@ -130,6 +130,9 @@ pub fn scene_universes(scene: &Scene) -> std::collections::BTreeSet<u16> {
                     out.insert(u);
                 }
             }
+            ObjectKind::HazeMachine { patch: Some(p), .. } => {
+                out.insert(p.universe);
+            }
             _ => {}
         }
     }
@@ -167,6 +170,7 @@ pub fn find_conflicts(scene: &Scene) -> Vec<PatchIssue> {
                     }
                 }
             }
+            ObjectKind::HazeMachine { patch: Some(p), .. } => spans.push((p.universe, p.address, p.address, o.id)),
             _ => {}
         }
     }
@@ -193,6 +197,9 @@ pub fn auto_patch(scene: &Scene, start: DmxAddress, repatch_all: bool) -> Vec<(O
             for (u, s, e) in led_screen_spans(*p, *pixels_x, *pixels_y) {
                 used.entry(u).or_default().push((s, e));
             }
+        }
+        if let ObjectKind::HazeMachine { patch: Some(p), .. } = &o.kind {
+            used.entry(p.universe).or_default().push((p.address, p.address));
         }
     }
     if !repatch_all {
@@ -415,6 +422,9 @@ pub fn encode(scene: &Scene) -> Universes {
                     ch += if c.fine { 2 } else { 1 };
                 }
             }
+            ObjectKind::HazeMachine { output, patch: Some(p), .. } if (1..=512).contains(&p.address) => {
+                out.entry(p.universe).or_insert([0; 512])[p.address as usize - 1] = (output.clamp(0.0, 1.0) * 255.0).round() as u8;
+            }
             ObjectKind::LedScreen { pixels_x, pixels_y, patch: Some(p), pixels, .. } => {
                 let total = *pixels_x as usize * *pixels_y as usize;
                 if total == 0 || *pixels_x > MAX_LED_SCREEN_WIDTH || *pixels_y > MAX_LED_SCREEN_HEIGHT || p.address > 510 {
@@ -604,6 +614,11 @@ pub fn decode_into(scene: &mut Scene, universes: &Universes) {
                     s.color = color;
                 }
                 t.clamp_state(s);
+            }
+            ObjectKind::HazeMachine { output, patch: Some(p), .. } if (1..=512).contains(&p.address) => {
+                if let Some(u) = universes.get(&p.universe) {
+                    *output = u[p.address as usize - 1] as f32 / 255.0;
+                }
             }
             ObjectKind::LedScreen { pixels_x, pixels_y, patch: Some(p), pixels, .. } => {
                 let total = *pixels_x as usize * *pixels_y as usize;
@@ -1089,5 +1104,25 @@ mod tests {
         let state = crate::FixtureState { color: [0.0, 0.0, 1.0], cell_colors: vec![[1.0, 0.0, 0.0]; 12], ..Default::default() };
         d.execute(crate::Command::SetFixtureState { id, state }).unwrap();
         assert!(d.scene.get(id).unwrap().fixture().unwrap().state.cell_colors.is_empty(), "mode 0 has one colour for the whole bar");
+    }
+
+    #[test]
+    fn haze_machine_output_follows_its_dmx_channel() {
+        let mut s = Scene::default();
+        let p = DmxAddress { universe: 2, address: 512 };
+        let mut o = crate::SceneObject::new(
+            "Hazer",
+            crate::Transform::default(),
+            ObjectKind::HazeMachine { output: 0.0, patch: Some(p), fill: 0.0 },
+        );
+        o.id = ObjectId(1);
+        s.objects.push(o);
+        let mut u = [0u8; 512];
+        u[511] = 128;
+        decode_into(&mut s, &Universes::from([(2, u)]));
+        let ObjectKind::HazeMachine { output, .. } = s.objects[0].kind else { unreachable!() };
+        assert!((output - 128.0 / 255.0).abs() < 1e-6);
+        assert_eq!(encode(&s)[&2][511], 128, "the monitor shows the same value");
+        assert_eq!(scene_universes(&s), [2].into());
     }
 }

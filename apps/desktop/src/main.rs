@@ -291,6 +291,9 @@ struct App {
     /// Autosave found at startup, waiting for the user to recover or discard it.
     recovery: Option<PathBuf>,
     motion: MotionSim,
+    haze: gnom3d_core::haze::HazeSim,
+    /// Fill of each haze machine in the last frame shown (for the inspector).
+    haze_fill: std::collections::HashMap<ObjectId, f32>,
     last_frame: Instant,
     /// Show clock for strobes and rotating optics.
     started: Instant,
@@ -369,6 +372,8 @@ impl App {
             autosave_revision: 0,
             recovery: autosave_path().exists().then(autosave_path),
             motion: MotionSim::default(),
+            haze: Default::default(),
+            haze_fill: Default::default(),
             last_frame: Instant::now(),
             started: Instant::now(),
             frame: 0,
@@ -1034,7 +1039,7 @@ impl App {
             }
             match &mut o.kind {
                 ObjectKind::Fixture(f) => f.patch = None,
-                ObjectKind::LedScreen { patch, .. } => *patch = None,
+                ObjectKind::LedScreen { patch, .. } | ObjectKind::HazeMachine { patch, .. } => *patch = None,
                 _ => {}
             }
             commands.push(Command::Insert { object: o, index: None });
@@ -1702,6 +1707,44 @@ impl App {
                     theme::warn(ui, &format!("Solo se dibujan los {} primeros volúmenes de haze visibles.", gnom3d_core::MAX_HAZE_VOLUMES));
                 }
             }),
+            ObjectKind::HazeMachine { output, patch, fill } => {
+                theme::section(ui, "Máquina de haze", true, |ui| {
+                    theme::props(ui, "haze-machine", |ui| {
+                        theme::prop(ui, "Salida", |ui| {
+                            ui.add_enabled_ui(patch.is_none(), |ui| kind_changed |= ui.add(theme::percent(output)).changed())
+                                .response
+                                .on_disabled_hover_text("Con patch DMX la salida llega de la consola.");
+                        });
+                    });
+                    let live = self.haze_fill.get(&id).copied().unwrap_or(*fill);
+                    theme::hint(
+                        ui,
+                        &format!(
+                            "Lleno al {:.0} %. Sopla hacia su +Z local y llena la sala poco a poco (estimado, sin datos medidos).",
+                            live * 100.0
+                        ),
+                    );
+                });
+                theme::section(ui, "DMX", true, |ui| {
+                    let mut p = patch.unwrap_or(DmxAddress { universe: 1, address: 1 });
+                    let mut patched = patch.is_some();
+                    let mut pc = false;
+                    theme::props(ui, "haze-machine-dmx", |ui| {
+                        theme::prop(ui, "Dirección", |ui| {
+                            pc |= ui.checkbox(&mut patched, "").on_hover_text("Patcheada").changed();
+                            ui.add_enabled_ui(patched, |ui| {
+                                pc |= ui.add(egui::DragValue::new(&mut p.universe).range(1..=63999).prefix("U ")).changed();
+                                pc |= ui.add(egui::DragValue::new(&mut p.address).range(1..=512).prefix("@ ")).changed();
+                            });
+                        });
+                    });
+                    if pc {
+                        *patch = patched.then_some(p);
+                        kind_changed = true;
+                    }
+                    theme::hint(ui, "Un canal: salida 0–255. GNOM3D solo escucha; nunca acciona la máquina real.");
+                });
+            }
             ObjectKind::Camera { fov_y_deg } => theme::section(ui, "Cámara", true, |ui| {
                 theme::props(ui, "camera", |ui| {
                     theme::prop(ui, "Campo vertical", |ui| {
@@ -2673,6 +2716,14 @@ impl App {
                                     *pixels_x as usize * *pixels_y as usize * 3,
                                 ))
                             }
+                            ObjectKind::HazeMachine { patch, .. } => Some((
+                                o.id,
+                                o.name.clone(),
+                                "Máquina de haze".to_string(),
+                                patch.map(|p| p.universe),
+                                patch.map(|p| p.to_string()).unwrap_or_else(|| "—".into()),
+                                1,
+                            )),
                             _ => None,
                         })
                         .collect();
@@ -3074,6 +3125,15 @@ impl App {
             live |= st.is_live();
         }
         let moving = self.motion.step(&mut view_scene, dt);
+        let hazing = self.haze.step(&mut view_scene, dt);
+        self.haze_fill = view_scene
+            .objects
+            .iter()
+            .filter_map(|o| match o.kind {
+                ObjectKind::HazeMachine { fill, .. } => Some((o.id, fill)),
+                _ => None,
+            })
+            .collect();
         let opts = RenderOptions { width: w, height: h, ..self.render_options() };
         let t0 = Instant::now();
         self.stats = self.renderer.render(&view_scene, &cam, &opts);
@@ -3083,7 +3143,7 @@ impl App {
             let s = &f.state;
             s.dimmer > 0.0 && (s.strobe_hz > 0.0 || s.gobo_rpm != 0.0 || (s.prism && s.prism_rpm > 0.0))
         });
-        if moving || live || animated {
+        if moving || live || animated || hazing {
             ui.ctx().request_repaint_after(Duration::from_millis(16));
         } else if self.input.listening() || self.input.timecode.listening() {
             // Idle but listening: wake up often enough to notice a console or timecode starting.
@@ -3385,6 +3445,7 @@ fn kind_names(label: &str) -> (&'static str, &'static str) {
         "led_screen" => ("Pantalla LED", "Pantallas LED"),
         "audience" => ("Público", "Público"),
         "haze_volume" => ("Haze local", "Haze local"),
+        "haze_machine" => ("Máquina de haze", "Máquinas de haze"),
         _ => ("Objeto", "Objetos"),
     }
 }

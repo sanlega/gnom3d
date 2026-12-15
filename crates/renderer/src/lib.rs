@@ -954,13 +954,19 @@ impl Renderer {
     fn haze_volumes(scene: &Scene) -> ([[f32; 4]; 4 * gnom3d_core::MAX_HAZE_VOLUMES], u32) {
         let mut out = [[0.0; 4]; 4 * gnom3d_core::MAX_HAZE_VOLUMES];
         let worlds = scene.world_transforms();
+        // Haze volumes, and the plume in front of each running haze machine.
         let volumes = scene.objects.iter().filter(|o| o.visible).filter_map(|o| match o.kind {
-            gnom3d_core::ObjectKind::HazeVolume { size, density } if density > 0.0 => Some((o, size, density)),
+            gnom3d_core::ObjectKind::HazeVolume { size, density } if density > 0.0 => Some((o, Vec3::ZERO, size, density)),
+            gnom3d_core::ObjectKind::HazeMachine { fill, .. } if fill > 0.0 => {
+                let (centre, size, density) = gnom3d_core::haze::plume(fill);
+                Some((o, centre, size, density))
+            }
             _ => None,
         });
         let mut n = 0;
-        for (o, size, density) in volumes.take(gnom3d_core::MAX_HAZE_VOLUMES) {
-            let inv = worlds.get(&o.id).copied().unwrap_or(o.transform).matrix().inverse();
+        for (o, centre, size, density) in volumes.take(gnom3d_core::MAX_HAZE_VOLUMES) {
+            let world = worlds.get(&o.id).copied().unwrap_or(o.transform).matrix() * glam::Mat4::from_translation(centre);
+            let inv = world.inverse();
             for r in 0..3 {
                 out[n * 4 + r] = inv.row(r).to_array();
             }
@@ -1245,6 +1251,8 @@ impl Renderer {
         }
         let vp = camera.view_proj(w as f32 / h as f32);
         let (haze, haze_count) = Self::haze_volumes(scene);
+        // Running haze machines thicken the whole room on top of the scene's haze setting.
+        let room_density = scene.atmosphere.density + gnom3d_core::haze::room_density(scene);
         let (tile_ranges, tile_lights) = tiles::bin(&self.lights, vp, w, h);
         let (ranges_len, lights_len) = (tile_ranges.len() * 2, tile_lights.len());
         let mut regroup = false;
@@ -1268,7 +1276,7 @@ impl Renderer {
             inv_view_proj: vp.inverse().to_cols_array_2d(),
             cam_pos: camera.eye.extend(opts.bloom.clamp(0.0, 1.0)).to_array(),
             viewport: [w as f32, h as f32, 1.0 / w as f32, 1.0 / h as f32],
-            atmos: [scene.atmosphere.density, scene.atmosphere.anisotropy, 1.0, self.shadow_count as f32],
+            atmos: [room_density, scene.atmosphere.anisotropy, 1.0, self.shadow_count as f32],
             params: [opts.ambient_lux, opts.exposure, opts.quality.volume_samples() as f32, opts.frame as f32],
             counts: [self.lights.len() as u32, opts.grid as u32, self.beam_lights, camera.ortho_height.is_some() as u32],
             haze,
@@ -1360,7 +1368,7 @@ impl Renderer {
                 }
             }
         }
-        if (scene.atmosphere.density > 0.0 || haze_count > 0) && self.beam_lights > 0 {
+        if (room_density > 0.0 || haze_count > 0) && self.beam_lights > 0 {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("volume"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {

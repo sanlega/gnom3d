@@ -209,6 +209,16 @@ pub enum ObjectKind {
         size: Vec3,
         density: f32,
     },
+    /// Haze machine on the floor, blowing along local +Z. `output` (0..1) is its level, or the
+    /// value of its one DMX channel when patched and receiving. Visual only: GNOM3D never drives it.
+    HazeMachine {
+        output: f32,
+        #[serde(default)]
+        patch: Option<DmxAddress>,
+        /// How much haze it has put out so far (0..1), from `haze::HazeSim`; not persisted.
+        #[serde(skip)]
+        fill: f32,
+    },
 }
 
 /// Deepest parent chain allowed (the outliner shows this many levels).
@@ -230,6 +240,7 @@ impl ObjectKind {
             ObjectKind::LedScreen { .. } => "led_screen",
             ObjectKind::Audience { .. } => "audience",
             ObjectKind::HazeVolume { .. } => "haze_volume",
+            ObjectKind::HazeMachine { .. } => "haze_machine",
         }
     }
 }

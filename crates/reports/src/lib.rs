@@ -32,6 +32,7 @@ pub enum EquipmentKind {
     Steps,
     Model,
     Camera,
+    HazeMachine,
 }
 
 impl EquipmentKind {
@@ -45,6 +46,7 @@ impl EquipmentKind {
             EquipmentKind::Steps => "Escalera / grada",
             EquipmentKind::Model => "Modelo 3D",
             EquipmentKind::Camera => "Cámara",
+            EquipmentKind::HazeMachine => "Máquina de haze",
         }
     }
 }
@@ -138,6 +140,7 @@ pub fn equipment(scene: &Scene) -> Vec<EquipmentLine> {
     let mut steps_count = 0usize;
     let mut model_count = 0usize;
     let mut camera_count = 0usize;
+    let mut hazer_count = 0usize;
 
     for obj in &scene.objects {
         match &obj.kind {
@@ -168,6 +171,7 @@ pub fn equipment(scene: &Scene) -> Vec<EquipmentLine> {
             ObjectKind::Steps { .. } => steps_count += 1,
             ObjectKind::Model { .. } => model_count += 1,
             ObjectKind::Camera { .. } => camera_count += 1,
+            ObjectKind::HazeMachine { .. } => hazer_count += 1,
             // People, not equipment.
             ObjectKind::Audience { .. } | ObjectKind::HazeVolume { .. } => {}
         }
@@ -293,6 +297,19 @@ pub fn equipment(scene: &Scene) -> Vec<EquipmentLine> {
             type_id: None,
             count: camera_count,
             model: "Cámara".to_owned(),
+            manufacturer: None,
+            total_length_m: None,
+            total_power_w: None,
+            total_weight_kg: None,
+            estimated: false,
+        });
+    }
+    if hazer_count > 0 {
+        out.push(EquipmentLine {
+            kind: EquipmentKind::HazeMachine,
+            type_id: None,
+            count: hazer_count,
+            model: "Máquina de haze (genérica)".to_owned(),
             manufacturer: None,
             total_length_m: None,
             total_power_w: None,

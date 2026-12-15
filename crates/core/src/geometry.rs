@@ -154,6 +154,13 @@ pub fn parts_at(scene: &Scene, obj: &SceneObject, m: Mat4, out: &mut Vec<Part>) 
         }
         // Drawn by the renderer's volume pass, not as surfaces.
         ObjectKind::HazeVolume { .. } => {}
+        ObjectKind::HazeMachine { .. } => {
+            push(Primitive::Cube, m * box_at(Vec3::new(0.0, 0.15, 0.0), Vec3::new(0.45, 0.3, 0.6)), BODY, Surface::Matte, 0.0);
+            let nozzle = Mat4::from_translation(Vec3::new(0.0, 0.18, 0.33))
+                * Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2)
+                * Mat4::from_scale(Vec3::new(0.08, 0.08, 0.08));
+            push(Primitive::Cylinder, m * nozzle, Vec3::splat(0.25), Surface::Metal, 0.0);
+        }
         ObjectKind::Camera { .. } => {
             let body = Vec3::new(0.12, 0.14, 0.22);
             push(Primitive::Cube, m * box_at(Vec3::Z * 0.16, body), Vec3::new(0.15, 0.15, 0.17), Surface::Metal, 0.0);

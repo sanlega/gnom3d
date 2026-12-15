@@ -2,6 +2,9 @@
 
 ## Sin publicar
 
+- Máquina de haze: objeto con salida manual o por un canal DMX. Mientras funciona, llena la sala poco a
+  poco y forma un penacho delante; al pararla, el haze se disipa. Los ritmos son estimados. Aparece en
+  el rider y en el plano.
 - Rendimiento: culling de luces por mosaicos de pantalla. Cada píxel solo calcula las luces cuyo cono
   (recortado en el suelo) cubre su mosaico; con 1000 luces a 1080p, de 23,5 a 11,4 ms por frame.
 - Correcciones tras revisión:

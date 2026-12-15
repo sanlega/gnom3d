@@ -81,6 +81,11 @@ pub const STRUCTURES: &[Structure] = &[
         make: || (2.5, ObjectKind::HazeVolume { size: Vec3::new(8.0, 5.0, 8.0), density: 0.08 }),
     },
     Structure {
+        name: "Máquina de haze",
+        hint: "Hazer en el suelo que sopla hacia +Z, al 50 %",
+        make: || (0.0, ObjectKind::HazeMachine { output: 0.5, patch: None, fill: 0.0 }),
+    },
+    Structure {
         name: "Pantalla LED",
         hint: "Pantalla LED DMX de 4 × 2,25 m (16 × 9 px)",
         make: || (2.5, ObjectKind::LedScreen { width: 4.0, height: 2.25, pixels_x: 16, pixels_y: 9, patch: None, pixels: Vec::new() }),

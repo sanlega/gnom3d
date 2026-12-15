@@ -136,7 +136,7 @@ Pulsa `L`, el botón **Añadir desde la biblioteca** en el panel izquierdo o **V
   - `CMY Moving Spot (600 W class)` (mezcla sustractiva CMY + CTO)
   - `Discharge Moving Spot, Colour Wheel (250 W class)` (rueda de color de 8 ranuras)
 
-En el panel izquierdo, debajo de **Añadir desde la biblioteca**, también tienes botones directos para insertar **Escenario**, **Truss**, **Bloque**, **Pared**, **Escalera**, **Gradas**, **Pantalla LED**, **Público**, **Haze local**, **Cámara** (crea una cámara fija desde el punto de vista actual) y **GLB…**.
+En el panel izquierdo, debajo de **Añadir desde la biblioteca**, también tienes botones directos para insertar **Escenario**, **Truss**, **Bloque**, **Pared**, **Escalera**, **Gradas**, **Pantalla LED**, **Público**, **Haze local**, **Máquina de haze**, **Cámara** (crea una cámara fija desde el punto de vista actual) y **GLB…**.
 
 ### Añadir y colgar focos
 
@@ -193,6 +193,7 @@ Pulsa `2` o la pestaña **En vivo**. El panel derecho agrupa los controles de re
   - `ESTADO` indica **en vivo**, **parado · mantiene** o **sin datos**. Si un universo recibe datos pero ningún foco está patcheado en él, aparece la nota «ningún foco».
 - **Atmósfera:** controles de **Haze** (densidad en `/m`) y **Brillo frontal** (anisotropía `g` de Henyey-Greenstein).
 - **Haze local:** el botón **Haze local** del panel izquierdo crea una caja de haze (8 × 5 × 8 m, `0,08 /m`) que se suma al haze general; con el haze general a 0 puedes tener haze solo en una zona. En el inspector ajustas **Ancho**, **Alto**, **Fondo** y **Densidad**. La densidad se difumina en el 30 % exterior de la caja. En el visor se ve su contorno (en color de acento si está seleccionada) y solo se ilumina donde la cruzan los haces. Se dibujan como mucho **8** a la vez.
+- **Máquina de haze:** el botón **Máquina de haze** pone un hazer en el suelo que sopla hacia su `+Z` local. Su **Salida** (0–100 %) se ajusta en el inspector o, si le das una dirección DMX (un canal, `0–255`), llega desde la consola. Mientras funciona, delante de ella crece un penacho de haze y toda la sala se va llenando (a plena salida, alrededor del 60 % en un minuto); al pararla, el haze se va en unos minutos. Los ritmos son **estimados**, no medidos. El penacho cuenta dentro de los 8 volúmenes de haze. En los renders fijos (CLI y MCP) la máquina se muestra ya asentada en su salida. GNOM3D solo escucha ese canal: nunca acciona una máquina real.
 
 En la barra de estado inferior aparecen las insignias verdes **ART-NET IN** y **SACN IN** cuando entra tráfico activo.
 

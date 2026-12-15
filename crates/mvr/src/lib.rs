@@ -260,7 +260,7 @@ pub fn export_mvr(scene: &Scene, name: &str) -> Result<Vec<u8>, String> {
                 xml.push_str("          </SceneObject>\n");
             }
             // MVR has no camera or audience objects.
-            ObjectKind::Camera { .. } | ObjectKind::Audience { .. } | ObjectKind::HazeVolume { .. } => {}
+            ObjectKind::Camera { .. } | ObjectKind::Audience { .. } | ObjectKind::HazeVolume { .. } | ObjectKind::HazeMachine { .. } => {}
         }
     }
 

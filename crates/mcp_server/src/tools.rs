@@ -83,7 +83,7 @@ const TOOLS: &[Tool] = &[
         destructive: false,
         schema: || {
             obj(
-                json!({ "kind": {"enum": ["stage", "truss", "block", "fixture", "model", "steps", "camera", "led_screen", "audience", "haze_volume"]}, "name_contains": {"type": "string"}, "offset": {"type": "integer", "minimum": 0}, "limit": {"type": "integer", "minimum": 1, "maximum": 500} }),
+                json!({ "kind": {"enum": ["stage", "truss", "block", "fixture", "model", "steps", "camera", "led_screen", "audience", "haze_volume", "haze_machine"]}, "name_contains": {"type": "string"}, "offset": {"type": "integer", "minimum": 0}, "limit": {"type": "integer", "minimum": 1, "maximum": 500} }),
                 &[],
             )
         },
@@ -1017,7 +1017,9 @@ fn capture(s: &mut Server, a: &Value) -> Result<Value, String> {
         ..Default::default()
     };
     let save = opt::<String>(a, "save_path")?.map(|p| s.resolve(&p, "png")).transpose()?;
-    let scene = s.session.doc.scene.clone();
+    let mut scene = s.session.doc.scene.clone();
+    // A still has no clock: show haze machines as they settle at their output.
+    gnom3d_core::haze::settle(&mut scene);
     let (img, stats) = s.renderer()?.capture(&scene, &cam, &opts)?;
     let mut png = Vec::new();
     img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).map_err(|e| e.to_string())?;

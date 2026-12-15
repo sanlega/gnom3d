@@ -161,6 +161,15 @@ fn validate_kind(scene: &Scene, kind: &mut ObjectKind) -> Result<Vec<String>, Co
                 return err("haze density must be within 0..2 (1/m)");
             }
         }
+        ObjectKind::HazeMachine { output, patch, fill } => {
+            if !(output.is_finite() && (0.0..=1.0).contains(output)) {
+                return err("haze machine output must be within 0..1");
+            }
+            if let Some(p) = patch {
+                p.validate()?;
+            }
+            *fill = fill.clamp(0.0, 1.0);
+        }
         ObjectKind::Block { size, .. } => {
             pos(size.x, "size.x")?;
             pos(size.y, "size.y")?;
@@ -374,6 +383,12 @@ pub fn apply(scene: &mut Scene, cmd: Command) -> Result<(Command, Outcome), Comm
                         p.validate()?;
                     }
                     std::mem::replace(&mut f.patch, patch)
+                }
+                ObjectKind::HazeMachine { patch: machine_patch, .. } => {
+                    if let Some(p) = patch {
+                        p.validate()?;
+                    }
+                    std::mem::replace(machine_patch, patch)
                 }
                 ObjectKind::LedScreen { pixels_x, pixels_y, patch: screen_patch, .. } => {
                     if let Some(p) = patch {

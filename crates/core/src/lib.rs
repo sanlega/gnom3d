@@ -8,6 +8,7 @@ pub mod command;
 pub mod dmx;
 pub mod fixtures;
 pub mod geometry;
+pub mod haze;
 pub mod ies;
 pub mod model;
 pub mod motion;
