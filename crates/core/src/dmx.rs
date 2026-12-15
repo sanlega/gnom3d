@@ -8,9 +8,11 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 use crate::command::CommandError;
-use crate::fixtures::{self, Attribute, ColorSlot, ColorSystem, FixtureType};
+use crate::fixtures::{self, Attribute, ColorSlot, ColorSystem, DmxMode, FixtureType};
 use crate::photometry;
-use crate::scene::{Fixture, FixtureState, ObjectId, Scene};
+use crate::scene::{
+    Fixture, FixtureState, LED_SCREEN_PIXELS_PER_UNIVERSE, MAX_LED_SCREEN_HEIGHT, MAX_LED_SCREEN_WIDTH, ObjectId, ObjectKind, Scene,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct DmxAddress {
@@ -45,6 +47,95 @@ pub fn footprint(f: &Fixture) -> Option<u16> {
     fixtures::find(&f.type_id)?.mode(f.mode).map(|m| m.footprint())
 }
 
+/// Validates that an LED screen's DMX patch fits at least one pixel in its starting universe
+/// (`address <= 510`) and that its universe span stays within `1..=63999`.
+pub fn validate_led_screen_patch(patch: DmxAddress, pixels_x: u16, pixels_y: u16) -> Result<(), CommandError> {
+    patch.validate()?;
+    if patch.address > 510 {
+        return Err(CommandError(format!(
+            "LED screen start address {} leaves fewer than 3 channels in universe {}",
+            patch.address, patch.universe
+        )));
+    }
+    let total = pixels_x as usize * pixels_y as usize;
+    if total == 0 {
+        return Ok(());
+    }
+    let first_cap = (513 - patch.address as usize) / 3;
+    let extra_universes = total.saturating_sub(first_cap).div_ceil(LED_SCREEN_PIXELS_PER_UNIVERSE);
+    let last_u = patch.universe as usize + extra_universes;
+    if last_u > 63999 {
+        return Err(CommandError(format!("LED screen spans past universe 63999 (ends at universe {last_u})")));
+    }
+    Ok(())
+}
+
+/// Per-universe channel spans `(universe, first_1based, last_1based)` occupied by an LED screen
+/// of `pixels_x × pixels_y` starting at `patch`.
+///
+/// Layout: pixels run row-major (top-left to bottom-right), 3 consecutive channels `(R, G, B)`
+/// per pixel. Pixels are never split across universe boundaries: the first universe holds
+/// `(513 - patch.address) / 3` pixels starting at `patch.address`, and each following consecutive
+/// universe holds up to `512 / 3 = 170` pixels starting at channel 1 (channels 511–512 unused).
+pub fn led_screen_spans(patch: DmxAddress, pixels_x: u16, pixels_y: u16) -> Vec<(u16, u16, u16)> {
+    let mut rem = pixels_x as usize * pixels_y as usize;
+    if rem == 0 || patch.address == 0 || patch.address > 510 {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let first_cap = (513 - patch.address as usize) / 3;
+    let take = rem.min(first_cap);
+    if take > 0 {
+        out.push((patch.universe, patch.address, patch.address + (take * 3) as u16 - 1));
+        rem -= take;
+    }
+    let mut u = patch.universe as usize + 1;
+    while rem > 0 && u <= 63999 {
+        let take = rem.min(LED_SCREEN_PIXELS_PER_UNIVERSE);
+        out.push((u as u16, 1, (take * 3) as u16));
+        rem -= take;
+        u += 1;
+    }
+    out
+}
+
+/// Maps 0-based pixel `(x, y)` (top-left origin) of an LED screen to `(universe, 0-based R index)`.
+pub fn led_screen_pixel_slot(patch: DmxAddress, pixels_x: u16, x: u16, y: u16) -> Option<(u16, usize)> {
+    if patch.address == 0 || patch.address > 510 || x >= pixels_x {
+        return None;
+    }
+    let idx = y as usize * pixels_x as usize + x as usize;
+    let first_cap = (513 - patch.address as usize) / 3;
+    if idx < first_cap {
+        Some((patch.universe, (patch.address as usize - 1) + idx * 3))
+    } else {
+        let rem = idx - first_cap;
+        let u = patch.universe as usize + 1 + rem / LED_SCREEN_PIXELS_PER_UNIVERSE;
+        (u <= 63999).then_some((u as u16, (rem % LED_SCREEN_PIXELS_PER_UNIVERSE) * 3))
+    }
+}
+
+/// All 1-based DMX universes referenced by patched fixtures and LED screens in `scene`.
+pub fn scene_universes(scene: &Scene) -> std::collections::BTreeSet<u16> {
+    let mut out = std::collections::BTreeSet::new();
+    for o in &scene.objects {
+        match &o.kind {
+            ObjectKind::Fixture(f) => {
+                if let Some(p) = f.patch {
+                    out.insert(p.universe);
+                }
+            }
+            ObjectKind::LedScreen { pixels_x, pixels_y, patch: Some(p), .. } => {
+                for (u, _, _) in led_screen_spans(*p, *pixels_x, *pixels_y) {
+                    out.insert(u);
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PatchIssue {
@@ -57,13 +148,27 @@ pub enum PatchIssue {
 pub fn find_conflicts(scene: &Scene) -> Vec<PatchIssue> {
     let mut spans: Vec<(u16, u16, u16, ObjectId)> = Vec::new(); // universe, start, end, id
     let mut issues = Vec::new();
-    for (o, f) in scene.fixtures() {
-        let (Some(p), Some(n)) = (f.patch, footprint(f)) else { continue };
-        let end = p.address + n - 1;
-        if end > 512 {
-            issues.push(PatchIssue::OutOfUniverse { id: o.id, universe: p.universe, last_channel: end });
+    for o in &scene.objects {
+        match &o.kind {
+            ObjectKind::Fixture(f) => {
+                let (Some(p), Some(n)) = (f.patch, footprint(f)) else { continue };
+                let end = p.address + n - 1;
+                if end > 512 {
+                    issues.push(PatchIssue::OutOfUniverse { id: o.id, universe: p.universe, last_channel: end });
+                }
+                spans.push((p.universe, p.address, end.min(512), o.id));
+            }
+            ObjectKind::LedScreen { pixels_x, pixels_y, patch: Some(p), .. } => {
+                if p.address > 510 {
+                    issues.push(PatchIssue::OutOfUniverse { id: o.id, universe: p.universe, last_channel: p.address + 2 });
+                } else {
+                    for (u, start, end) in led_screen_spans(*p, *pixels_x, *pixels_y) {
+                        spans.push((u, start, end, o.id));
+                    }
+                }
+            }
+            _ => {}
         }
-        spans.push((p.universe, p.address, end.min(512), o.id));
     }
     spans.sort();
     for i in 0..spans.len() {
@@ -83,6 +188,13 @@ pub fn find_conflicts(scene: &Scene) -> Vec<PatchIssue> {
 /// sequentially from `start` and never splitting a fixture across universes.
 pub fn auto_patch(scene: &Scene, start: DmxAddress, repatch_all: bool) -> Vec<(ObjectId, DmxAddress)> {
     let mut used: BTreeMap<u16, Vec<(u16, u16)>> = BTreeMap::new();
+    for o in &scene.objects {
+        if let ObjectKind::LedScreen { pixels_x, pixels_y, patch: Some(p), .. } = &o.kind {
+            for (u, s, e) in led_screen_spans(*p, *pixels_x, *pixels_y) {
+                used.entry(u).or_default().push((s, e));
+            }
+        }
+    }
     if !repatch_all {
         for (_, f) in scene.fixtures() {
             if let (Some(p), Some(n)) = (f.patch, footprint(f)) {
@@ -169,8 +281,19 @@ fn wheel_dmx_for_color(slots: &[ColorSlot], rgb: [f32; 3]) -> f32 {
     mid as f32 / 255.0
 }
 
-fn attr_to_normalized(t: &FixtureType, s: &FixtureState, attr: &Attribute, white: f32) -> f32 {
+fn attr_to_normalized(t: &FixtureType, mode: &DmxMode, s: &FixtureState, attr: &Attribute, white: f32, has_dimmer: bool) -> f32 {
     let lerp_inv = |v: f32, (lo, hi): (f32, f32)| if hi > lo { (v - lo) / (hi - lo) } else { 0.0 };
+    let cell_rgba = |cell: u16| {
+        let mut c = s.cell_colors.get(cell as usize).copied().unwrap_or(s.color);
+        if !has_dimmer {
+            for v in &mut c {
+                *v *= s.dimmer;
+            }
+        }
+        let has_w = mode.channels.iter().any(|ch| ch.attribute == Attribute::CellWhite { cell });
+        let w = if has_w { c[0].min(c[1]).min(c[2]) } else { 0.0 };
+        (c, w)
+    };
     match attr {
         Attribute::Pan => lerp_inv(s.pan_deg, (-t.pan_range_deg / 2.0, t.pan_range_deg / 2.0)),
         Attribute::Tilt => lerp_inv(s.tilt_deg, (-t.tilt_range_deg / 2.0, t.tilt_range_deg / 2.0)),
@@ -191,141 +314,264 @@ fn attr_to_normalized(t: &FixtureType, s: &FixtureState, attr: &Attribute, white
         Attribute::Cto => 0.0,
         Attribute::ColorWheel { slots } => wheel_dmx_for_color(slots, s.color),
         Attribute::Zoom => lerp_inv(s.zoom_deg, t.beam_angle_deg),
+        Attribute::CellRed { cell } => {
+            let (c, w) = cell_rgba(*cell);
+            c[0] - w
+        }
+        Attribute::CellGreen { cell } => {
+            let (c, w) = cell_rgba(*cell);
+            c[1] - w
+        }
+        Attribute::CellBlue { cell } => {
+            let (c, w) = cell_rgba(*cell);
+            c[2] - w
+        }
+        Attribute::CellWhite { cell } => cell_rgba(*cell).1,
         Attribute::Other => 0.0,
     }
 }
 
-/// Fixture state → DMX values, for the DMX monitor and future output.
+/// Fixture & LED screen state → DMX values, for the DMX monitor and test output.
 pub fn encode(scene: &Scene) -> Universes {
     let mut out = Universes::new();
-    for (_, f) in scene.fixtures() {
-        let (Some(p), Some(t)) = (f.patch, fixtures::find(&f.type_id)) else { continue };
-        let Some(mode) = t.mode(f.mode) else { continue };
-        let white = match t.color {
-            ColorSystem::Rgbw => f.state.color.iter().copied().fold(1.0, f32::min),
-            _ => 0.0,
-        };
-        let uni = out.entry(p.universe).or_insert([0; 512]);
-        let mut ch = (p.address - 1) as usize;
-        for c in &mode.channels {
-            let v = quantize(attr_to_normalized(t, &f.state, &c.attribute, white), c.fine);
-            if ch < 512 {
-                uni[ch] = (v >> 8) as u8;
+    for o in &scene.objects {
+        match &o.kind {
+            ObjectKind::Fixture(f) => {
+                let (Some(p), Some(t)) = (f.patch, fixtures::find(&f.type_id)) else { continue };
+                let Some(mode) = t.mode(f.mode) else { continue };
+                let has_white = mode.channels.iter().any(|c| c.attribute == Attribute::White);
+                let has_dimmer = mode.channels.iter().any(|c| c.attribute == Attribute::Dimmer);
+                let white = match t.color {
+                    ColorSystem::Rgbw if has_white => f.state.color.iter().copied().fold(1.0, f32::min),
+                    _ => 0.0,
+                };
+                let uni = out.entry(p.universe).or_insert([0; 512]);
+                let mut ch = (p.address - 1) as usize;
+                for c in &mode.channels {
+                    let v = quantize(attr_to_normalized(t, mode, &f.state, &c.attribute, white, has_dimmer), c.fine);
+                    if ch < 512 {
+                        uni[ch] = (v >> 8) as u8;
+                    }
+                    if c.fine && ch + 1 < 512 {
+                        uni[ch + 1] = (v & 0xff) as u8;
+                    }
+                    ch += if c.fine { 2 } else { 1 };
+                }
             }
-            if c.fine && ch + 1 < 512 {
-                uni[ch + 1] = (v & 0xff) as u8;
+            ObjectKind::LedScreen { pixels_x, pixels_y, patch: Some(p), pixels, .. } => {
+                let total = *pixels_x as usize * *pixels_y as usize;
+                if total == 0 || *pixels_x > MAX_LED_SCREEN_WIDTH || *pixels_y > MAX_LED_SCREEN_HEIGHT || p.address > 510 {
+                    continue;
+                }
+                for (u, _, _) in led_screen_spans(*p, *pixels_x, *pixels_y) {
+                    out.entry(u).or_insert([0; 512]);
+                }
+                if pixels.len() != total * 4 {
+                    continue;
+                }
+                for y in 0..*pixels_y {
+                    for x in 0..*pixels_x {
+                        let Some((u, slot)) = led_screen_pixel_slot(*p, *pixels_x, x, y) else { continue };
+                        let i = (y as usize * *pixels_x as usize + x as usize) * 4;
+                        let uni = out.entry(u).or_insert([0; 512]);
+                        uni[slot] = pixels[i];
+                        uni[slot + 1] = pixels[i + 1];
+                        uni[slot + 2] = pixels[i + 2];
+                    }
+                }
             }
-            ch += if c.fine { 2 } else { 1 };
+            _ => {}
         }
     }
     out
 }
 
-/// DMX values → fixture state (digital twin). Only fixtures whose universe is present change.
+/// DMX values → fixture & LED screen state (digital twin). Only objects whose universe is present change.
 pub fn decode_into(scene: &mut Scene, universes: &Universes) {
     for o in &mut scene.objects {
-        let crate::ObjectKind::Fixture(f) = &mut o.kind else { continue };
-        let (Some(p), Some(t)) = (f.patch, fixtures::find(&f.type_id)) else { continue };
-        let (Some(uni), Some(mode)) = (universes.get(&p.universe), t.mode(f.mode)) else { continue };
-        let mut ch = (p.address - 1) as usize;
-        let mut has_rgb = false;
-        let mut rgb = [0.0f32; 3];
-        let mut white = 0.0f32;
-        let mut has_sub = false;
-        let mut cmy = [0.0f32; 3];
-        let mut cto = 0.0f32;
-        let mut wheel_tint = [1.0f32; 3];
-        let s = &mut f.state;
-        for c in &mode.channels {
-            let hi = uni.get(ch).copied().unwrap_or(0) as u16;
-            let lo = if c.fine { uni.get(ch + 1).copied().unwrap_or(0) as u16 } else { 0 };
-            let n = normalized(hi << 8 | lo, c.fine);
-            let lerp = |(a, b): (f32, f32)| a + (b - a) * n;
-            match &c.attribute {
-                Attribute::Pan => s.pan_deg = lerp((-t.pan_range_deg / 2.0, t.pan_range_deg / 2.0)),
-                Attribute::Tilt => s.tilt_deg = lerp((-t.tilt_range_deg / 2.0, t.tilt_range_deg / 2.0)),
-                Attribute::Dimmer => s.dimmer = n,
-                Attribute::Shutter => {
-                    let v = (n * 255.0).round();
-                    s.shutter_open = v >= 32.0;
-                    s.strobe_hz = if (64.0..224.0).contains(&v) { 1.0 + (v - 64.0) / 159.0 * (fixtures::MAX_STROBE_HZ - 1.0) } else { 0.0 };
+        match &mut o.kind {
+            ObjectKind::Fixture(f) => {
+                let (Some(p), Some(t)) = (f.patch, fixtures::find(&f.type_id)) else { continue };
+                let (Some(uni), Some(mode)) = (universes.get(&p.universe), t.mode(f.mode)) else { continue };
+                let mut ch = (p.address - 1) as usize;
+                let mut has_dimmer = false;
+                let mut has_rgb = false;
+                let mut rgb = [0.0f32; 3];
+                let mut white = 0.0f32;
+                let mut has_sub = false;
+                let mut cmy = [0.0f32; 3];
+                let mut cto = 0.0f32;
+                let mut wheel_tint = [1.0f32; 3];
+                let mut cell_rgb: Vec<[f32; 3]> = Vec::new();
+                let mut cell_w: Vec<f32> = Vec::new();
+                let s = &mut f.state;
+                for c in &mode.channels {
+                    let hi = uni.get(ch).copied().unwrap_or(0) as u16;
+                    let lo = if c.fine { uni.get(ch + 1).copied().unwrap_or(0) as u16 } else { 0 };
+                    let n = normalized(hi << 8 | lo, c.fine);
+                    let lerp = |(a, b): (f32, f32)| a + (b - a) * n;
+                    match &c.attribute {
+                        Attribute::Pan => s.pan_deg = lerp((-t.pan_range_deg / 2.0, t.pan_range_deg / 2.0)),
+                        Attribute::Tilt => s.tilt_deg = lerp((-t.tilt_range_deg / 2.0, t.tilt_range_deg / 2.0)),
+                        Attribute::Dimmer => {
+                            has_dimmer = true;
+                            s.dimmer = n;
+                        }
+                        Attribute::Shutter => {
+                            let v = (n * 255.0).round();
+                            s.shutter_open = v >= 32.0;
+                            s.strobe_hz =
+                                if (64.0..224.0).contains(&v) { 1.0 + (v - 64.0) / 159.0 * (fixtures::MAX_STROBE_HZ - 1.0) } else { 0.0 };
+                        }
+                        Attribute::Iris => s.iris = n,
+                        Attribute::Frost => s.frost = n,
+                        Attribute::Gobo => s.gobo = (((n * 255.0).round() as u16 / 10) as u8).min(fixtures::GOBO_COUNT),
+                        Attribute::GoboRotation => {
+                            let v = (n * 255.0).round();
+                            s.gobo_rpm = if (v - 128.0).abs() <= 3.0 { 0.0 } else { (n - 0.5) * 2.0 * fixtures::MAX_GOBO_RPM };
+                        }
+                        Attribute::Prism => {
+                            let v = (n * 255.0).round();
+                            s.prism = v >= 64.0;
+                            s.prism_rpm = if v >= 128.0 { (v - 128.0) / 127.0 * fixtures::MAX_PRISM_RPM } else { 0.0 };
+                        }
+                        Attribute::Red => {
+                            has_rgb = true;
+                            rgb[0] = n;
+                        }
+                        Attribute::Green => {
+                            has_rgb = true;
+                            rgb[1] = n;
+                        }
+                        Attribute::Blue => {
+                            has_rgb = true;
+                            rgb[2] = n;
+                        }
+                        Attribute::White => {
+                            has_rgb = true;
+                            white = n;
+                        }
+                        Attribute::Cyan => {
+                            has_sub = true;
+                            cmy[0] = n;
+                        }
+                        Attribute::Magenta => {
+                            has_sub = true;
+                            cmy[1] = n;
+                        }
+                        Attribute::Yellow => {
+                            has_sub = true;
+                            cmy[2] = n;
+                        }
+                        Attribute::Cto => {
+                            has_sub = true;
+                            cto = n;
+                        }
+                        Attribute::ColorWheel { slots } => {
+                            has_sub = true;
+                            let slot = wheel_color(slots, hi as u8);
+                            for k in 0..3 {
+                                wheel_tint[k] *= slot[k];
+                            }
+                        }
+                        Attribute::Zoom => s.zoom_deg = lerp(t.beam_angle_deg),
+                        Attribute::CellRed { cell }
+                        | Attribute::CellGreen { cell }
+                        | Attribute::CellBlue { cell }
+                        | Attribute::CellWhite { cell } => {
+                            let idx = *cell as usize;
+                            if idx < fixtures::MAX_PIXEL_CELLS {
+                                if cell_rgb.len() <= idx {
+                                    cell_rgb.resize(idx + 1, [0.0; 3]);
+                                    cell_w.resize(idx + 1, 0.0);
+                                }
+                                match c.attribute {
+                                    Attribute::CellRed { .. } => cell_rgb[idx][0] = n,
+                                    Attribute::CellGreen { .. } => cell_rgb[idx][1] = n,
+                                    Attribute::CellBlue { .. } => cell_rgb[idx][2] = n,
+                                    Attribute::CellWhite { .. } => cell_w[idx] = n,
+                                    _ => {}
+                                }
+                            }
+                        }
+                        Attribute::Other => {}
+                    }
+                    ch += if c.fine { 2 } else { 1 };
                 }
-                Attribute::Iris => s.iris = n,
-                Attribute::Frost => s.frost = n,
-                Attribute::Gobo => s.gobo = (((n * 255.0).round() as u16 / 10) as u8).min(fixtures::GOBO_COUNT),
-                Attribute::GoboRotation => {
-                    let v = (n * 255.0).round();
-                    s.gobo_rpm = if (v - 128.0).abs() <= 3.0 { 0.0 } else { (n - 0.5) * 2.0 * fixtures::MAX_GOBO_RPM };
+                if !cell_rgb.is_empty() {
+                    let cells: Vec<[f32; 3]> = cell_rgb
+                        .iter()
+                        .zip(&cell_w)
+                        .map(|(c, &w)| [(c[0] + w).min(1.0), (c[1] + w).min(1.0), (c[2] + w).min(1.0)])
+                        .collect();
+                    if !has_dimmer {
+                        // Raw pixel modes carry brightness inside each cell's RGB(W) channels.
+                        s.dimmer = 1.0;
+                    }
+                    if !has_rgb && !has_sub {
+                        let inv = 1.0 / cells.len() as f32;
+                        let mut avg = [0.0f32; 3];
+                        for c in &cells {
+                            avg[0] += c[0] * inv;
+                            avg[1] += c[1] * inv;
+                            avg[2] += c[2] * inv;
+                        }
+                        s.color = avg;
+                    }
+                    s.cell_colors = cells;
+                } else {
+                    s.cell_colors.clear();
                 }
-                Attribute::Prism => {
-                    let v = (n * 255.0).round();
-                    s.prism = v >= 64.0;
-                    s.prism_rpm = if v >= 128.0 { (v - 128.0) / 127.0 * fixtures::MAX_PRISM_RPM } else { 0.0 };
+                if has_rgb || has_sub {
+                    let mut color =
+                        if has_rgb { [(rgb[0] + white).min(1.0), (rgb[1] + white).min(1.0), (rgb[2] + white).min(1.0)] } else { [1.0; 3] };
+                    if has_sub {
+                        for k in 0..3 {
+                            color[k] *= 1.0 - cmy[k];
+                        }
+                        if cto > 0.0 {
+                            let warm = cto_warm_tint();
+                            for k in 0..3 {
+                                color[k] *= 1.0 + (warm[k] - 1.0) * cto;
+                            }
+                        }
+                        for k in 0..3 {
+                            color[k] *= wheel_tint[k];
+                        }
+                    }
+                    s.color = color;
                 }
-                Attribute::Red => {
-                    has_rgb = true;
-                    rgb[0] = n;
+                t.clamp_state(s);
+            }
+            ObjectKind::LedScreen { pixels_x, pixels_y, patch: Some(p), pixels, .. } => {
+                let total = *pixels_x as usize * *pixels_y as usize;
+                if total == 0 || *pixels_x > MAX_LED_SCREEN_WIDTH || *pixels_y > MAX_LED_SCREEN_HEIGHT || p.address > 510 {
+                    continue;
                 }
-                Attribute::Green => {
-                    has_rgb = true;
-                    rgb[1] = n;
+                let spans = led_screen_spans(*p, *pixels_x, *pixels_y);
+                if !spans.iter().any(|(u, _, _)| universes.contains_key(u)) {
+                    continue;
                 }
-                Attribute::Blue => {
-                    has_rgb = true;
-                    rgb[2] = n;
-                }
-                Attribute::White => {
-                    has_rgb = true;
-                    white = n;
-                }
-                Attribute::Cyan => {
-                    has_sub = true;
-                    cmy[0] = n;
-                }
-                Attribute::Magenta => {
-                    has_sub = true;
-                    cmy[1] = n;
-                }
-                Attribute::Yellow => {
-                    has_sub = true;
-                    cmy[2] = n;
-                }
-                Attribute::Cto => {
-                    has_sub = true;
-                    cto = n;
-                }
-                Attribute::ColorWheel { slots } => {
-                    has_sub = true;
-                    let slot = wheel_color(slots, hi as u8);
-                    for k in 0..3 {
-                        wheel_tint[k] *= slot[k];
+                if pixels.len() != total * 4 {
+                    pixels.resize(total * 4, 0);
+                    for px in pixels.chunks_exact_mut(4) {
+                        px[3] = 255;
                     }
                 }
-                Attribute::Zoom => s.zoom_deg = lerp(t.beam_angle_deg),
-                Attribute::Other => {}
-            }
-            ch += if c.fine { 2 } else { 1 };
-        }
-        if has_rgb || has_sub {
-            let mut color =
-                if has_rgb { [(rgb[0] + white).min(1.0), (rgb[1] + white).min(1.0), (rgb[2] + white).min(1.0)] } else { [1.0; 3] };
-            if has_sub {
-                for k in 0..3 {
-                    color[k] *= 1.0 - cmy[k];
-                }
-                if cto > 0.0 {
-                    let warm = cto_warm_tint();
-                    for k in 0..3 {
-                        color[k] *= 1.0 + (warm[k] - 1.0) * cto;
+                for y in 0..*pixels_y {
+                    for x in 0..*pixels_x {
+                        let Some((u, slot)) = led_screen_pixel_slot(*p, *pixels_x, x, y) else { continue };
+                        let Some(uni) = universes.get(&u) else { continue };
+                        let i = (y as usize * *pixels_x as usize + x as usize) * 4;
+                        pixels[i] = uni[slot];
+                        pixels[i + 1] = uni[slot + 1];
+                        pixels[i + 2] = uni[slot + 2];
+                        pixels[i + 3] = 255;
                     }
                 }
-                for k in 0..3 {
-                    color[k] *= wheel_tint[k];
-                }
             }
-            s.color = color;
+            _ => {}
         }
-        t.clamp_state(s);
     }
 }
 
@@ -400,7 +646,7 @@ mod tests {
             ..Default::default()
         };
         if let ObjectKind::Fixture(f) = &mut s.objects[0].kind {
-            f.state = state;
+            f.state = state.clone();
         }
         let dmx = encode(&s);
         // channel layout: pan(2) tilt(2) dimmer shutter R G B W zoom
@@ -413,7 +659,7 @@ mod tests {
             f.state = FixtureState::default();
         }
         decode_into(&mut t, &dmx);
-        let got = t.objects[0].fixture().unwrap().state;
+        let got = &t.objects[0].fixture().unwrap().state;
         assert!((got.pan_deg - state.pan_deg).abs() < 0.01, "16-bit pan: {}", got.pan_deg);
         assert!((got.tilt_deg - state.tilt_deg).abs() < 0.01);
         assert!((got.dimmer - 0.5).abs() < 0.003);
@@ -454,7 +700,7 @@ mod tests {
             f.state = FixtureState::default();
         }
         decode_into(&mut t, &dmx);
-        let got = t.objects[0].fixture().unwrap().state;
+        let got = &t.objects[0].fixture().unwrap().state;
         assert!((got.strobe_hz - 10.0).abs() < 0.1, "{}", got.strobe_hz);
         assert!((got.iris - 0.4).abs() < 0.003 && (got.frost - 0.75).abs() < 0.003);
         assert_eq!((got.gobo, got.prism), (3, true));
@@ -467,7 +713,7 @@ mod tests {
         }
         let mut back = rest.clone();
         decode_into(&mut back, &encode(&rest));
-        let r = back.objects[0].fixture().unwrap().state;
+        let r = &back.objects[0].fixture().unwrap().state;
         assert_eq!((r.strobe_hz, r.gobo, r.gobo_rpm, r.prism), (0.0, 0, 0.0, false));
         assert!(r.shutter_open);
     }
@@ -591,5 +837,159 @@ mod tests {
         let mut back = s.clone();
         decode_into(&mut back, &dmx);
         assert_eq!(back.objects[0].fixture().unwrap().state.color, [1.0, 0.04, 0.02]);
+    }
+
+    #[test]
+    fn pixel_bar_rgbw_and_rgb_decode_and_roundtrip() {
+        // 8-cell RGBW pixel bar (mode 0 = Pixel 8xRGBW 32ch, no master dimmer channel).
+        let mut s = scene_with(1, "generic.pixelbar");
+        let id = s.objects[0].id;
+        set_patch(&mut s, &[(id, DmxAddress { universe: 1, address: 1 })]);
+        let mut u = [0u8; 512];
+        // Cell 0: pure red (255, 0, 0, 0)
+        u[0] = 255;
+        // Cell 1: pure white via W channel (0, 0, 0, 255)
+        u[7] = 255;
+        // Cell 2: half green + half white -> [0.5, 1.0, 0.5]
+        u[9] = 128;
+        u[11] = 128;
+        // Cell 7 (last): pure blue (0, 0, 255, 0)
+        u[7 * 4 + 2] = 255;
+        let mut unis = Universes::new();
+        unis.insert(1, u);
+        decode_into(&mut s, &unis);
+        let st = &s.objects[0].fixture().unwrap().state;
+        assert_eq!(st.dimmer, 1.0, "raw pixel mode without dimmer channel keeps dimmer at 1");
+        assert_eq!(st.cell_colors.len(), 8);
+        assert_eq!(st.cell_colors[0], [1.0, 0.0, 0.0]);
+        assert_eq!(st.cell_colors[1], [1.0, 1.0, 1.0]);
+        assert!((st.cell_colors[2][0] - 128.0 / 255.0).abs() < 1e-4);
+        assert!((st.cell_colors[2][1] - 1.0).abs() < 1e-4);
+        assert!((st.cell_colors[2][2] - 128.0 / 255.0).abs() < 1e-4);
+        assert_eq!(st.cell_colors[3], [0.0, 0.0, 0.0]);
+        assert_eq!(st.cell_colors[7], [0.0, 0.0, 1.0]);
+
+        // Roundtrip encode -> decode preserves all 8 cell colours.
+        let encoded = encode(&s);
+        let mut back = s.clone();
+        if let ObjectKind::Fixture(f) = &mut back.objects[0].kind {
+            f.state = FixtureState::default();
+        }
+        decode_into(&mut back, &encoded);
+        let got = &back.objects[0].fixture().unwrap().state;
+        assert_eq!(got.cell_colors.len(), 8);
+        for i in 0..8 {
+            for k in 0..3 {
+                assert!((got.cell_colors[i][k] - st.cell_colors[i][k]).abs() < 0.005, "cell {i}[{k}]");
+            }
+        }
+
+        // 12-cell RGB batten with master dimmer (mode 2 = Pixel 12xRGB+Dim 37ch).
+        let mut b = scene_with(1, "generic.ledbar");
+        let bid = b.objects[0].id;
+        set_patch(&mut b, &[(bid, DmxAddress { universe: 2, address: 10 })]);
+        if let ObjectKind::Fixture(f) = &mut b.objects[0].kind {
+            f.mode = 2;
+        }
+        let mut u2 = [0u8; 512];
+        u2[9] = 128; // master dimmer ~0.5
+        u2[10] = 255; // cell 0 R
+        u2[10 + 11 * 3 + 2] = 255; // cell 11 B
+        let mut unis2 = Universes::new();
+        unis2.insert(2, u2);
+        decode_into(&mut b, &unis2);
+        let bst = &b.objects[0].fixture().unwrap().state;
+        assert!((bst.dimmer - 128.0 / 255.0).abs() < 1e-4);
+        assert_eq!(bst.cell_colors.len(), 12);
+        assert_eq!(bst.cell_colors[0], [1.0, 0.0, 0.0]);
+        assert_eq!(bst.cell_colors[11], [0.0, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn led_screen_universe_spanning_layout_decode_and_conflicts() {
+        // 16 x 16 = 256 pixels starting at 1.001 -> 170 px in U1 (ch 1..=510), 86 px in U2 (ch 1..=258).
+        let p = DmxAddress { universe: 1, address: 1 };
+        assert_eq!(led_screen_spans(p, 16, 16), vec![(1, 1, 510), (2, 1, 258)]);
+        assert_eq!(led_screen_pixel_slot(p, 16, 0, 0), Some((1, 0)));
+        // Pixel index 169 = (9, 10) is the last pixel in U1: channels 508, 509, 510 (0-based 507..510).
+        assert_eq!(led_screen_pixel_slot(p, 16, 9, 10), Some((1, 507)));
+        // Pixel index 170 = (10, 10) starts U2 at channel 1 (0-based 0); U1 ch 511–512 are skipped.
+        assert_eq!(led_screen_pixel_slot(p, 16, 10, 10), Some((2, 0)));
+        // Last pixel 255 = (15, 15) is pixel 85 in U2: 0-based 255..258.
+        assert_eq!(led_screen_pixel_slot(p, 16, 15, 15), Some((2, 255)));
+
+        // Non-1 start address: 100 pixels at 2.301 -> (513-301)/3 = 70 px in U2 (301..=510), 30 px in U3 (1..=90).
+        let p2 = DmxAddress { universe: 2, address: 301 };
+        assert_eq!(led_screen_spans(p2, 10, 10), vec![(2, 301, 510), (3, 1, 90)]);
+        assert_eq!(led_screen_pixel_slot(p2, 10, 0, 7), Some((3, 0)));
+
+        // Validation rejects start address > 510 and universe overflow past 63999.
+        assert!(validate_led_screen_patch(DmxAddress { universe: 1, address: 511 }, 2, 2).is_err());
+        assert!(validate_led_screen_patch(DmxAddress { universe: 63999, address: 1 }, 16, 16).is_err());
+        assert!(validate_led_screen_patch(DmxAddress { universe: 1, address: 1 }, 64, 36).is_ok());
+
+        // Decode + roundtrip across U1 and U2.
+        let mut s = Scene::default();
+        let mut screen = SceneObject::new(
+            "Wall",
+            Transform::default(),
+            ObjectKind::LedScreen { width: 4.0, height: 4.0, pixels_x: 16, pixels_y: 16, patch: Some(p), pixels: Vec::new() },
+        );
+        screen.id = s.alloc_id();
+        let screen_id = screen.id;
+        s.objects.push(screen);
+
+        let mut u1 = [0u8; 512];
+        let mut u2 = [0u8; 512];
+        u1[0] = 200;
+        u1[1] = 10;
+        u1[2] = 20; // pixel (0, 0)
+        u1[507] = 11;
+        u1[508] = 222;
+        u1[509] = 33; // pixel 169 = (9, 10)
+        u1[510] = 99;
+        u1[511] = 99; // unused tail of U1, must be ignored
+        u2[0] = 44;
+        u2[1] = 55;
+        u2[2] = 240; // pixel 170 = (10, 10)
+        u2[255] = 255;
+        u2[256] = 255;
+        u2[257] = 255; // pixel 255 = (15, 15)
+        let mut unis = Universes::new();
+        unis.insert(1, u1);
+        unis.insert(2, u2);
+        decode_into(&mut s, &unis);
+
+        let ObjectKind::LedScreen { pixels, .. } = &s.get(screen_id).unwrap().kind else { unreachable!() };
+        assert_eq!(pixels.len(), 256 * 4);
+        assert_eq!(&pixels[0..4], &[200, 10, 20, 255]);
+        assert_eq!(&pixels[169 * 4..170 * 4], &[11, 222, 33, 255]);
+        assert_eq!(&pixels[170 * 4..171 * 4], &[44, 55, 240, 255]);
+        assert_eq!(&pixels[255 * 4..256 * 4], &[255, 255, 255, 255]);
+
+        // Encode back produces the same RGB channels (and leaves tail 510..512 zero).
+        let back = encode(&s);
+        assert_eq!(&back[&1][0..3], &[200, 10, 20]);
+        assert_eq!(&back[&1][507..510], &[11, 222, 33]);
+        assert_eq!(&back[&1][510..512], &[0, 0]);
+        assert_eq!(&back[&2][0..3], &[44, 55, 240]);
+        assert_eq!(&back[&2][255..258], &[255, 255, 255]);
+
+        // Overlap with a fixture patched inside U2's used range is detected.
+        let mut fx = SceneObject::new(
+            "Spot",
+            Transform::default(),
+            ObjectKind::Fixture(Fixture {
+                type_id: "generic.spot".into(),
+                mode: 0,
+                patch: Some(DmxAddress { universe: 2, address: 200 }),
+                state: FixtureState::default(),
+            }),
+        );
+        fx.id = s.alloc_id();
+        let fx_id = fx.id;
+        s.objects.push(fx);
+        let conflicts = find_conflicts(&s);
+        assert!(conflicts.contains(&PatchIssue::Overlap { a: screen_id, b: fx_id, universe: 2, first_channel: 200 }), "{conflicts:?}");
     }
 }

@@ -9,6 +9,8 @@ use std::sync::{OnceLock, RwLock};
 
 /// Maximum number of slots accepted on a single colour wheel channel (untrusted data bound).
 pub const MAX_COLOR_WHEEL_SLOTS: usize = 64;
+/// Maximum number of individually addressable pixel cells on a fixture (untrusted data bound).
+pub const MAX_PIXEL_CELLS: usize = 128;
 
 /// One discrete slot on a colour wheel: active from `start_dmx` up to the next slot's `start_dmx`.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -47,9 +49,34 @@ pub enum Attribute {
     Gobo,
     GoboRotation,
     Prism,
+    /// Per-cell additive colour channels (0-based cell index, bounded by `MAX_PIXEL_CELLS`).
+    CellRed {
+        cell: u16,
+    },
+    CellGreen {
+        cell: u16,
+    },
+    CellBlue {
+        cell: u16,
+    },
+    CellWhite {
+        cell: u16,
+    },
     /// A channel the fixture has but GNOM3D does not simulate (imported types): it keeps its slot
     /// in the footprint, sends 0 and is ignored on input.
     Other,
+}
+
+impl Attribute {
+    /// 0-based cell index if this attribute drives an individual pixel cell.
+    pub fn cell_index(&self) -> Option<usize> {
+        match *self {
+            Attribute::CellRed { cell } | Attribute::CellGreen { cell } | Attribute::CellBlue { cell } | Attribute::CellWhite { cell } => {
+                Some(cell as usize)
+            }
+            _ => None,
+        }
+    }
 }
 
 /// Generic optics shared by the built-in types (engineering estimates, like the rest of their data).
@@ -176,8 +203,25 @@ impl FixtureType {
         if let Some(m) = self.modes.iter().find(|m| m.channels.is_empty() || m.footprint() > 512) {
             return bad(&format!("mode '{}' must use 1..512 channels", m.name));
         }
+        if let Body::Bar { length, width, height, cells } = self.body {
+            if !length.is_finite() || length <= 0.0 || !width.is_finite() || width <= 0.0 || !height.is_finite() || height <= 0.0 {
+                return bad("bar dimensions must be finite and positive");
+            }
+            if cells == 0 || (cells as usize) > MAX_PIXEL_CELLS {
+                return bad(&format!("bar cell count must be within 1..={MAX_PIXEL_CELLS}"));
+            }
+        }
+        let max_cell = match self.body {
+            Body::Bar { cells, .. } => (cells as usize).min(MAX_PIXEL_CELLS),
+            _ => MAX_PIXEL_CELLS,
+        };
         for m in &self.modes {
             for c in &m.channels {
+                if let Some(cell) = c.attribute.cell_index()
+                    && cell >= max_cell
+                {
+                    return bad(&format!("mode '{}': pixel cell index {cell} out of range 0..{max_cell}", m.name));
+                }
                 if let Attribute::ColorWheel { slots } = &c.attribute {
                     if slots.is_empty() || slots.len() > MAX_COLOR_WHEEL_SLOTS {
                         return bad(&format!("mode '{}': colour wheel must have 1..={MAX_COLOR_WHEEL_SLOTS} slots", m.name));
@@ -226,6 +270,29 @@ impl FixtureType {
     pub fn mode(&self, index: usize) -> Option<&DmxMode> {
         self.modes.get(index)
     }
+    /// Number of physical LED cells on the fixture (1 for non-bar fixtures).
+    pub fn cell_count(&self) -> usize {
+        match self.body {
+            Body::Bar { cells, .. } => (cells as usize).clamp(1, MAX_PIXEL_CELLS),
+            _ => self
+                .modes
+                .iter()
+                .flat_map(|m| m.channels.iter())
+                .filter_map(|c| c.attribute.cell_index())
+                .max()
+                .map_or(1, |m| (m + 1).min(MAX_PIXEL_CELLS)),
+        }
+    }
+    /// Number of pixel cells addressed by `mode_index` (0 if that mode is single-cell).
+    pub fn mode_cell_count(&self, mode_index: usize) -> usize {
+        self.mode(mode_index)
+            .and_then(|m| m.channels.iter().filter_map(|c| c.attribute.cell_index()).max())
+            .map_or(0, |m| (m + 1).min(MAX_PIXEL_CELLS))
+    }
+    /// True if any DMX mode addresses individual pixel cells.
+    pub fn is_pixel(&self) -> bool {
+        self.modes.iter().any(|m| m.channels.iter().any(|c| c.attribute.cell_index().is_some()))
+    }
     /// True if any DMX mode of the type controls `attr` (the hardware has that feature).
     pub fn supports(&self, attr: &Attribute) -> bool {
         let wanted = std::mem::discriminant(attr);
@@ -243,6 +310,19 @@ impl FixtureType {
         }
         if let ColorSystem::FixedCct { .. } = self.color {
             s.color = [1.0; 3];
+        }
+        if self.is_pixel() {
+            let max_cells = self.cell_count();
+            if s.cell_colors.len() > max_cells {
+                s.cell_colors.truncate(max_cells);
+            }
+            for cell in &mut s.cell_colors {
+                for c in cell {
+                    *c = finite_or(*c, 0.0).clamp(0.0, 1.0);
+                }
+            }
+        } else {
+            s.cell_colors.clear();
         }
         s.zoom_deg = finite_or(s.zoom_deg, self.beam_angle_deg.0).clamp(self.beam_angle_deg.0, self.beam_angle_deg.1);
         // Features the hardware does not have stay at rest.
@@ -364,6 +444,21 @@ fn build_library() -> Vec<FixtureType> {
         name: "Standard 8ch".into(),
         channels: vec![ch16(Pan), ch16(Tilt), ch(Dimmer), ch(Shutter), ch(generic_wheel), ch(Zoom)],
     };
+    let pixel_channels = |cells: u16, rgbw: bool, master_dimmer: bool| {
+        let mut c = Vec::with_capacity(cells as usize * if rgbw { 4 } else { 3 } + usize::from(master_dimmer));
+        if master_dimmer {
+            c.push(ch(Dimmer));
+        }
+        for cell in 0..cells {
+            c.push(ch(CellRed { cell }));
+            c.push(ch(CellGreen { cell }));
+            c.push(ch(CellBlue { cell }));
+            if rgbw {
+                c.push(ch(CellWhite { cell }));
+            }
+        }
+        c
+    };
     const NOTE: &str = "Generic class-representative type. All figures are engineering estimates, not manufacturer data.";
     vec![
         FixtureType {
@@ -472,10 +567,10 @@ fn build_library() -> Vec<FixtureType> {
         FixtureType {
             id: "generic.ledbar".into(),
             manufacturer: "Generic".into(),
-            model: "LED Batten RGB 1 m (single cell)".into(),
+            model: "LED Batten RGB 1 m (12 cells)".into(),
             category: Category::LedBar,
             data_source: DataSource::Estimated,
-            notes: "Single-cell mode: the bar is simulated as one source at its centre. Pixel modes are planned.".into(),
+            notes: "Generic class-representative 1 m batten (12 RGB cells). Standard 4ch drives the whole bar as one source; Pixel modes drive each cell individually.".into(),
             body: Body::Bar { length: 1.0, width: 0.09, height: 0.10, cells: 12 },
             weight_kg: 4.5,
             power_w: 150.0,
@@ -486,7 +581,35 @@ fn build_library() -> Vec<FixtureType> {
             pan_speed_deg_s: 0.0,
             tilt_speed_deg_s: 0.0,
             color: ColorSystem::Rgb,
-            modes: vec![DmxMode { name: "Standard 4ch".into(), channels: vec![ch(Dimmer), ch(Red), ch(Green), ch(Blue)] }],
+            modes: vec![
+                DmxMode { name: "Standard 4ch".into(), channels: vec![ch(Dimmer), ch(Red), ch(Green), ch(Blue)] },
+                DmxMode { name: "Pixel 12xRGB 36ch".into(), channels: pixel_channels(12, false, false) },
+                DmxMode { name: "Pixel 12xRGB+Dim 37ch".into(), channels: pixel_channels(12, false, true) },
+            ],
+            beam_profile: None,
+        },
+        FixtureType {
+            id: "generic.pixelbar".into(),
+            manufacturer: "Generic".into(),
+            model: "LED Pixel Bar RGBW 1 m (8 cells)".into(),
+            category: Category::LedBar,
+            data_source: DataSource::Estimated,
+            notes: NOTE.into(),
+            body: Body::Bar { length: 1.0, width: 0.08, height: 0.09, cells: 8 },
+            weight_kg: 4.0,
+            power_w: 160.0,
+            luminous_flux_lm: 3_200.0,
+            beam_angle_deg: (25.0, 25.0),
+            pan_range_deg: 0.0,
+            tilt_range_deg: 0.0,
+            pan_speed_deg_s: 0.0,
+            tilt_speed_deg_s: 0.0,
+            color: ColorSystem::Rgbw,
+            modes: vec![
+                DmxMode { name: "Pixel 8xRGBW 32ch".into(), channels: pixel_channels(8, true, false) },
+                DmxMode { name: "Pixel 8xRGBW+Dim 33ch".into(), channels: pixel_channels(8, true, true) },
+                DmxMode { name: "Single-cell 5ch".into(), channels: vec![ch(Dimmer), ch(Red), ch(Green), ch(Blue), ch(White)] },
+            ],
             beam_profile: None,
         },
         FixtureType {
@@ -556,6 +679,37 @@ mod tests {
         assert_eq!(find("generic.cmy_spot").unwrap().modes[1].footprint(), 16);
         assert_eq!(find("generic.wheel_spot").unwrap().modes[0].footprint(), 8);
         assert_eq!(find("generic.wheel_spot").unwrap().modes[1].footprint(), 13);
+        assert_eq!(find("generic.ledbar").unwrap().modes[1].footprint(), 36);
+        assert_eq!(find("generic.ledbar").unwrap().modes[2].footprint(), 37);
+        assert_eq!(find("generic.pixelbar").unwrap().modes[0].footprint(), 32);
+        assert_eq!(find("generic.pixelbar").unwrap().modes[1].footprint(), 33);
+        assert_eq!(find("generic.pixelbar").unwrap().modes[2].footprint(), 5);
+    }
+
+    #[test]
+    fn pixel_cell_validation_rejects_out_of_bounds_counts_and_indices() {
+        let mut bad_cells = find("generic.pixelbar").unwrap().clone();
+        bad_cells.id = "custom.pixel_zero".into();
+        bad_cells.body = Body::Bar { length: 1.0, width: 0.08, height: 0.09, cells: 0 };
+        assert!(bad_cells.validate().is_err(), "zero cells");
+
+        bad_cells.body = Body::Bar { length: 1.0, width: 0.08, height: 0.09, cells: (MAX_PIXEL_CELLS + 1) as u32 };
+        assert!(bad_cells.validate().is_err(), "cells above MAX_PIXEL_CELLS");
+
+        let mut bad_idx = find("generic.pixelbar").unwrap().clone();
+        bad_idx.id = "custom.pixel_oob".into();
+        bad_idx.modes = vec![DmxMode { name: "oob".into(), channels: vec![ch(Attribute::CellRed { cell: 8 })] }];
+        assert!(bad_idx.validate().is_err(), "cell index >= bar.cells");
+
+        let mut bad_nonbar = find("generic.ledpar").unwrap().clone();
+        bad_nonbar.id = "custom.nonbar_oob".into();
+        bad_nonbar.modes = vec![DmxMode { name: "oob".into(), channels: vec![ch(Attribute::CellRed { cell: MAX_PIXEL_CELLS as u16 })] }];
+        assert!(bad_nonbar.validate().is_err(), "cell index >= MAX_PIXEL_CELLS");
+
+        let mut ok_bar = find("generic.pixelbar").unwrap().clone();
+        ok_bar.id = "custom.pixel_ok".into();
+        ok_bar.modes = vec![DmxMode { name: "last".into(), channels: vec![ch(Attribute::CellRed { cell: 7 })] }];
+        assert!(ok_bar.validate().is_ok());
     }
 
     #[test]
@@ -603,7 +757,7 @@ mod tests {
             prism_rpm: 99.0,
             ..Default::default()
         };
-        let mut s = s0;
+        let mut s = s0.clone();
         find("generic.spot").unwrap().clamp_state(&mut s);
         assert_eq!(
             (s.strobe_hz, s.gobo, s.gobo_rpm, s.prism, s.prism_rpm),

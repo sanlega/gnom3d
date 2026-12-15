@@ -119,6 +119,11 @@ pub fn parts_at(scene: &Scene, obj: &SceneObject, m: Mat4, out: &mut Vec<Part>) 
                 * Mat4::from_scale(Vec3::new(0.08, 0.08, 0.08));
             push(Primitive::Cylinder, m * lens, Vec3::new(0.1, 0.5, 0.9), Surface::Metal, 0.0);
         }
+        ObjectKind::LedScreen { width, height, .. } => {
+            // Thin dark matte cabinet sitting behind z = 0; the renderer draws the emissive
+            // textured LED face just in front of it at z = +0.003 facing +Z.
+            push(Primitive::Cube, m * box_at(Vec3::new(0.0, 0.0, -0.05), Vec3::new(*width, *height, 0.10)), BODY, Surface::Matte, 0.0);
+        }
         ObjectKind::Truss { length } => {
             let (l, h) = (*length, 0.125); // chord centres at ±125 mm, 48 mm tube
             let along_x = Mat4::from_rotation_z(std::f32::consts::FRAC_PI_2);
@@ -185,13 +190,17 @@ pub fn parts_at(scene: &Scene, obj: &SceneObject, m: Mat4, out: &mut Vec<Part>) 
                     push(Primitive::Cylinder, m * lens, light, Surface::Emissive, cd / (std::f32::consts::PI * lr * lr));
                 }
                 Body::Bar { length, width, height, cells } => {
+                    let cells = cells.max(1);
                     push(Primitive::Cube, m * box_at(Vec3::Y * height / 2.0, Vec3::new(length, height, width)), BODY, Surface::Matte, 0.0);
                     let cell = length / cells as f32;
                     let area = cell * 0.8 * width * 0.7 * cells as f32;
+                    let pixel_mode = !f.state.cell_colors.is_empty();
                     for i in 0..cells {
                         let x = -length / 2.0 + (i as f32 + 0.5) * cell;
                         let c = box_at(Vec3::new(x, height, 0.0), Vec3::new(cell * 0.8, 0.01, width * 0.7));
-                        push(Primitive::Cube, m * c, light, Surface::Emissive, cd / area);
+                        let cell_color =
+                            if pixel_mode { f.state.cell_colors.get(i as usize).map_or(Vec3::ZERO, |&rgb| Vec3::from(rgb)) } else { light };
+                        push(Primitive::Cube, m * c, cell_color, Surface::Emissive, cd / area);
                     }
                 }
             }

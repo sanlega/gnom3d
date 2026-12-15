@@ -9,7 +9,7 @@
 use glam::Vec3;
 use serde::Serialize;
 
-use crate::fixtures::{self, ColorSystem};
+use crate::fixtures::{self, Body, ColorSystem};
 use crate::geometry;
 use crate::scene::{ObjectId, Scene};
 
@@ -118,7 +118,14 @@ impl Emitter {
     }
 }
 
-/// All fixtures that currently emit light.
+/// Maximum light emitters created for a single multi-cell pixel fixture.
+// shortcut: bars with up to 16 cells emit one real light per lit cell (flux divided equally);
+// imported bars with >16 cells are binned into 16 flux-conserving clusters so one dense bar
+// cannot blow the renderer's O(pixels × lights) shading/haze cost or its 48-light shadow budget.
+// Every individual cell still renders its own exact emissive segment on the fixture body.
+const MAX_CELL_EMITTERS: usize = 16;
+
+/// All fixtures that currently emit light (per-cell for pixel bars in pixel mode).
 pub fn emitters(scene: &Scene) -> Vec<Emitter> {
     let worlds = scene.world_transforms();
     let mut out = Vec::new();
@@ -129,31 +136,64 @@ pub fn emitters(scene: &Scene) -> Vec<Emitter> {
         }
         let world = worlds.get(&o.id).copied().unwrap_or(o.transform).matrix();
         let (Some(t), Some(beam)) = (fixtures::find(&f.type_id), geometry::fixture_beam_at(o, world)) else { continue };
-        let color = match t.color {
-            ColorSystem::FixedCct { kelvin } => cct_to_rgb(kelvin),
-            _ => f.state.color,
-        };
         let s = &f.state;
         // Frost spreads the same lumens over a wider beam; the iris then cuts the beam down,
         // which narrows it without raising the centre.
         let spread = s.zoom_deg * (1.0 + (FROST_WIDEN - 1.0) * s.frost);
         let profile = t.beam_profile.as_deref();
-        let cd = peak_candela_shaped(t.luminous_flux_lm, spread, profile) * s.dimmer;
         let iris = 1.0 - (1.0 - IRIS_MIN) * s.iris;
+        let optics =
+            Optics { strobe_hz: s.strobe_hz, gobo: s.gobo, gobo_rpm: s.gobo_rpm, prism: s.prism, prism_rpm: s.prism_rpm, frost: s.frost };
+        let beam_half_rad = (spread * iris / 2.0).to_radians();
+
+        if let Body::Bar { length, height, cells, .. } = t.body
+            && !s.cell_colors.is_empty()
+        {
+            let total_cells = (cells as usize).max(1);
+            let cell_w = length / total_cells as f32;
+            let cell_cd = peak_candela_shaped(t.luminous_flux_lm / total_cells as f32, spread, profile) * s.dimmer;
+            let bins = total_cells.min(MAX_CELL_EMITTERS);
+            for b in 0..bins {
+                let start = b * total_cells / bins;
+                let end = (b + 1) * total_cells / bins;
+                let mut sum_color = Vec3::ZERO;
+                let mut sum_x = 0.0f32;
+                let mut count = 0usize;
+                for i in start..end {
+                    let c = s.cell_colors.get(i).copied().unwrap_or([0.0; 3]);
+                    sum_color += Vec3::from(c);
+                    sum_x += -length / 2.0 + (i as f32 + 0.5) * cell_w;
+                    count += 1;
+                }
+                if count == 0 || sum_color.max_element() <= 1e-5 {
+                    continue;
+                }
+                let local_pos = Vec3::new(sum_x / count as f32, height + 0.005, 0.0);
+                out.push(Emitter {
+                    id: o.id,
+                    position: world.transform_point3(local_pos),
+                    direction: beam.direction,
+                    intensity: sum_color * cell_cd,
+                    beam_half_rad,
+                    optics,
+                    profile,
+                });
+            }
+            continue;
+        }
+
+        let color = match t.color {
+            ColorSystem::FixedCct { kelvin } => cct_to_rgb(kelvin),
+            _ => s.color,
+        };
+        let cd = peak_candela_shaped(t.luminous_flux_lm, spread, profile) * s.dimmer;
         out.push(Emitter {
             id: o.id,
             position: beam.origin,
             direction: beam.direction,
             intensity: Vec3::from(color) * cd,
-            beam_half_rad: (spread * iris / 2.0).to_radians(),
-            optics: Optics {
-                strobe_hz: s.strobe_hz,
-                gobo: s.gobo,
-                gobo_rpm: s.gobo_rpm,
-                prism: s.prism,
-                prism_rpm: s.prism_rpm,
-                frost: s.frost,
-            },
+            beam_half_rad,
+            optics,
             profile,
         });
     }
@@ -265,5 +305,51 @@ mod tests {
         let c = cct_to_rgb(3200.0);
         assert!((luminance(Vec3::from(c)) - 1.0).abs() < 1e-4);
         assert!(c[0] > c[2]);
+    }
+
+    #[test]
+    fn pixel_bar_emits_per_cell_lights_conserving_flux() {
+        let mut s = Scene::default();
+        let mut o = SceneObject::new(
+            "Bar",
+            Transform::default(),
+            ObjectKind::Fixture(Fixture {
+                type_id: "generic.pixelbar".into(),
+                mode: 0,
+                patch: None,
+                state: FixtureState {
+                    dimmer: 1.0,
+                    zoom_deg: 25.0,
+                    cell_colors: vec![
+                        [1.0, 0.0, 0.0],
+                        [0.0, 0.0, 0.0],
+                        [0.0, 1.0, 0.0],
+                        [0.0, 0.0, 0.0],
+                        [0.0, 0.0, 1.0],
+                        [0.0, 0.0, 0.0],
+                        [1.0, 1.0, 1.0],
+                        [0.0, 0.0, 0.0],
+                    ],
+                    ..Default::default()
+                },
+            }),
+        );
+        o.id = s.alloc_id();
+        s.objects.push(o);
+        let em = emitters(&s);
+        assert_eq!(em.len(), 4, "dark cells are skipped, lit cells each get a light");
+        assert!(em[0].position.x < em[1].position.x && em[1].position.x < em[2].position.x);
+        assert!(em[0].intensity.x > 0.0 && em[0].intensity.y == 0.0);
+        assert!(em[1].intensity.y > 0.0 && em[1].intensity.x == 0.0);
+        // Full white across all 8 cells matches single-cell total candela.
+        if let ObjectKind::Fixture(f) = &mut s.objects[0].kind {
+            f.state.cell_colors = vec![[1.0, 1.0, 1.0]; 8];
+        }
+        let all_cells: Vec3 = emitters(&s).iter().map(|e| e.intensity).sum();
+        if let ObjectKind::Fixture(f) = &mut s.objects[0].kind {
+            f.state.cell_colors.clear();
+        }
+        let single = emitters(&s)[0].intensity;
+        assert!((all_cells - single).length() / single.length() < 1e-4, "{all_cells:?} vs {single:?}");
     }
 }
