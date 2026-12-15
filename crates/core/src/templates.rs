@@ -57,6 +57,53 @@ pub fn concert(moving_heads: usize) -> Scene {
         let state = FixtureState { dimmer: 0.7, ..Default::default() };
         cmds.push(insert(format!("Front PAR {}", i + 1), t, fixture("generic.par64", state)));
     }
+    patched(cmds)
+}
+
+/// Small theatre: 10 × 7 m stage, stairs on both sides, raked audience risers, side walls,
+/// a front-of-house lighting bar and an onstage wash truss. Everything patched from 1.001.
+pub fn theatre() -> Scene {
+    let wall = |name: &str, x: f32, z: f32, len: f32, yaw: f32| {
+        let t = Transform { position: Vec3::new(x, 4.0, z), rotation_deg: Vec3::new(0.0, yaw, 0.0) };
+        insert(name, t, ObjectKind::Block { size: Vec3::new(len, 8.0, 0.25), color: [0.18, 0.17, 0.2] })
+    };
+    let mut cmds = vec![
+        insert("Stage", Transform::default(), ObjectKind::Stage { width: 10.0, depth: 7.0, height: 1.0 }),
+        // Stairs come down towards the audience (+Z): steps rise towards local -Z.
+        insert(
+            "Stairs L",
+            Transform::at(Vec3::new(-4.2, 0.0, 4.6)),
+            ObjectKind::Steps { width: 1.2, count: 5, step_depth: 0.3, step_height: 0.2 },
+        ),
+        insert(
+            "Stairs R",
+            Transform::at(Vec3::new(4.2, 0.0, 4.6)),
+            ObjectKind::Steps { width: 1.2, count: 5, step_depth: 0.3, step_height: 0.2 },
+        ),
+        // Risers rise away from the stage (yaw 180°: local -Z points to +Z).
+        insert(
+            "Audience risers",
+            Transform { position: Vec3::new(0.0, 0.0, 9.0), rotation_deg: Vec3::new(0.0, 180.0, 0.0) },
+            ObjectKind::Steps { width: 14.0, count: 8, step_depth: 0.9, step_height: 0.35 },
+        ),
+        wall("Wall L", -8.0, 6.0, 20.0, 90.0),
+        wall("Wall R", 8.0, 6.0, 20.0, 90.0),
+        wall("Back wall", 0.0, -4.0, 16.0, 0.0),
+        insert("FOH bar", Transform::at(Vec3::new(0.0, 7.0, 10.0)), ObjectKind::Truss { length: 10.0 }),
+        insert("Wash truss", Transform::at(Vec3::new(0.0, 6.5, -1.0)), ObjectKind::Truss { length: 10.0 }),
+    ];
+    for i in 0..6 {
+        let x = -4.5 + 1.8 * i as f32;
+        let t = Transform { position: Vec3::new(x, 6.82, 10.0), rotation_deg: Vec3::new(-125.0, 0.0, 0.0) };
+        cmds.push(insert(format!("FOH {}", i + 1), t, fixture("generic.par64", FixtureState { dimmer: 0.8, ..Default::default() })));
+        let t = Transform { position: Vec3::new(x, 6.32, -1.0), rotation_deg: Vec3::new(180.0, 0.0, 0.0) };
+        let state = FixtureState { dimmer: 0.9, color: PALETTE[i % 2], zoom_deg: 30.0, tilt_deg: -10.0, ..Default::default() };
+        cmds.push(insert(format!("Wash {}", i + 1), t, fixture("generic.wash", state)));
+    }
+    patched(cmds)
+}
+
+fn patched(cmds: Vec<Command>) -> Scene {
     let mut doc = Document::default();
     doc.execute(Command::Batch { commands: cmds }).expect("template is valid");
     let plan = dmx::auto_patch(&doc.scene, DmxAddress { universe: 1, address: 1 }, false);
@@ -86,5 +133,13 @@ mod tests {
             assert!(dmx::find_conflicts(&s).is_empty());
             assert!(s.fixtures().all(|(_, f)| f.patch.is_some()));
         }
+    }
+
+    #[test]
+    fn theatre_template_is_valid() {
+        let s = theatre();
+        assert_eq!(s.fixtures().count(), 12);
+        assert!(dmx::find_conflicts(&s).is_empty());
+        assert_eq!(s.objects.iter().filter(|o| matches!(o.kind, ObjectKind::Steps { .. })).count(), 3);
     }
 }

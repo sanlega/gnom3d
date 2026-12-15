@@ -116,6 +116,14 @@ fn validate_kind(scene: &Scene, kind: &mut ObjectKind) -> Result<Vec<String>, Co
             pos(*height, "height")?;
         }
         ObjectKind::Truss { length } => pos(*length, "length")?,
+        ObjectKind::Steps { width, count, step_depth, step_height } => {
+            pos(*width, "width")?;
+            pos(*step_depth, "step_depth")?;
+            pos(*step_height, "step_height")?;
+            if !(1..=200).contains(count) {
+                return err("steps count must be within 1..200");
+            }
+        }
         ObjectKind::Block { size, .. } => {
             pos(size.x, "size.x")?;
             pos(size.y, "size.y")?;

@@ -84,6 +84,13 @@ pub fn parts(scene: &Scene, obj: &SceneObject, out: &mut Vec<Part>) {
         ObjectKind::Stage { width, depth, height } => {
             push(Primitive::Cube, m * box_at(Vec3::Y * height / 2.0, Vec3::new(*width, *height, *depth)), DECK, Surface::Matte, 0.0);
         }
+        ObjectKind::Steps { width, count, step_depth: d, step_height: h } => {
+            for i in 0..*count {
+                let top = h * (i + 1) as f32;
+                let centre = Vec3::new(0.0, top / 2.0, -d * (i as f32 + 0.5));
+                push(Primitive::Cube, m * box_at(centre, Vec3::new(*width, top, *d)), DECK, Surface::Matte, 0.0);
+            }
+        }
         ObjectKind::Block { size, color } => {
             push(Primitive::Cube, m * box_at(Vec3::ZERO, *size), Vec3::from(*color), Surface::Matte, 0.0);
         }

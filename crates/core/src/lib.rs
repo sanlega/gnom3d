@@ -2,6 +2,7 @@
 //!
 //! Coordinate system: right-handed, Y up, metres (same as glTF).
 
+pub mod arrange;
 pub mod camera;
 pub mod command;
 pub mod dmx;

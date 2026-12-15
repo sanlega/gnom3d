@@ -104,6 +104,14 @@ pub enum ObjectKind {
         asset: String,
         color: [f32; 3],
     },
+    /// Solid flight of steps rising towards local -Z, origin at the front bottom edge centre.
+    /// Small steps make stairs, large ones audience risers.
+    Steps {
+        width: f32,
+        count: u32,
+        step_depth: f32,
+        step_height: f32,
+    },
     /// Viewpoint. Looks along local -Z (glTF convention), Y up.
     Camera {
         fov_y_deg: f32,
@@ -118,6 +126,7 @@ impl ObjectKind {
             ObjectKind::Block { .. } => "block",
             ObjectKind::Fixture(_) => "fixture",
             ObjectKind::Model { .. } => "model",
+            ObjectKind::Steps { .. } => "steps",
             ObjectKind::Camera { .. } => "camera",
         }
     }
