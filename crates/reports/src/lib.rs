@@ -611,29 +611,33 @@ pub fn checks(scene: &Scene) -> Vec<Check> {
 
     // 5c. Weight hung on each truss (fixtures whose nearest truss ancestor it is). Data only: the
     // allowed load depends on the truss model and span, which GNOM3D does not know.
-    let mut loads: BTreeMap<ObjectId, (usize, f32, bool)> = BTreeMap::new();
+    let mut loads: BTreeMap<ObjectId, (usize, f32, bool, usize)> = BTreeMap::new();
     for (obj, f) in scene.fixtures() {
         let mut up = obj.parent;
         while let Some(p) = up.and_then(|id| scene.get(id)) {
             if matches!(p.kind, ObjectKind::Truss { .. }) {
                 let e = loads.entry(p.id).or_default();
                 e.0 += 1;
-                if let Some(t) = fixtures::find(&f.type_id) {
-                    e.1 += t.weight_kg;
-                    e.2 |= t.data_source == DataSource::Estimated;
+                match fixtures::find(&f.type_id) {
+                    Some(t) => {
+                        e.1 += t.weight_kg;
+                        e.2 |= t.data_source == DataSource::Estimated;
+                    }
+                    None => e.3 += 1,
                 }
                 break;
             }
             up = p.parent;
         }
     }
-    for (id, (count, kg, estimated)) in loads {
+    for (id, (count, kg, estimated, unknown)) in loads {
         let Some(ObjectKind::Truss { length }) = scene.get(id).map(|o| &o.kind) else { continue };
         let source = if estimated { "pesos estimados" } else { "pesos de biblioteca" };
+        let unknown = if unknown > 0 { format!(", {unknown} sin peso conocido (no sumadas)") } else { String::new() };
         out.push(Check {
             severity: Severity::Info,
             message: format!(
-                "Carga colgada en «{}» ({} m): {count} luminaria(s), {kg:.0} kg ({:.1} kg/m; {source}; sin cableado ni accesorios). Compárala con la tabla de carga del fabricante de ese truss.",
+                "Carga colgada en «{}» ({} m): {count} luminaria(s){unknown}, {kg:.0} kg ({:.1} kg/m; {source}; sin pantallas, máquinas, cableado ni accesorios). Compárala con la tabla de carga del fabricante de ese truss.",
                 object_name(scene, id),
                 fmt_num(*length),
                 kg / length
@@ -844,6 +848,12 @@ mod tests {
         assert_eq!(load.severity, Severity::Info);
         assert!(load.message.contains("kg/m") && !load.message.contains(" 0 kg"), "{}", load.message);
         assert!(c.iter().any(|x| x.severity == Severity::Aviso && x.message.contains("Pantalla")));
+
+        let hung = scene.objects.iter_mut().find(|o| o.parent.is_some() && matches!(o.kind, ObjectKind::Fixture(_))).unwrap();
+        let ObjectKind::Fixture(f) = &mut hung.kind else { unreachable!() };
+        f.type_id = "unknown.type".into();
+        let c = checks(&scene);
+        assert!(c.iter().any(|x| x.message.starts_with("Carga colgada en") && x.message.contains("1 sin peso conocido")));
     }
 
     #[test]

@@ -91,7 +91,7 @@ impl Server {
     /// Resolve a user/agent supplied path and make sure it stays inside `config.root`.
     fn resolve(&self, p: &str, ext: &str) -> Result<PathBuf, String> {
         let path = Path::new(p);
-        if path.extension().and_then(|e| e.to_str()) != Some(ext) {
+        if !path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case(ext)) {
             return Err(format!("path must end in .{ext}"));
         }
         let joined = if path.is_absolute() { path.to_path_buf() } else { self.config.root.join(path) };

@@ -1903,11 +1903,7 @@ impl App {
                         {
                             files.sort();
                             let fps = media.as_ref().map_or(25.0, |m| m.fps);
-                            let loaded = files
-                                .iter()
-                                .map(|f| std::fs::read(f).map_err(|e| format!("{}: {e}", f.display())))
-                                .collect::<Result<Vec<_>, String>>()
-                                .and_then(|pngs| gnom3d_core::media::from_pngs(&pngs, *pixels_x, *pixels_y, fps));
+                            let loaded = gnom3d_core::media::from_png_files(&files, *pixels_x, *pixels_y, fps);
                             match loaded {
                                 Ok(m) => {
                                     *media = Some(m);
@@ -1927,15 +1923,22 @@ impl App {
                             if n > 1 {
                                 theme::props(ui, "led-media", |ui| {
                                     theme::prop(ui, "Velocidad", |ui| {
-                                        kind_changed |=
-                                            ui.add(egui::DragValue::new(&mut m.fps).range(1.0..=120.0).suffix(" fps")).changed();
+                                        kind_changed |= ui
+                                            .add(
+                                                egui::DragValue::new(&mut m.fps)
+                                                    .range(0.0..=120.0)
+                                                    .clamp_existing_to_range(false)
+                                                    .suffix(" fps"),
+                                            )
+                                            .on_hover_text("0 fps: se queda en el primer fotograma")
+                                            .changed();
                                     });
                                 });
                             }
                             theme::hint(
                                 ui,
                                 &format!(
-                                    "{n} fotograma(s) a {}×{} px. Se ve en bucle mientras no llega DMX a la pantalla.",
+                                    "{n} fotograma(s) a {}×{} px. Se ve en bucle hasta que llega DMX a la pantalla; después manda el último aspecto DMX.",
                                     pixels_x, pixels_y
                                 ),
                             );
@@ -3418,7 +3421,12 @@ impl App {
                 // The audio clock leads: frames can be late, the sound card is not. A slider jump
                 // (more than 150 ms off) moves the audio instead.
                 a.out.sync(pb.playing, pb.player.position_ms as f64 / 1000.0, 0.15);
-                if pb.playing {
+                if !a.out.healthy() {
+                    // A dead output no longer moves: keep the recording on the wall clock.
+                    if pb.playing && !self.status.starts_with("Error: salida de audio") {
+                        self.status = "Error: salida de audio perdida; la grabación sigue sin sonido. Vuelve a cargar el audio.".into();
+                    }
+                } else if pb.playing {
                     pb.player.seek(((a.out.position_s() * 1000.0) as u32).min(pb.player.duration_ms));
                 }
             }
@@ -3444,7 +3452,7 @@ impl App {
         }
         gnom3d_core::media::apply(&mut view_scene, self.media_clock.elapsed().as_secs_f64());
         live |= view_scene.objects.iter().any(|o| {
-            matches!(&o.kind, ObjectKind::LedScreen { pixels_x, pixels_y, media: Some(m), .. } if o.visible && m.frames(*pixels_x, *pixels_y) > 1)
+            matches!(&o.kind, ObjectKind::LedScreen { pixels_x, pixels_y, media: Some(m), .. } if o.visible && m.fps > 0.0 && m.frames(*pixels_x, *pixels_y) > 1)
         });
         let moving = self.motion.step(&mut view_scene, dt);
         let hazing = self.haze.step(&mut view_scene, dt);

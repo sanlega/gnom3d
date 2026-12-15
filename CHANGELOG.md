@@ -5,8 +5,8 @@
 - Rendimiento: la intensidad de pico de cada haz se cachea por ángulo (idéntica bit a bit); con 1000
   luces en Medium, de 11,5 a 7,1 ms por frame y de 5,6 a 1,4 ms de CPU.
 - ARCHITECTURE.md: grafo real de crates y tabla de módulos.
-- Pantallas LED con contenido: una imagen o un clip de PNG (en bucle a N fps) que se ve mientras no
-  llega DMX. Se guarda en el `.g3d` (máx. 24 MiB). Inspector › **Contenido** y MCP `venue_set_screen_media`.
+- Pantallas LED con contenido: una imagen o un clip de PNG (en bucle a N fps) que se ve hasta que
+  llega DMX a la pantalla. Se guarda en el `.g3d` (máx. 24 MiB). Inspector › **Contenido** y MCP `venue_set_screen_media`.
 - Informes: alzado frontal (`elevation.svg`) además de la planta; **Archivo › Exportar informes…** en el
   escritorio; las comprobaciones dan la carga colgada en cada truss (kg y kg/m, para comparar con la tabla
   del fabricante) y avisan de pantallas LED y máquinas sin patch. MCP: `report_get` `elevation_svg`,

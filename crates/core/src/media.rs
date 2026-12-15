@@ -1,6 +1,6 @@
 //! Pictures and clips on LED screens. A clip is a sequence of PNG frames (export a video with
 //! e.g. `ffmpeg -i clip.mp4 -vf fps=25 f%05d.png`), scaled once to the screen's pixel grid and kept
-//! in the project. It plays, looping, while no DMX reaches the screen. Visual only.
+//! in the project. It plays, looping, until DMX reaches the screen. Visual only.
 
 use std::io::Cursor;
 use std::sync::Arc;
@@ -13,11 +13,15 @@ use crate::scene::{ObjectKind, Scene};
 pub const MAX_MEDIA_BYTES: usize = 24 << 20;
 /// Largest side of a PNG frame accepted on import (it is scaled down to the screen anyway).
 pub const MAX_FRAME_SIDE: u32 = 4096;
+/// Largest PNG file read from disk for one frame.
+pub const MAX_PNG_FILE_BYTES: u64 = 64 << 20;
 
 /// Frames for one LED screen at its pixel grid.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ScreenMedia {
     pub fps: f32,
+    /// Pixel grid (x, y) the frames were scaled to: another grid would scramble them.
+    pub grid: [u16; 2],
     /// RGB8 frames, each row-major top to bottom, one after another (`Arc`: undo copies are cheap).
     #[serde(with = "b64")]
     pub rgb: Arc<Vec<u8>>,
@@ -27,7 +31,7 @@ impl ScreenMedia {
     /// Number of whole frames for a `px` × `py` screen (0 if the data does not fit that grid).
     pub fn frames(&self, px: u16, py: u16) -> usize {
         let frame = px as usize * py as usize * 3;
-        if frame == 0 || !self.rgb.len().is_multiple_of(frame) { 0 } else { self.rgb.len() / frame }
+        if self.grid != [px, py] || frame == 0 || !self.rgb.len().is_multiple_of(frame) { 0 } else { self.rgb.len() / frame }
     }
 
     /// RGB of the frame shown `t` seconds into the loop.
@@ -81,9 +85,33 @@ pub fn from_pngs(pngs: &[Vec<u8>], px: u16, py: u16, fps: f32) -> Result<ScreenM
         let img = reader.decode().map_err(|e| format!("frame {}: {e}", i + 1))?.to_rgb8();
         rgb.extend(image::imageops::resize(&img, px as u32, py as u32, image::imageops::FilterType::Triangle).into_raw());
     }
-    let media = ScreenMedia { fps, rgb: Arc::new(rgb) };
+    let media = ScreenMedia { fps, grid: [px, py], rgb: Arc::new(rgb) };
     media.validate(px, py)?;
     Ok(media)
+}
+
+/// Reads PNG files (in play order) and builds media, checking sizes before reading anything big.
+pub fn from_png_files(paths: &[std::path::PathBuf], px: u16, py: u16, fps: f32) -> Result<ScreenMedia, String> {
+    let frame = (px as usize * py as usize * 3).max(1);
+    if paths.len().saturating_mul(frame) > MAX_MEDIA_BYTES {
+        return Err(format!(
+            "{} frames of {px}×{py} px pass {} MiB (at most {} frames)",
+            paths.len(),
+            MAX_MEDIA_BYTES >> 20,
+            MAX_MEDIA_BYTES / frame
+        ));
+    }
+    let pngs = paths
+        .iter()
+        .map(|p| {
+            let len = std::fs::metadata(p).map_err(|e| format!("{}: {e}", p.display()))?.len();
+            if len > MAX_PNG_FILE_BYTES {
+                return Err(format!("{}: larger than {} MiB", p.display(), MAX_PNG_FILE_BYTES >> 20));
+            }
+            std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    from_pngs(&pngs, px, py, fps)
 }
 
 /// Shows each screen's media frame for time `t` where no DMX filled its pixels this frame.
@@ -122,7 +150,11 @@ mod b64 {
         if !s.len().is_multiple_of(4) {
             return Err("base64 length is not a multiple of 4".into());
         }
-        let val = |c: u8| ABC.iter().position(|&a| a == c).map(|v| v as u32);
+        let mut inv = [u8::MAX; 256];
+        for (i, &c) in ABC.iter().enumerate() {
+            inv[c as usize] = i as u8;
+        }
+        let val = |c: u8| (inv[c as usize] != u8::MAX).then_some(inv[c as usize] as u32);
         let mut out = Vec::with_capacity(s.len() / 4 * 3);
         for (q, quad) in s.chunks(4).enumerate() {
             let pad = quad.iter().rev().take_while(|&&c| c == b'=').count();
@@ -181,6 +213,7 @@ mod tests {
         assert_eq!(m.frame_at(4, 2, 0.6).unwrap()[..3], [0, 0, 255], "second frame after 0.5 s at 2 fps");
         assert_eq!(m.frame_at(4, 2, 1.1).unwrap()[..3], [255, 0, 0], "loops");
         assert!(m.validate(8, 8).is_err(), "another grid");
+        assert_eq!(m.frames(2, 4), 0, "same byte count, other grid: not a scrambled clip");
         assert!(from_pngs(&[b"not a png".to_vec()], 4, 2, 25.0).is_err());
 
         let mut scene = Scene::default();

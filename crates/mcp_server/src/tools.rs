@@ -223,7 +223,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "venue_set_screen_media",
-        description: "Show a picture or clip on an LED screen while no DMX reaches it: 'paths' lists PNG frames (inside the allowed root) in play order, one for a still; they are scaled to the screen's pixel grid and stored in the project (at most 24 MiB of frames). 'fps' (default 25) sets the loop speed. An empty list removes the media. Visual only. One undo step.",
+        description: "Show a picture or clip on an LED screen until DMX reaches it (then the last DMX look stays): 'paths' lists PNG frames (inside the allowed root) in play order, one for a still; they are scaled to the screen's pixel grid and stored in the project (at most 24 MiB of frames). 'fps' (default 25) sets the loop speed; 0 holds the first frame. PNG files over 64 MiB are refused. An empty list removes the media. Visual only. One undo step.",
         read_only: false,
         destructive: false,
         schema: || {
@@ -801,14 +801,16 @@ fn run(s: &mut Server, name: &str, a: &Value) -> ToolResult {
             let media = if paths.is_empty() {
                 None
             } else {
-                let pngs = paths
-                    .iter()
-                    .map(|p| {
-                        let path = s.resolve(p, "png")?;
-                        std::fs::read(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))
-                    })
-                    .collect::<Result<Vec<_>, String>>()?;
-                Some(gnom3d_core::media::from_pngs(&pngs, pixels_x, pixels_y, opt(a, "fps")?.unwrap_or(25.0))?)
+                let frame = pixels_x as usize * pixels_y as usize * 3;
+                if paths.len().saturating_mul(frame) > gnom3d_core::media::MAX_MEDIA_BYTES {
+                    return Err(format!(
+                        "{} frames pass {} MiB at {pixels_x}×{pixels_y} px",
+                        paths.len(),
+                        gnom3d_core::media::MAX_MEDIA_BYTES >> 20
+                    ));
+                }
+                let files = paths.iter().map(|p| s.resolve(p, "png")).collect::<Result<Vec<_>, String>>()?;
+                Some(gnom3d_core::media::from_png_files(&files, pixels_x, pixels_y, opt(a, "fps")?.unwrap_or(25.0))?)
             };
             if let ObjectKind::LedScreen { media: m, .. } = &mut kind {
                 *m = media;

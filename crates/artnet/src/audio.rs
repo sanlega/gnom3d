@@ -97,6 +97,10 @@ struct State {
     /// Position in track frames.
     pos: f64,
     playing: bool,
+    /// When the sound card last asked for samples (None before the first buffer).
+    last_callback: Option<std::time::Instant>,
+    /// The stream reported an error (device unplugged, default device changed…).
+    failed: bool,
 }
 
 /// Fills interleaved `out` (`channels` per frame) from `track` at `pos`, stepping `step` track
@@ -149,7 +153,7 @@ impl AudioOut {
 
     pub fn set_track(&self, track: Option<Arc<Track>>) {
         if let Ok(mut s) = self.state.lock() {
-            *s = State { track, ..State::default() };
+            *s = State { track, last_callback: s.last_callback, failed: s.failed, ..State::default() };
         }
     }
 
@@ -165,6 +169,12 @@ impl AudioOut {
         }
     }
 
+    /// False once the stream errored or the sound card stopped asking for samples: its position
+    /// then no longer moves, so it must not drive anything.
+    pub fn healthy(&self) -> bool {
+        self.state.lock().is_ok_and(|s| !s.failed && s.last_callback.is_none_or(|t| t.elapsed() < std::time::Duration::from_millis(500)))
+    }
+
     pub fn position_s(&self) -> f64 {
         self.state.lock().ok().and_then(|s| s.track.as_ref().map(|t| s.pos / t.rate as f64)).unwrap_or(0.0)
     }
@@ -177,6 +187,7 @@ where
     let channels = (config.channels as usize).max(1);
     let rate = config.sample_rate as f64;
     let mut buf = Vec::new();
+    let err_state = state.clone();
     device
         .build_output_stream(
             config,
@@ -184,17 +195,24 @@ where
                 buf.clear();
                 buf.resize(out.len(), 0.0f32);
                 // Never block the audio thread: on contention, play this buffer silent.
-                if let Ok(mut s) = state.try_lock()
-                    && s.playing
-                    && let Some(t) = s.track.clone()
-                {
-                    s.pos = render(&t, s.pos, t.rate as f64 / rate, &mut buf, channels);
+                if let Ok(mut s) = state.try_lock() {
+                    s.last_callback = Some(std::time::Instant::now());
+                    if s.playing
+                        && let Some(t) = s.track.clone()
+                    {
+                        s.pos = render(&t, s.pos, t.rate as f64 / rate, &mut buf, channels);
+                    }
                 }
                 for (o, v) in out.iter_mut().zip(&buf) {
                     *o = T::from_sample(*v);
                 }
             },
-            |e| eprintln!("audio: {e}"),
+            move |e| {
+                eprintln!("audio: {e}");
+                if let Ok(mut s) = err_state.lock() {
+                    s.failed = true;
+                }
+            },
             None,
         )
         .map_err(|e| format!("Salida de audio: {e}"))

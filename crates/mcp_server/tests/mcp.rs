@@ -438,6 +438,12 @@ fn screen_media_is_set_summarised_kept_and_removed() {
     let screen =
         ok(&mut s, "venue_create_led_screen", json!({ "width": 4, "height": 2, "pixels_x": 16, "pixels_y": 9 }))["affected"][0].clone();
     assert_eq!(call(&mut s, "venue_set_screen_media", json!({ "id": screen, "paths": ["missing.png"] }))["isError"], true);
+    // Too many frames is refused from the count alone, before any file is read.
+    let many = vec!["f0.png"; 60_000];
+    let r = call(&mut s, "venue_set_screen_media", json!({ "id": screen, "paths": many }));
+    assert!(r["isError"] == true && r.to_string().contains("MiB"), "{r}");
+    std::fs::copy(root.join("f0.png"), root.join("UP.PNG")).unwrap();
+    ok(&mut s, "venue_set_screen_media", json!({ "id": screen, "paths": ["UP.PNG"] }));
     ok(&mut s, "venue_set_screen_media", json!({ "id": screen, "paths": ["f0.png", "f1.png"], "fps": 10 }));
     let got = ok(&mut s, "scene_get_object", json!({ "id": screen }));
     assert_eq!(got["kind"]["media"], json!({ "fps": 10.0, "frames": 2 }));
