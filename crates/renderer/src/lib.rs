@@ -3,7 +3,7 @@
 //! 1. shadow pass: one depth map per luminaire (up to `MAX_SHADOWED_LIGHTS`),
 //! 2. forward HDR pass (instanced primitives, every luminaire evaluated per pixel, shadowed),
 //! 3. volumetric single-scattering pass (analytic cone segments, shadowed per sample, additive),
-//! 4. exposure + ACES tone mapping.
+//! 4. bloom (HDR mip chain) + exposure + ACES tone mapping.
 //!
 //! The same code path serves the desktop viewport (shared egui device), headless captures for
 //! MCP/CLI and the benchmarks.
@@ -98,6 +98,8 @@ pub struct RenderOptions {
     /// but is kept out of the haze pass, like house lights rigged above the stage.
     pub work_light: Option<glam::Vec3>,
     pub grid: bool,
+    /// Glow around bright lenses and hot spots (fraction of the blurred HDR added back).
+    pub bloom: f32,
     /// Objects drawn with the selection tint.
     pub selected: Vec<ObjectId>,
     pub frame: u32,
@@ -113,6 +115,7 @@ impl Default for RenderOptions {
             ambient_lux: 3.0,
             work_light: None,
             grid: true,
+            bloom: 0.05,
             selected: Vec::new(),
             frame: 0,
         }
@@ -170,7 +173,10 @@ struct Shadows {
 
 struct Targets {
     size: (u32, u32),
+    /// Mip 0 of the HDR target (render attachment).
     hdr_view: wgpu::TextureView,
+    /// Bloom chain: (target view of mip k, bind group reading mip k-1), for k = 1..mips.
+    bloom_chain: Vec<(wgpu::TextureView, wgpu::BindGroup)>,
     depth_view: wgpu::TextureView,
     output: wgpu::Texture,
     output_view: wgpu::TextureView,
@@ -184,6 +190,8 @@ pub struct Renderer {
     scene_pipeline: wgpu::RenderPipeline,
     volume_pipeline: wgpu::RenderPipeline,
     tonemap_pipeline: wgpu::RenderPipeline,
+    downsample_pipeline: wgpu::RenderPipeline,
+    linear_sampler: wgpu::Sampler,
     shadow_pipeline: wgpu::RenderPipeline,
     shadow_uniform: wgpu::Buffer,
     shadow_group: wgpu::BindGroup,
@@ -245,6 +253,7 @@ impl Renderer {
         let scene_sm = module("scene.wgsl", include_str!("../../../shaders/scene.wgsl"));
         let volume_sm = module("volume.wgsl", include_str!("../../../shaders/volume.wgsl"));
         let tonemap_sm = module("tonemap.wgsl", include_str!("../../../shaders/tonemap.wgsl"));
+        let downsample_sm = module("downsample.wgsl", include_str!("../../../shaders/downsample.wgsl"));
         let shadow_sm = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("shadow.wgsl"),
             source: wgpu::ShaderSource::Wgsl(include_str!("../../../shaders/shadow.wgsl").into()),
@@ -327,7 +336,28 @@ impl Renderer {
             })
         };
         let depth_layout = tex_layout("depth", wgpu::TextureSampleType::Depth);
-        let hdr_layout = tex_layout("hdr", wgpu::TextureSampleType::Float { filterable: false });
+        // HDR with its mip chain + a linear sampler: read by the tone map and by each downsample step.
+        let hdr_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("hdr"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
 
         let layout = |groups: &[Option<&wgpu::BindGroupLayout>]| {
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: groups, immediate_size: 0 })
@@ -336,6 +366,7 @@ impl Renderer {
         let volume_layout = layout(&[Some(&group0_layout), Some(&depth_layout)]);
         let tonemap_layout = layout(&[Some(&group0_layout), Some(&hdr_layout)]);
         let shadow_pipeline_layout = layout(&[Some(&shadow_layout)]);
+        let downsample_layout = layout(&[Some(&group0_layout), Some(&hdr_layout)]);
 
         let vertex_layouts = [
             Some(wgpu::VertexBufferLayout {
@@ -464,6 +495,14 @@ impl Renderer {
         };
         let volume_pipeline = fullscreen("volume", &volume_layout, &volume_sm, "fs_volume", HDR_FORMAT, Some(additive));
         let tonemap_pipeline = fullscreen("tonemap", &tonemap_layout, &tonemap_sm, "fs_tonemap", OUTPUT_FORMAT, None);
+        let downsample_pipeline = fullscreen("downsample", &downsample_layout, &downsample_sm, "fs_down", HDR_FORMAT, None);
+        let linear_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("linear clamp"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            ..Default::default()
+        });
 
         let globals_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("globals"),
@@ -485,6 +524,8 @@ impl Renderer {
             scene_pipeline,
             volume_pipeline,
             tonemap_pipeline,
+            downsample_pipeline,
+            linear_sampler,
             shadow_pipeline,
             shadow_uniform,
             shadow_group,
@@ -615,11 +656,13 @@ impl Renderer {
         if self.targets.as_ref().is_some_and(|t| t.size == (w, h)) {
             return;
         }
-        let tex = |label, format, usage| {
+        // Bloom chain down to ~1/32 of the frame.
+        let mips = (w.min(h).max(1).ilog2() + 1).min(6);
+        let tex = |label, format, usage, mip_level_count| {
             self.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
                 size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-                mip_level_count: 1,
+                mip_level_count,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format,
@@ -628,10 +671,24 @@ impl Renderer {
             })
         };
         let attach_and_bind = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
-        let hdr = tex("hdr", HDR_FORMAT, attach_and_bind);
-        let depth = tex("depth", DEPTH_FORMAT, attach_and_bind);
-        let output = tex("output", OUTPUT_FORMAT, attach_and_bind | wgpu::TextureUsages::COPY_SRC);
-        let hdr_view = hdr.create_view(&Default::default());
+        let hdr = tex("hdr", HDR_FORMAT, attach_and_bind, mips);
+        let depth = tex("depth", DEPTH_FORMAT, attach_and_bind, 1);
+        let output = tex("output", OUTPUT_FORMAT, attach_and_bind | wgpu::TextureUsages::COPY_SRC, 1);
+        let mip_view =
+            |k: u32| hdr.create_view(&wgpu::TextureViewDescriptor { base_mip_level: k, mip_level_count: Some(1), ..Default::default() });
+        let hdr_view = mip_view(0);
+        let hdr_group_for = |view: &wgpu::TextureView| {
+            self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("hdr"),
+                layout: &self.hdr_layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(view) },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.linear_sampler) },
+                ],
+            })
+        };
+        let bloom_chain = (1..mips).map(|k| (mip_view(k), hdr_group_for(&mip_view(k - 1)))).collect();
+        let hdr_group = hdr_group_for(&hdr.create_view(&Default::default()));
         let depth_view = depth.create_view(&Default::default());
         let output_view = output.create_view(&Default::default());
         let group = |layout, view| {
@@ -642,8 +699,7 @@ impl Renderer {
             })
         };
         let depth_group = group(&self.depth_layout, &depth_view);
-        let hdr_group = group(&self.hdr_layout, &hdr_view);
-        self.targets = Some(Targets { size: (w, h), hdr_view, depth_view, output, output_view, depth_group, hdr_group });
+        self.targets = Some(Targets { size: (w, h), hdr_view, bloom_chain, depth_view, output, output_view, depth_group, hdr_group });
         self.output_generation += 1;
     }
 
@@ -768,7 +824,7 @@ impl Renderer {
         let globals = Globals {
             view_proj: vp.to_cols_array_2d(),
             inv_view_proj: vp.inverse().to_cols_array_2d(),
-            cam_pos: camera.eye.extend(1.0).to_array(),
+            cam_pos: camera.eye.extend(opts.bloom.clamp(0.0, 1.0)).to_array(),
             viewport: [w as f32, h as f32, 1.0 / w as f32, 1.0 / h as f32],
             atmos: [scene.atmosphere.density, scene.atmosphere.anisotropy, 1.0, self.shadow_count as f32],
             params: [opts.ambient_lux, opts.exposure, opts.quality.volume_samples() as f32, opts.frame as f32],
@@ -865,6 +921,26 @@ impl Renderer {
             pass.set_pipeline(&self.volume_pipeline);
             pass.set_bind_group(0, &self.group0, &[]);
             pass.set_bind_group(1, &targets.depth_group, &[]);
+            pass.draw(0..3, 0..1);
+            stats.draw_calls += 1;
+        }
+        for (target, source) in &targets.bloom_chain {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("bloom downsample"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.downsample_pipeline);
+            pass.set_bind_group(0, &self.group0, &[]);
+            pass.set_bind_group(1, source, &[]);
             pass.draw(0..3, 0..1);
             stats.draw_calls += 1;
         }

@@ -2,6 +2,8 @@
 
 ## 0.3.0 — 2026-12-15 — usabilidad y editor (Fase 2, parte 1)
 
+- Bloom: las lentes brillantes generan un halo suave (cadena de mips HDR con ponderación Karis para
+  que un emisor muy intenso no vele la imagen).
 - Luz de trabajo: ahora es un downlight blanco real sobre el escenario (caída física, sin brillo en
   la niebla) en vez de una luz ambiente que lavaba toda la escena y apagaba los haces.
 - Escritorio: barra de herramientas del viewport, ayuda «?», menú contextual, Ctrl+A, panel de

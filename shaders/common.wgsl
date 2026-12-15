@@ -6,7 +6,7 @@ const PI: f32 = 3.14159265;
 struct Globals {
     view_proj: mat4x4<f32>,
     inv_view_proj: mat4x4<f32>,
-    cam_pos: vec4<f32>,
+    cam_pos: vec4<f32>,  // xyz eye, w = bloom strength
     viewport: vec4<f32>, // width, height, 1/width, 1/height (internal render resolution)
     atmos: vec4<f32>,    // extinction σt (1/m), Henyey-Greenstein g, scattering albedo, shadowed light count
     params: vec4<f32>,   // ambient work light (lux), exposure, volumetric samples, frame index
