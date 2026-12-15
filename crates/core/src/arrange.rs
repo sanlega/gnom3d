@@ -22,11 +22,26 @@ impl Axis {
     }
 }
 
+/// Unlocked objects of `ids`, without those whose ancestor is also in `ids`: they ride along with
+/// it, and moving both would move the child twice.
 fn movable<'a>(scene: &'a Scene, ids: &[ObjectId]) -> Result<Vec<&'a SceneObject>, String> {
-    ids.iter()
+    let picked: Vec<&SceneObject> = ids
+        .iter()
         .map(|&id| scene.get(id).ok_or_else(|| format!("object {id} not found")))
         .filter(|o| o.as_ref().map_or(true, |o| !o.locked))
-        .collect()
+        .collect::<Result<_, _>>()?;
+    let has_picked_ancestor = |o: &SceneObject| {
+        let mut cur = o.parent;
+        for _ in 0..crate::scene::MAX_HIERARCHY_DEPTH {
+            let Some(pid) = cur else { return false };
+            if ids.contains(&pid) {
+                return true;
+            }
+            cur = scene.get(pid).and_then(|p| p.parent);
+        }
+        false
+    };
+    Ok(picked.into_iter().filter(|o| !has_picked_ancestor(o)).collect())
 }
 
 fn to_local(o: &SceneObject, world: Transform, worlds: &std::collections::BTreeMap<ObjectId, Transform>) -> Transform {
@@ -153,5 +168,15 @@ mod tests {
         assert!(p[1].abs_diff_eq(Vec3::new(0.0, 0.0, -10.0), 1e-4), "{p:?}");
         assert_eq!(d.scene.get(new[2]).unwrap().transform.rotation_deg.y, 270.0);
         assert!(array(&d.scene, &ids, 1, Vec3::X, 0.0, Vec3::ZERO).is_err());
+    }
+
+    #[test]
+    fn aligning_a_parent_and_its_child_moves_the_child_once() {
+        let (mut d, ids) = doc_with(&[5.0, 0.0, 1.0]);
+        // ids[2] hangs from ids[1] at local x = 1.
+        d.execute(Command::SetParent { id: ids[2], parent: Some(ids[1]), keep_world: true }).unwrap();
+        d.execute(Command::Batch { commands: align(&d.scene, &ids, Axis::X).unwrap() }).unwrap();
+        let x = |id| d.scene.world_transform(id).unwrap().position.x;
+        assert_eq!((x(ids[1]), x(ids[2])), (5.0, 6.0), "the child rides along with its parent");
     }
 }

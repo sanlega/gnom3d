@@ -37,7 +37,7 @@ pub fn save(path: &Path, project: &ProjectFile) -> Result<(), String> {
 
 pub fn load(path: &Path) -> Result<ProjectFile, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    let p: ProjectFile = serde_json::from_slice(&bytes).map_err(|e| format!("{} is not a valid project: {e}", path.display()))?;
+    let mut p: ProjectFile = serde_json::from_slice(&bytes).map_err(|e| format!("{} is not a valid project: {e}", path.display()))?;
     if p.format != FORMAT {
         return Err(format!("unknown format '{}'", p.format));
     }
@@ -46,23 +46,12 @@ pub fn load(path: &Path) -> Result<ProjectFile, String> {
     }
     // Migrations from older versions go here, one step per version.
     p.scene.validate_hierarchy().map_err(|e| format!("{}: invalid hierarchy: {e}", path.display()))?;
-    for o in &p.scene.objects {
-        if let crate::ObjectKind::LedScreen { width, height, pixels_x, pixels_y, patch, .. } = o.kind {
-            if !width.is_finite() || width <= 0.0 || !height.is_finite() || height <= 0.0 {
-                return Err(format!("{}: LED screen '{}' has invalid dimensions", path.display(), o.name));
-            }
-            if !(1..=crate::MAX_LED_SCREEN_WIDTH).contains(&pixels_x) || !(1..=crate::MAX_LED_SCREEN_HEIGHT).contains(&pixels_y) {
-                return Err(format!("{}: LED screen '{}' resolution {}x{} out of bounds", path.display(), o.name, pixels_x, pixels_y));
-            }
-            if let Some(patch) = patch {
-                crate::dmx::validate_led_screen_patch(patch, pixels_x, pixels_y)
-                    .map_err(|e| format!("{}: LED screen '{}': {e}", path.display(), o.name))?;
-            }
-        }
-    }
     for t in &p.scene.fixture_types {
         crate::fixtures::register(t.clone()).map_err(|e| format!("{}: fixture type: {e}", path.display()))?;
     }
+    // Same limits as the commands: a file must not be able to ask for millions of people, an
+    // unusable patch or NaN geometry.
+    crate::command::validate_loaded(&mut p.scene).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(p)
 }
 
@@ -113,6 +102,46 @@ mod tests {
         s.objects = vec![a, b];
         save(&path, &ProjectFile::new("Bad", s)).unwrap();
         assert!(load(&path).unwrap_err().contains("cycle"));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn load_applies_command_limits_to_untrusted_files() {
+        let dir = std::env::temp_dir().join(format!("gnom3d-limits-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("bad.g3d");
+        let try_load = |scene: Scene| {
+            save(&path, &ProjectFile::new("Bad", scene)).unwrap();
+            load(&path)
+        };
+        let one = |kind: crate::ObjectKind| {
+            let mut s = Scene::default();
+            let mut o = crate::SceneObject::new("x", crate::Transform::default(), kind);
+            o.id = crate::ObjectId(1);
+            s.objects.push(o);
+            s
+        };
+        let crowd = crate::ObjectKind::Audience { width: 8000.0, depth: 8000.0, spacing: 0.4 };
+        assert!(try_load(one(crowd)).unwrap_err().contains("audience"), "10^8 people must not reach the renderer");
+        let haze = crate::ObjectKind::HazeVolume { size: glam::Vec3::ONE, density: f32::MAX };
+        assert!(try_load(one(haze)).is_err());
+        let mut rig = crate::templates::concert(2);
+        let f = rig.objects.iter_mut().find_map(|o| match &mut o.kind {
+            crate::ObjectKind::Fixture(f) if f.patch.is_some() => Some(f),
+            _ => None,
+        });
+        f.unwrap().patch.as_mut().unwrap().address = 0;
+        assert!(try_load(rig).is_err(), "DMX address 0 would underflow when decoding");
+        // A 10 000-deep parent chain: refused quickly, and world transforms never recurse.
+        let mut chain = Scene::default();
+        for i in 1..=10_000u64 {
+            let mut o = crate::SceneObject::new("b", crate::Transform::default(), crate::ObjectKind::Truss { length: 1.0 });
+            o.id = crate::ObjectId(i);
+            o.parent = (i > 1).then(|| crate::ObjectId(i - 1));
+            chain.objects.push(o);
+        }
+        assert_eq!(chain.world_transforms().len(), 10_000);
+        assert!(try_load(chain).unwrap_err().contains("deeper"));
         std::fs::remove_dir_all(dir).ok();
     }
 }

@@ -300,6 +300,7 @@ pub fn import_mvr(bytes: &[u8]) -> Result<MvrScene, String> {
     let mut models: Vec<EmbeddedGdtf> = Vec::new();
     let mut seen_gdtf_names: HashSet<String> = HashSet::new();
     let mut total_embedded_bytes: usize = 0;
+    let mut total_model_bytes: usize = 0;
 
     for i in 0..archive.len() {
         let entry = archive.by_index(i).map_err(|e| format!("failed to read MVR zip entry #{i}: {e}"))?;
@@ -325,10 +326,13 @@ pub fn import_mvr(bytes: &[u8]) -> Result<MvrScene, String> {
                 total_embedded_bytes.checked_add(data.len()).ok_or_else(|| "embedded GDTF total size overflow".to_string())?;
             gdtf_files.push(EmbeddedGdtf { name: entry_name, bytes: data });
         } else if entry_name.to_ascii_lowercase().ends_with(".glb") {
-            let remaining = MAX_TOTAL_EMBEDDED_BYTES.saturating_sub(total_embedded_bytes);
-            let data = read_bounded(entry, MAX_GDTF_ENTRY_BYTES.min(remaining), &entry_name)?;
-            total_embedded_bytes += data.len();
-            models.push(EmbeddedGdtf { name: entry_name, bytes: data });
+            // Models only give sizes: one too big is skipped (the object keeps its default size)
+            // instead of failing the import, and they have their own budget, apart from GDTF.
+            let remaining = MAX_TOTAL_EMBEDDED_BYTES.saturating_sub(total_model_bytes);
+            if let Ok(data) = read_bounded(entry, MAX_GDTF_ENTRY_BYTES.min(remaining), &entry_name) {
+                total_model_bytes += data.len();
+                models.push(EmbeddedGdtf { name: entry_name, bytes: data });
+            }
         }
     }
 
@@ -435,12 +439,21 @@ pub fn to_commands(mvr: &MvrScene, type_for: impl Fn(&str) -> Option<String>) ->
     // Bounds of a referenced embedded GLB; `.3ds` and missing files fall back to the defaults.
     // shortcut: bounds are read in GNOM3D's local axes (Y up), as GNOM3D writes them; a third-party
     // model authored Z-up would swap a block's height and depth (truss length on X is unaffected).
+    // Each model is parsed once, however many objects use it.
+    let model_bounds: Vec<(&str, Option<(Vec3, Vec3)>)> = mvr
+        .models
+        .iter()
+        .map(|m| {
+            let b = gnom3d_core::model::load_glb(&m.bytes).ok().map(|mesh| (mesh.min, mesh.max)).filter(|(min, max)| {
+                let size = *max - *min;
+                size.is_finite() && size.min_element() >= 0.0 && size.max_element() > 0.01 && size.max_element() < 10_000.0
+            });
+            (m.name.as_str(), b)
+        })
+        .collect();
     let bounds = |file: &Option<String>| {
         let file = file.as_deref()?;
-        let m = mvr.models.iter().find(|m| m.name == file || m.name.rsplit('/').next() == Some(file))?;
-        let mesh = gnom3d_core::model::load_glb(&m.bytes).ok()?;
-        let size = mesh.max - mesh.min;
-        (size.is_finite() && size.min_element() >= 0.0 && size.max_element() > 0.01).then_some((mesh.min, mesh.max))
+        model_bounds.iter().find(|(name, _)| *name == file || name.rsplit('/').next() == Some(file)).and_then(|(_, b)| *b)
     };
 
     for (idx, obj) in mvr.scene_objects.iter().enumerate() {
@@ -470,15 +483,17 @@ pub fn to_commands(mvr: &MvrScene, type_for: impl Fn(&str) -> Option<String>) ->
             warnings.push(format!("skipped truss '{name}': non-finite transform"));
             continue;
         }
-        commands.push(Command::Insert {
-            // A truss runs along local X: its model's X extent is its length.
-            object: SceneObject::new(
-                name,
-                truss.transform,
-                ObjectKind::Truss { length: bounds(&truss.geometry).map_or(DEFAULT_TRUSS_LENGTH_M, |(min, max)| max.x - min.x) },
-            ),
-            index: None,
-        });
+        // A truss runs along local X, centred on its origin: its model's X extent is its length,
+        // and a model drawn from one end (or off-axis) moves the truss to the model's centre.
+        let (transform, length) = match bounds(&truss.geometry).filter(|(min, max)| max.x - min.x > 0.01) {
+            Some((min, max)) => {
+                let mut t = truss.transform;
+                t.position += t.rotation() * ((min + max) / 2.0);
+                (t, max.x - min.x)
+            }
+            None => (truss.transform, DEFAULT_TRUSS_LENGTH_M),
+        };
+        commands.push(Command::Insert { object: SceneObject::new(name, transform, ObjectKind::Truss { length }), index: None });
     }
 
     for (idx, fix) in mvr.fixtures.iter().enumerate() {
@@ -861,6 +876,42 @@ mod tests {
         }
         let hex_ok = bytes.iter().enumerate().all(|(i, &b)| matches!(i, 8 | 13 | 18 | 23) || b.is_ascii_hexdigit());
         hex_ok && bytes[14] == b'4' && matches!(bytes[19], b'8' | b'9' | b'a' | b'b' | b'A' | b'B')
+    }
+
+    #[test]
+    fn truss_models_drawn_from_one_end_are_centred() {
+        let glb = |name: &str, min: Vec3, max: Vec3| EmbeddedGdtf { name: name.into(), bytes: gnom3d_core::model::box_glb(min, max) };
+        let truss = |geometry: Option<&str>| MvrTruss {
+            uuid: String::new(),
+            name: "T".into(),
+            transform: Transform { position: Vec3::new(1.0, 6.0, 0.0), rotation_deg: Vec3::new(0.0, 90.0, 0.0) },
+            geometry: geometry.map(String::from),
+        };
+        let mvr = MvrScene {
+            version_major: 1,
+            version_minor: 6,
+            fixtures: vec![],
+            trusses: vec![truss(Some("end.glb")), truss(Some("flat.glb"))],
+            scene_objects: vec![],
+            gdtf_files: vec![],
+            models: vec![
+                glb("end.glb", Vec3::new(0.0, -0.15, -0.15), Vec3::new(6.0, 0.15, 0.15)),
+                glb("flat.glb", Vec3::ZERO, Vec3::new(0.0, 0.3, 0.3)),
+            ],
+        };
+        let (cmds, _) = to_commands(&mvr, |_| None);
+        let placed: Vec<(Vec3, f32)> = cmds
+            .iter()
+            .map(|c| match c {
+                Command::Insert { object: SceneObject { transform, kind: ObjectKind::Truss { length }, .. }, .. } => {
+                    (transform.position, *length)
+                }
+                other => panic!("unexpected {other:?}"),
+            })
+            .collect();
+        // Turned 90° about Y, the truss's local +X points along world -Z: the 6 m model's centre is 3 m that way.
+        assert!(placed[0].0.abs_diff_eq(Vec3::new(1.0, 6.0, -3.0), 1e-4) && placed[0].1 == 6.0, "{placed:?}");
+        assert_eq!(placed[1], (Vec3::new(1.0, 6.0, 0.0), DEFAULT_TRUSS_LENGTH_M), "a model with no X extent keeps the default");
     }
 
     #[test]

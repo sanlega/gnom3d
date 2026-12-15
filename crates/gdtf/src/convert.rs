@@ -181,7 +181,11 @@ fn function_table(c: &Channel, effect: fn(&ChannelFunction, Option<&str>, Option
             ranges.insert(byte(cs.dmx_from), effect(f, Some(&cs.name), cs.wheel_slot_index));
         }
     }
-    let ranges: Vec<DmxRange> = ranges.into_iter().map(|(start_dmx, effect)| DmxRange { start_dmx, effect }).collect();
+    let mut ranges: Vec<DmxRange> = ranges.into_iter().map(|(start_dmx, effect)| DmxRange { start_dmx, effect }).collect();
+    // Every DMX value must pick a range: the first one covers from 0.
+    if let Some(first) = ranges.first_mut() {
+        first.start_dmx = 0;
+    }
     // A single range says nothing about the channel: leave it unsimulated (and warned about).
     (ranges.len() >= 2 && ranges.len() <= fixtures::MAX_COLOR_WHEEL_SLOTS).then_some(ranges)
 }
@@ -196,7 +200,7 @@ fn shutter_effect(f: &ChannelFunction, set: Option<&str>, _: Option<usize>) -> R
     if f.attribute.starts_with("Shutter1Strobe") {
         let hz = |v: f32| if v.is_finite() { v.clamp(0.0, fixtures::MAX_STROBE_HZ) } else { 0.0 };
         // shortcut: files that leave PhysicalFrom/To at the GDTF default 0..1 get a 1–20 Hz estimate.
-        let (from_hz, to_hz) = if f.physical_from.max(f.physical_to) <= 1.0 {
+        let (from_hz, to_hz) = if (f.physical_from, f.physical_to) == (0.0, 1.0) {
             (1.0, fixtures::MAX_STROBE_HZ)
         } else {
             (hz(f.physical_from), hz(f.physical_to))

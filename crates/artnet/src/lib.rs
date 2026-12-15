@@ -340,9 +340,13 @@ impl Receiver {
                             s.accept(d.port_address + 1, &d.data, src);
                         } else if let Some(t) = parse_timecode(p) {
                             s.accept_timecode(TimeCodeSource::ArtNet, t, now);
-                        } else if let Some(r) = discovery::parse_artpollreply(p)
-                            && (s.nodes.len() < 256 || s.nodes.contains_key(&r.ip))
+                        } else if let Some(mut r) = discovery::parse_artpollreply(p)
+                            && let SocketAddr::V4(src) = from
+                            && (s.nodes.len() < 256 || s.nodes.contains_key(src.ip()))
                         {
+                            // Trust the sender's address, not the IP written inside the packet:
+                            // «Leer estado» and «Abrir su web» connect to it.
+                            r.ip = *src.ip();
                             let is_dmxgnome = discovery::is_dmxgnome_reply(&r);
                             s.nodes.insert(r.ip, (discovery::Node { reply: r, is_dmxgnome }, now));
                         }
@@ -361,9 +365,6 @@ impl Receiver {
         Ok(Self { protocol, local_addr, socket, joined: Mutex::new(BTreeSet::new()), stop })
     }
 
-    /// sACN arrives by multicast, one group per universe: join the groups of these universes.
-    /// No-op for Art-Net (broadcast/unicast). Returns the first join error, if any.
-    /// shortcut: joins on the default interface only; add an interface picker for multi-NIC show networks.
     /// Art-Net only: broadcast one ArtPoll from the receiving socket. Nodes answer with
     /// ArtPollReply to port 6454 (DMX-GNOME broadcasts it there), which this receiver records in
     /// `InputState::nodes`. A query, never a command: nodes change nothing when polled.
@@ -379,6 +380,9 @@ impl Receiver {
         sent.map(|_| ())
     }
 
+    /// sACN arrives by multicast, one group per universe: join the groups of these universes.
+    /// No-op for Art-Net (broadcast/unicast). Returns the first join error, if any.
+    /// shortcut: joins on the default interface only; add an interface picker for multi-NIC show networks.
     pub fn join(&self, universes: impl IntoIterator<Item = u16>) -> Result<(), String> {
         if self.protocol != Protocol::Sacn {
             return Ok(());

@@ -320,6 +320,9 @@ impl FixtureType {
                     if ranges.windows(2).any(|w| w[0].start_dmx >= w[1].start_dmx) {
                         return bad(&format!("mode '{}': function table ranges must have strictly increasing start_dmx", m.name));
                     }
+                    if ranges[0].start_dmx != 0 {
+                        return bad(&format!("mode '{}': the first function table range must start at DMX 0", m.name));
+                    }
                     let fits = |e: &RangeEffect| match (&c.attribute, e) {
                         (Attribute::ShutterTable { .. }, RangeEffect::Closed | RangeEffect::Open) => true,
                         (Attribute::ShutterTable { .. }, RangeEffect::Strobe { .. }) => {

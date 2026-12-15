@@ -123,11 +123,13 @@ fn fs_volume(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
             let dist2 = max(dot(v, v), 0.01);
             let dist = sqrt(dist2);
             let l = v / dist;
-            // shortcut: extinction uses the density at the sample along the whole path, exact only
-            // for uniform haze; march the density if volumes with sharp contrast look wrong.
+            // Local volumes add scattering only; extinction uses the global haze, so more local
+            // density always looks brighter.
+            // shortcut: dense volumes do not dim what is behind them; march the density along the
+            // light and view paths if that is ever needed.
             let s = haze_at(o + d * t);
             sum += profile(light, dot(l, a)) * gobo_mask(light, l) / dist2 * henyey_greenstein(dot(l, -d), g.atmos.y)
-                * s * exp(-s * (view_k * t + dist)) * shadow(i, o + d * t);
+                * s * exp(-g.atmos.x * (view_k * t + dist)) * shadow(i, o + d * t);
         }
         acc += light.color.rgb * (sum * dt);
     }

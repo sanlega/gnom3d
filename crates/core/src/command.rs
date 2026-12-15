@@ -175,6 +175,9 @@ fn validate_kind(scene: &Scene, kind: &mut ObjectKind) -> Result<Vec<String>, Co
             }
             let before = f.state.clone();
             t.clamp_state(&mut f.state);
+            if t.mode_cell_count(f.mode) == 0 {
+                f.state.cell_colors.clear(); // a single-cell mode shows (and sends) one colour
+            }
             if before != f.state {
                 warnings.push(format!("{}: state clamped to the fixture's mechanical/optical limits", t.id));
             }
@@ -213,6 +216,26 @@ fn validate_kind(scene: &Scene, kind: &mut ObjectKind) -> Result<Vec<String>, Co
     Ok(warnings)
 }
 
+/// Checks every object of a scene read from a file (untrusted) with the same rules as the
+/// commands, clamping what commands clamp. Fixtures of an unknown type keep loading (the type may
+/// come back), but their patch is still checked.
+pub(crate) fn validate_loaded(scene: &mut Scene) -> Result<(), String> {
+    for i in 0..scene.objects.len() {
+        let o = &scene.objects[i];
+        if !o.transform.is_finite() {
+            return Err(format!("object {} ('{}') has a non-finite transform", o.id, o.name));
+        }
+        let mut kind = o.kind.clone();
+        let checked = match &kind {
+            ObjectKind::Fixture(f) if fixtures::find(&f.type_id).is_none() => f.patch.map_or(Ok(()), |p| p.validate()).map(|_| ()),
+            _ => validate_kind(scene, &mut kind).map(|_| ()),
+        };
+        checked.map_err(|e| format!("object {} ('{}'): {e}", o.id, o.name))?;
+        scene.objects[i].kind = kind;
+    }
+    Ok(())
+}
+
 /// Apply one command. Returns the inverse command (for undo) and what changed.
 pub fn apply(scene: &mut Scene, cmd: Command) -> Result<(Command, Outcome), CommandError> {
     let one = |id: ObjectId| Outcome { affected: vec![id], warnings: vec![] };
@@ -235,6 +258,9 @@ pub fn apply(scene: &mut Scene, cmd: Command) -> Result<(Command, Outcome), Comm
                 }
                 if pid == object.id || scene.would_cycle(object.id, pid) {
                     return err(format!("parent {pid} of {} would create a cycle", object.id));
+                }
+                if scene.depth(pid) + 1 + scene.subtree_height(object.id) > crate::scene::MAX_HIERARCHY_DEPTH {
+                    return err(format!("hierarchy deeper than {} levels", crate::scene::MAX_HIERARCHY_DEPTH));
                 }
             }
             let id = object.id;
@@ -294,6 +320,9 @@ pub fn apply(scene: &mut Scene, cmd: Command) -> Result<(Command, Outcome), Comm
                 if scene.would_cycle(id, pid) {
                     return err(format!("setting parent of {id} to {pid} would create a cycle"));
                 }
+                if scene.depth(pid) + 1 + scene.subtree_height(id) > crate::scene::MAX_HIERARCHY_DEPTH {
+                    return err(format!("hierarchy deeper than {} levels", crate::scene::MAX_HIERARCHY_DEPTH));
+                }
             }
             let new_transform = if keep_world && old_parent != parent {
                 let old_world = scene.world_transform(id).unwrap_or(old_transform);
@@ -331,6 +360,9 @@ pub fn apply(scene: &mut Scene, cmd: Command) -> Result<(Command, Outcome), Comm
             let mut state = state;
             let t = fixtures::find(&f.type_id).ok_or_else(|| CommandError(format!("unknown fixture type '{}'", f.type_id)))?;
             t.clamp_state(&mut state);
+            if t.mode_cell_count(f.mode) == 0 {
+                state.cell_colors.clear(); // a single-cell mode shows (and sends) one colour
+            }
             let old = std::mem::replace(&mut f.state, state);
             (Command::SetFixtureState { id, state: old }, one(id))
         }

@@ -2,6 +2,19 @@
 
 ## Sin publicar
 
+- Correcciones tras revisión:
+  - Al abrir un `.g3d` se aplican los mismos límites que a los comandos: público, haze, patch de focos
+    (una dirección 0 ya no rompe el decodificado) y jerarquías de más de 64 niveles.
+  - Las transformadas de la jerarquía ya no son recursivas.
+  - Alinear o distribuir un padre junto con su hijo mueve al hijo una sola vez.
+  - En modo de una celda, las barras olvidan los colores por celda.
+  - CMY con rueda de color ya no aplica el color dos veces.
+  - Más densidad de haze local nunca se ve más oscura.
+  - Los nodos Art-Net se guardan con la IP real del remitente.
+  - MVR: los `.glb` grandes se ignoran en vez de cancelar la importación, cada modelo se lee una vez
+    y el truss se centra en su modelo.
+  - GDTF: una tabla de funciones empieza siempre en DMX 0, y un estrobo de 1 Hz o menos sobrevive a la
+    exportación.
 - Gobos de imagen: al importar un GDTF se leen las imágenes de su rueda de gobos (`wheels/*.png`) y se
   proyectan en superficies y en el haze (64 × 64, escala de grises; hasta 16 por tipo y 32 por escena).
 - Haze local: el objeto «Haze local» (`haze_volume`) añade densidad de haze en una caja con bordes

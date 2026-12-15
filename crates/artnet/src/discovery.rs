@@ -865,7 +865,9 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         let s = state.lock().unwrap();
-        let (node, _) = &s.nodes[&Ipv4Addr::new(2, 0, 0, 1)];
+        // The packet claims 2.0.0.1, but the node is recorded at the address it really sent from.
+        let (node, _) = &s.nodes[&Ipv4Addr::LOCALHOST];
+        assert_eq!(node.reply.ip, Ipv4Addr::LOCALHOST);
         assert!(node.is_dmxgnome);
         assert!(s.universes.is_empty(), "a reply is not DMX");
     }

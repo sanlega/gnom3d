@@ -211,6 +211,9 @@ pub enum ObjectKind {
     },
 }
 
+/// Deepest parent chain allowed (the outliner shows this many levels).
+pub const MAX_HIERARCHY_DEPTH: usize = 64;
+
 /// Haze volumes the renderer can draw at once (they live in a fixed-size uniform).
 pub const MAX_HAZE_VOLUMES: usize = 8;
 
@@ -319,41 +322,59 @@ impl Scene {
     /// Compute the world-space transform of every object (`parent_world × local`).
     ///
     /// Cycle-safe and dangling-parent-safe: any cycle or missing parent link is broken rather
-    /// than recursing forever.
+    /// than looping forever. Iterative, so a deep chain cannot overflow the stack.
     pub fn world_transforms(&self) -> BTreeMap<ObjectId, Transform> {
         let n = self.objects.len();
         let index: HashMap<ObjectId, usize> = self.objects.iter().enumerate().map(|(i, o)| (o.id, i)).collect();
-        // 0 = unvisited, 1 = visiting (on current recursion stack), 2 = resolved
-        let mut state = vec![0u8; n];
-        let mut resolved = vec![Transform::default(); n];
-
-        fn resolve(
-            i: usize,
-            objects: &[SceneObject],
-            index: &HashMap<ObjectId, usize>,
-            state: &mut [u8],
-            resolved: &mut [Transform],
-        ) -> Transform {
-            if state[i] == 2 {
-                return resolved[i];
-            }
-            state[i] = 1;
-            let o = &objects[i];
-            let world = match o.parent.and_then(|pid| index.get(&pid).copied()) {
-                Some(pi) if state[pi] != 1 => resolve(pi, objects, index, state, resolved).compose(o.transform),
-                _ => o.transform,
-            };
-            resolved[i] = world;
-            state[i] = 2;
-            world
-        }
-
-        let mut out = BTreeMap::new();
+        let mut resolved: Vec<Option<Transform>> = vec![None; n];
+        let mut chain = Vec::new();
         for i in 0..n {
-            let w = resolve(i, &self.objects, &index, &mut state, &mut resolved);
-            out.insert(self.objects[i].id, w);
+            // Walk up to the first resolved ancestor (or the root, a missing parent or a cycle)…
+            chain.clear();
+            let mut cur = Some(i);
+            while let Some(c) = cur.filter(|&c| resolved[c].is_none() && !chain.contains(&c)) {
+                chain.push(c);
+                cur = self.objects[c].parent.and_then(|pid| index.get(&pid).copied());
+            }
+            let mut acc = cur.and_then(|c| resolved[c]);
+            // …then compose back down.
+            for &c in chain.iter().rev() {
+                let t = self.objects[c].transform;
+                let w = acc.map_or(t, |p| p.compose(t));
+                resolved[c] = Some(w);
+                acc = Some(w);
+            }
         }
-        out
+        self.objects.iter().zip(resolved).map(|(o, w)| (o.id, w.unwrap_or(o.transform))).collect()
+    }
+
+    /// Number of ancestors of `id`, walking at most `MAX_HIERARCHY_DEPTH + 1` links (so a cycle or
+    /// an over-deep chain reports `MAX_HIERARCHY_DEPTH + 1`).
+    pub fn depth(&self, id: ObjectId) -> usize {
+        let mut d = 0;
+        let mut cur = self.get(id).and_then(|o| o.parent);
+        while let Some(pid) = cur {
+            d += 1;
+            if d > MAX_HIERARCHY_DEPTH {
+                break;
+            }
+            cur = self.get(pid).and_then(|o| o.parent);
+        }
+        d
+    }
+
+    /// Levels of descendants below `id` (0 for a leaf), capped like [`Self::depth`].
+    pub fn subtree_height(&self, id: ObjectId) -> usize {
+        let mut level = vec![id];
+        let mut h = 0;
+        while h <= MAX_HIERARCHY_DEPTH {
+            level = self.objects.iter().filter(|o| o.parent.is_some_and(|p| level.contains(&p))).map(|o| o.id).collect();
+            if level.is_empty() {
+                break;
+            }
+            h += 1;
+        }
+        h
     }
 
     /// World-space transform of a single object (cycle-safe).
@@ -397,27 +418,30 @@ impl Scene {
         false
     }
 
-    /// Hierarchy errors in `self`: dangling parent ids or parent cycles.
+    /// Hierarchy errors in `self`: dangling parent ids, parent cycles, or chains deeper than
+    /// `MAX_HIERARCHY_DEPTH`. Linear in the number of objects.
     pub fn hierarchy_issues(&self) -> Vec<String> {
+        let index: HashMap<ObjectId, usize> = self.objects.iter().enumerate().map(|(i, o)| (o.id, i)).collect();
         let mut issues = Vec::new();
         for o in &self.objects {
             let Some(pid) = o.parent else { continue };
-            if self.get(pid).is_none() {
+            if !index.contains_key(&pid) {
                 issues.push(format!("object {} ('{}') references missing parent {pid}", o.id, o.name));
                 continue;
             }
-            let mut visited = vec![o.id];
             let mut cur = Some(pid);
+            let mut steps = 0;
             while let Some(id) = cur {
                 if id == o.id {
                     issues.push(format!("parent cycle involving object {} ('{}')", o.id, o.name));
                     break;
                 }
-                if visited.contains(&id) {
+                steps += 1;
+                if steps > MAX_HIERARCHY_DEPTH {
+                    issues.push(format!("object {} ('{}') is nested deeper than {MAX_HIERARCHY_DEPTH} levels", o.id, o.name));
                     break;
                 }
-                visited.push(id);
-                cur = self.get(id).and_then(|p| p.parent);
+                cur = index.get(&id).and_then(|&i| self.objects[i].parent);
             }
         }
         issues

@@ -364,6 +364,11 @@ fn attr_to_normalized(t: &FixtureType, mode: &DmxMode, s: &FixtureState, attr: &
         Attribute::Magenta => 1.0 - s.color[1],
         Attribute::Yellow => 1.0 - s.color[2],
         Attribute::Cto => 0.0,
+        // With CMY in the same mode the CMY makes the whole colour: leave the wheel open (whitest
+        // slot) so decoding does not apply the colour twice.
+        Attribute::ColorWheel { slots } if mode.channels.iter().any(|c| c.attribute == Attribute::Cyan) => {
+            wheel_dmx_for_color(slots, [1.0; 3])
+        }
         Attribute::ColorWheel { slots } => wheel_dmx_for_color(slots, s.color),
         Attribute::Zoom => lerp_inv(s.zoom_deg, t.beam_angle_deg),
         Attribute::CellRed { cell } => {
@@ -1048,5 +1053,41 @@ mod tests {
         s.objects.push(fx);
         let conflicts = find_conflicts(&s);
         assert!(conflicts.contains(&PatchIssue::Overlap { a: screen_id, b: fx_id, universe: 2, first_channel: 200 }), "{conflicts:?}");
+    }
+
+    #[test]
+    fn cmy_with_a_colour_wheel_does_not_apply_the_colour_twice() {
+        let mut t = fixtures::find("generic.cmy_spot").unwrap().clone();
+        let wheel = fixtures::find("generic.wheel_spot").unwrap().modes[0]
+            .channels
+            .iter()
+            .find(|c| matches!(c.attribute, Attribute::ColorWheel { .. }))
+            .unwrap()
+            .clone();
+        t.id = "test.cmy_and_wheel".into();
+        t.modes[0].channels.push(wheel);
+        fixtures::register(t).unwrap();
+        let mut s = scene_with(1, "test.cmy_and_wheel");
+        let id = s.objects[0].id;
+        set_patch(&mut s, &[(id, DmxAddress { universe: 1, address: 1 })]);
+        if let ObjectKind::Fixture(f) = &mut s.objects[0].kind {
+            f.state.color = [1.0, 0.5, 0.0];
+        }
+        let mut back = s.clone();
+        decode_into(&mut back, &encode(&s));
+        let c = back.objects[0].fixture().unwrap().state.color;
+        assert!(c.iter().zip([1.0, 0.5, 0.0]).all(|(a, b)| (a - b).abs() < 0.01), "{c:?}");
+    }
+
+    #[test]
+    fn single_cell_mode_drops_per_cell_colours() {
+        let mut d = crate::Document::default();
+        let mut s = scene_with(1, "generic.ledbar");
+        let mut o = s.objects.remove(0);
+        o.id = ObjectId(0);
+        let id = d.execute(crate::Command::Insert { object: o, index: None }).unwrap().affected[0];
+        let state = crate::FixtureState { color: [0.0, 0.0, 1.0], cell_colors: vec![[1.0, 0.0, 0.0]; 12], ..Default::default() };
+        d.execute(crate::Command::SetFixtureState { id, state }).unwrap();
+        assert!(d.scene.get(id).unwrap().fixture().unwrap().state.cell_colors.is_empty(), "mode 0 has one colour for the whole bar");
     }
 }
