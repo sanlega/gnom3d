@@ -45,6 +45,9 @@ pub fn load(path: &Path) -> Result<ProjectFile, String> {
         return Err(format!("project version {} is newer than this build supports ({VERSION})", p.version));
     }
     // Migrations from older versions go here, one step per version.
+    for t in &p.scene.fixture_types {
+        crate::fixtures::register(t.clone()).map_err(|e| format!("{}: fixture type: {e}", path.display()))?;
+    }
     Ok(p)
 }
 

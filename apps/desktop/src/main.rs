@@ -789,7 +789,7 @@ impl App {
             && !t.notes.is_empty()
         {
             ui.add_space(4.0);
-            ui.label(RichText::new(t.notes).weak().small());
+            ui.label(RichText::new(&t.notes).weak().small());
         }
     }
 
@@ -1537,7 +1537,7 @@ impl App {
         };
         theme::section(ui, "Foco", true, |ui| {
             theme::props(ui, "fixture-type", |ui| {
-                theme::prop(ui, "Modelo", |ui| ui.add(egui::Label::new(RichText::new(t.model).color(theme::TEXT)).wrap()));
+                theme::prop(ui, "Modelo", |ui| ui.add(egui::Label::new(RichText::new(&t.model).color(theme::TEXT)).wrap()));
                 theme::prop(ui, "Tipo", |ui| ui.label(library::category(t.category)));
                 theme::prop(ui, "Salida", |ui| ui.label(format!("{:.0} W · {:.0} lm", t.power_w, t.luminous_flux_lm)));
                 theme::prop(ui, "Datos", |ui| {

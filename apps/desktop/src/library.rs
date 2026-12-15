@@ -85,8 +85,8 @@ pub fn items(scene: &Scene, filter: Filter, query: &str) -> Vec<Item> {
             Filter::Static => !moving,
             _ => false,
         };
-        if shown && (hit(t.model) || hit(t.manufacturer) || hit(category(t.category)) || hit(t.id)) {
-            out.push(Item::Fixture(t.id));
+        if shown && (hit(&t.model) || hit(&t.manufacturer) || hit(category(t.category)) || hit(&t.id)) {
+            out.push(Item::Fixture(&t.id));
         }
     }
     if matches!(filter, Filter::All | Filter::Structures) {
@@ -154,7 +154,7 @@ pub fn object(scene: &Scene, item: &Item) -> Option<SceneObject> {
             let t = fixtures::find(id)?;
             let state = FixtureState { dimmer: 1.0, zoom_deg: t.beam_angle_deg.0.max(t.beam_angle_deg.1.min(20.0)), ..Default::default() };
             Some(SceneObject::new(
-                t.model,
+                t.model.clone(),
                 Transform::default(),
                 ObjectKind::Fixture(Fixture { type_id: (*id).into(), mode: 0, patch: None, state }),
             ))
@@ -287,7 +287,7 @@ mod tests {
         let mut xs = Vec::new();
         while let Some(at) = truss_slot(&doc.scene, id) {
             xs.push(at.position.x);
-            let mut o = object(&doc.scene, &Item::Fixture(fixtures::library()[0].id)).unwrap();
+            let mut o = object(&doc.scene, &Item::Fixture(&fixtures::library()[0].id)).unwrap();
             o.transform = at;
             doc.execute(gnom3d_core::Command::Insert { object: o, index: None }).unwrap();
         }

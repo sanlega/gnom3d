@@ -4,10 +4,10 @@
 //! models will come from GDTF files (see ROADMAP.md) so that no unverified manufacturer
 //! specification is ever shipped as if it were documented.
 
-use serde::Serialize;
-use std::sync::OnceLock;
+use serde::{Deserialize, Serialize};
+use std::sync::{OnceLock, RwLock};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Attribute {
     Pan,
@@ -32,16 +32,16 @@ pub const MAX_STROBE_HZ: f32 = 20.0;
 pub const MAX_GOBO_RPM: f32 = 60.0;
 pub const MAX_PRISM_RPM: f32 = 30.0;
 
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ChannelDef {
     pub attribute: Attribute,
     /// 16-bit: coarse channel followed by fine channel.
     pub fine: bool,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DmxMode {
-    pub name: &'static str,
+    pub name: String,
     pub channels: Vec<ChannelDef>,
 }
 
@@ -51,7 +51,7 @@ impl DmxMode {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Category {
     MovingSpot,
@@ -62,7 +62,7 @@ pub enum Category {
 }
 
 /// Where a number comes from. Shown to the user; never upgrade `Estimated` without evidence.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DataSource {
     Measured,
@@ -70,7 +70,7 @@ pub enum DataSource {
     Estimated,
 }
 
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Body {
     /// Base box (w, h, d), yoke and cylindrical head.
@@ -91,7 +91,7 @@ pub enum Body {
     },
 }
 
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ColorSystem {
     Rgb,
@@ -102,14 +102,14 @@ pub enum ColorSystem {
     },
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FixtureType {
-    pub id: &'static str,
-    pub manufacturer: &'static str,
-    pub model: &'static str,
+    pub id: String,
+    pub manufacturer: String,
+    pub model: String,
     pub category: Category,
     pub data_source: DataSource,
-    pub notes: &'static str,
+    pub notes: String,
     pub body: Body,
     pub weight_kg: f32,
     pub power_w: f32,
@@ -127,6 +127,39 @@ pub struct FixtureType {
 }
 
 impl FixtureType {
+    /// Imported types are untrusted data: refuse anything the simulation cannot use safely.
+    pub fn validate(&self) -> Result<(), String> {
+        let bad = |what: &str| Err(format!("'{}': {what}", self.id));
+        if self.id.trim().is_empty() || self.id.len() > 200 {
+            return Err("fixture type id must be 1..200 characters".into());
+        }
+        if self.modes.is_empty() {
+            return bad("no DMX mode");
+        }
+        if let Some(m) = self.modes.iter().find(|m| m.channels.is_empty() || m.footprint() > 512) {
+            return bad(&format!("mode '{}' must use 1..512 channels", m.name));
+        }
+        let finite = [
+            self.weight_kg,
+            self.power_w,
+            self.luminous_flux_lm,
+            self.beam_angle_deg.0,
+            self.beam_angle_deg.1,
+            self.pan_range_deg,
+            self.tilt_range_deg,
+            self.pan_speed_deg_s,
+            self.tilt_speed_deg_s,
+        ];
+        if finite.iter().any(|v| !v.is_finite() || *v < 0.0) {
+            return bad("numbers must be finite and not negative");
+        }
+        let (lo, hi) = self.beam_angle_deg;
+        if !(0.1..=180.0).contains(&lo) || !(lo..=180.0).contains(&hi) {
+            return bad("beam angle must be within 0.1..180 degrees, min <= max");
+        }
+        Ok(())
+    }
+
     pub fn is_moving(&self) -> bool {
         self.pan_range_deg > 0.0
     }
@@ -177,20 +210,53 @@ const fn ch16(attribute: Attribute) -> ChannelDef {
     ChannelDef { attribute, fine: true }
 }
 
-pub fn library() -> &'static [FixtureType] {
+fn built_in() -> &'static [FixtureType] {
     static LIB: OnceLock<Vec<FixtureType>> = OnceLock::new();
     LIB.get_or_init(build_library)
 }
 
+/// Types imported at runtime (GDTF), shared by every open scene.
+// shortcut: imported types are leaked so `find` can keep returning `&'static`; a few KB per import, fine until shows import hundreds of revisions in one session.
+static IMPORTED: RwLock<Vec<&'static FixtureType>> = RwLock::new(Vec::new());
+
+/// Built-in types first, then imported ones.
+pub fn library() -> Vec<&'static FixtureType> {
+    let imported = IMPORTED.read().map(|v| v.clone()).unwrap_or_default();
+    built_in().iter().chain(imported).collect()
+}
+
 pub fn find(id: &str) -> Option<&'static FixtureType> {
-    library().iter().find(|t| t.id == id)
+    built_in().iter().find(|t| t.id == id).or_else(|| IMPORTED.read().ok()?.iter().copied().find(|t| t.id == id))
+}
+
+pub fn is_built_in(id: &str) -> bool {
+    built_in().iter().any(|t| t.id == id)
+}
+
+/// Makes an imported type available to `find`. A type with the same id replaces the previous one;
+/// built-in ids are refused.
+pub fn register(t: FixtureType) -> Result<&'static FixtureType, String> {
+    if is_built_in(&t.id) {
+        return Err(format!("'{}' is a built-in type", t.id));
+    }
+    t.validate()?;
+    let mut list = IMPORTED.write().map_err(|_| "fixture registry poisoned".to_owned())?;
+    if let Some(old) = list.iter().copied().find(|o| o.id == t.id)
+        && *old == t
+    {
+        return Ok(old);
+    }
+    let t: &'static FixtureType = Box::leak(Box::new(t));
+    list.retain(|o| o.id != t.id);
+    list.push(t);
+    Ok(t)
 }
 
 /// Case-insensitive search over id, manufacturer, model and category.
 pub fn search(query: &str) -> Vec<&'static FixtureType> {
     let q = query.to_lowercase();
     library()
-        .iter()
+        .into_iter()
         .filter(|t| {
             q.is_empty()
                 || t.id.contains(&q)
@@ -208,24 +274,26 @@ fn build_library() -> Vec<FixtureType> {
         if zoom {
             c.push(ch(Zoom));
         }
-        DmxMode { name: if zoom { "Standard 11ch" } else { "Standard 10ch" }, channels: c }
+        DmxMode { name: if zoom { "Standard 11ch" } else { "Standard 10ch" }.into(), channels: c }
     };
     // Extended modes add the optics. Channel conventions are GNOM3D's own for these generic types.
-    let extended = |name, base: DmxMode, extra: &[Attribute]| DmxMode {
-        name,
+    let extended = |name: &str, base: DmxMode, extra: &[Attribute]| DmxMode {
+        name: name.into(),
         channels: base.channels.into_iter().chain(extra.iter().map(|&a| ch(a))).collect(),
     };
-    let beam_std =
-        DmxMode { name: "Standard 9ch", channels: vec![ch16(Pan), ch16(Tilt), ch(Dimmer), ch(Shutter), ch(Red), ch(Green), ch(Blue)] };
+    let beam_std = DmxMode {
+        name: "Standard 9ch".into(),
+        channels: vec![ch16(Pan), ch16(Tilt), ch(Dimmer), ch(Shutter), ch(Red), ch(Green), ch(Blue)],
+    };
     const NOTE: &str = "Generic class-representative type. All figures are engineering estimates, not manufacturer data.";
     vec![
         FixtureType {
-            id: "generic.spot",
-            manufacturer: "Generic",
-            model: "LED Moving Spot (400 W class)",
+            id: "generic.spot".into(),
+            manufacturer: "Generic".into(),
+            model: "LED Moving Spot (400 W class)".into(),
             category: Category::MovingSpot,
             data_source: DataSource::Estimated,
-            notes: NOTE,
+            notes: NOTE.into(),
             body: Body::MovingHead { base: [0.40, 0.14, 0.30], head_radius: 0.15, head_length: 0.42 },
             weight_kg: 25.0,
             power_w: 550.0,
@@ -239,12 +307,12 @@ fn build_library() -> Vec<FixtureType> {
             modes: vec![moving_rgbw(true), extended("Extended 16ch", moving_rgbw(true), &[Iris, Frost, Gobo, GoboRotation, Prism])],
         },
         FixtureType {
-            id: "generic.beam",
-            manufacturer: "Generic",
-            model: "Discharge Moving Beam (300 W class)",
+            id: "generic.beam".into(),
+            manufacturer: "Generic".into(),
+            model: "Discharge Moving Beam (300 W class)".into(),
             category: Category::MovingBeam,
             data_source: DataSource::Estimated,
-            notes: NOTE,
+            notes: NOTE.into(),
             body: Body::MovingHead { base: [0.34, 0.12, 0.26], head_radius: 0.12, head_length: 0.36 },
             weight_kg: 18.0,
             power_w: 420.0,
@@ -258,12 +326,12 @@ fn build_library() -> Vec<FixtureType> {
             modes: vec![beam_std.clone(), extended("Extended 12ch", beam_std, &[Gobo, GoboRotation, Prism])],
         },
         FixtureType {
-            id: "generic.wash",
-            manufacturer: "Generic",
-            model: "LED Moving Wash (19x15 W class)",
+            id: "generic.wash".into(),
+            manufacturer: "Generic".into(),
+            model: "LED Moving Wash (19x15 W class)".into(),
             category: Category::MovingWash,
             data_source: DataSource::Estimated,
-            notes: NOTE,
+            notes: NOTE.into(),
             body: Body::MovingHead { base: [0.36, 0.13, 0.28], head_radius: 0.17, head_length: 0.26 },
             weight_kg: 14.0,
             power_w: 400.0,
@@ -277,12 +345,12 @@ fn build_library() -> Vec<FixtureType> {
             modes: vec![moving_rgbw(true), extended("Extended 12ch", moving_rgbw(true), &[Frost])],
         },
         FixtureType {
-            id: "generic.par64",
-            manufacturer: "Generic",
-            model: "PAR 64 (1000 W tungsten, CP62)",
+            id: "generic.par64".into(),
+            manufacturer: "Generic".into(),
+            model: "PAR 64 (1000 W tungsten, CP62)".into(),
             category: Category::Par,
             data_source: DataSource::Estimated,
-            notes: "Conventional tungsten can on a dimmer channel. Real CP62 beams are oval; modelled as round.",
+            notes: "Conventional tungsten can on a dimmer channel. Real CP62 beams are oval; modelled as round.".into(),
             body: Body::Can { radius: 0.12, length: 0.45 },
             weight_kg: 4.0,
             power_w: 1000.0,
@@ -293,15 +361,15 @@ fn build_library() -> Vec<FixtureType> {
             pan_speed_deg_s: 0.0,
             tilt_speed_deg_s: 0.0,
             color: ColorSystem::FixedCct { kelvin: 3200.0 },
-            modes: vec![DmxMode { name: "Dimmer 1ch", channels: vec![ch(Dimmer)] }],
+            modes: vec![DmxMode { name: "Dimmer 1ch".into(), channels: vec![ch(Dimmer)] }],
         },
         FixtureType {
-            id: "generic.ledpar",
-            manufacturer: "Generic",
-            model: "LED PAR RGBW (7x10 W class)",
+            id: "generic.ledpar".into(),
+            manufacturer: "Generic".into(),
+            model: "LED PAR RGBW (7x10 W class)".into(),
             category: Category::Par,
             data_source: DataSource::Estimated,
-            notes: NOTE,
+            notes: NOTE.into(),
             body: Body::Can { radius: 0.11, length: 0.22 },
             weight_kg: 3.5,
             power_w: 90.0,
@@ -312,15 +380,18 @@ fn build_library() -> Vec<FixtureType> {
             pan_speed_deg_s: 0.0,
             tilt_speed_deg_s: 0.0,
             color: ColorSystem::Rgbw,
-            modes: vec![DmxMode { name: "Standard 6ch", channels: vec![ch(Dimmer), ch(Red), ch(Green), ch(Blue), ch(White), ch(Shutter)] }],
+            modes: vec![DmxMode {
+                name: "Standard 6ch".into(),
+                channels: vec![ch(Dimmer), ch(Red), ch(Green), ch(Blue), ch(White), ch(Shutter)],
+            }],
         },
         FixtureType {
-            id: "generic.ledbar",
-            manufacturer: "Generic",
-            model: "LED Batten RGB 1 m (single cell)",
+            id: "generic.ledbar".into(),
+            manufacturer: "Generic".into(),
+            model: "LED Batten RGB 1 m (single cell)".into(),
             category: Category::LedBar,
             data_source: DataSource::Estimated,
-            notes: "Single-cell mode: the bar is simulated as one source at its centre. Pixel modes are planned.",
+            notes: "Single-cell mode: the bar is simulated as one source at its centre. Pixel modes are planned.".into(),
             body: Body::Bar { length: 1.0, width: 0.09, height: 0.10, cells: 12 },
             weight_kg: 4.5,
             power_w: 150.0,
@@ -331,7 +402,7 @@ fn build_library() -> Vec<FixtureType> {
             pan_speed_deg_s: 0.0,
             tilt_speed_deg_s: 0.0,
             color: ColorSystem::Rgb,
-            modes: vec![DmxMode { name: "Standard 4ch", channels: vec![ch(Dimmer), ch(Red), ch(Green), ch(Blue)] }],
+            modes: vec![DmxMode { name: "Standard 4ch".into(), channels: vec![ch(Dimmer), ch(Red), ch(Green), ch(Blue)] }],
         },
     ]
 }

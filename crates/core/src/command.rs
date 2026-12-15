@@ -63,6 +63,11 @@ pub enum Command {
     RemoveAsset {
         id: String,
     },
+    /// Add, replace or (with `None`) remove a fixture type embedded in the show (GDTF imports).
+    SetFixtureType {
+        id: String,
+        fixture_type: Option<Box<fixtures::FixtureType>>,
+    },
     /// Atomic: either every command applies or none does.
     Batch {
         commands: Vec<Command>,
@@ -256,6 +261,22 @@ pub fn apply(scene: &mut Scene, cmd: Command) -> Result<(Command, Outcome), Comm
             let Some(mesh) = scene.assets.remove(&id) else { return err(format!("asset '{id}' not found")) };
             (Command::AddAsset { id, mesh }, Outcome::default())
         }
+        Command::SetFixtureType { id, fixture_type } => {
+            let in_use = || scene.fixtures().any(|(_, f)| f.type_id == id);
+            match &fixture_type {
+                Some(t) if t.id != id => return err(format!("fixture type id '{}' does not match '{id}'", t.id)),
+                Some(t) => {
+                    fixtures::register((**t).clone()).map_err(CommandError)?;
+                }
+                None if in_use() => return err(format!("fixture type '{id}' is still used")),
+                None => {}
+            }
+            let old = scene.fixture_types.iter().position(|t| t.id == id).map(|i| scene.fixture_types.remove(i));
+            if let Some(t) = fixture_type {
+                scene.fixture_types.push(*t);
+            }
+            (Command::SetFixtureType { id, fixture_type: old.map(Box::new) }, Outcome::default())
+        }
         Command::Batch { commands } => {
             let mut inverses = Vec::with_capacity(commands.len());
             let mut outcome = Outcome::default();
@@ -436,5 +457,37 @@ mod tests {
         let c = Command::Batch { commands: vec![Command::Insert { object: stage(), index: None }] };
         let j = serde_json::to_string(&c).unwrap();
         assert_eq!(serde_json::from_str::<Command>(&j).unwrap(), c);
+    }
+
+    #[test]
+    fn imported_fixture_types_are_embedded_validated_and_undoable() {
+        let mut t = fixtures::find("generic.ledpar").unwrap().clone();
+        t.id = "test.imported-par".into();
+        t.model = "Imported PAR".into();
+        let mut d = Document::default();
+        let set = |t: &fixtures::FixtureType| Command::SetFixtureType { id: t.id.clone(), fixture_type: Some(Box::new(t.clone())) };
+        d.execute(set(&t)).unwrap();
+        assert_eq!(fixtures::find(&t.id).unwrap().model, "Imported PAR");
+        let f = SceneObject::new(
+            "p",
+            Transform::default(),
+            ObjectKind::Fixture(Fixture { type_id: t.id.clone(), mode: 0, patch: None, state: Default::default() }),
+        );
+        d.execute(Command::Insert { object: f, index: None }).unwrap();
+        assert!(d.execute(Command::SetFixtureType { id: t.id.clone(), fixture_type: None }).is_err(), "in use");
+        // The show file carries the type.
+        let json = serde_json::to_string(&d.scene).unwrap();
+        let back: Scene = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.fixture_types, vec![t.clone()]);
+        d.undo().unwrap();
+        d.undo().unwrap();
+        assert!(d.scene.fixture_types.is_empty());
+        // Untrusted data is refused; built-in ids cannot be replaced.
+        let mut bad = t.clone();
+        bad.beam_angle_deg = (f32::NAN, 10.0);
+        assert!(d.execute(set(&bad)).is_err());
+        let mut builtin = t.clone();
+        builtin.id = "generic.spot".into();
+        assert!(d.execute(set(&builtin)).is_err());
     }
 }

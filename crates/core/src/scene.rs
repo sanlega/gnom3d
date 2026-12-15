@@ -217,6 +217,9 @@ pub struct Scene {
     /// Embedded meshes, shared by `ObjectKind::Model` objects. `Arc`: cloning a scene is cheap.
     #[serde(default)]
     pub assets: BTreeMap<String, Arc<ModelMesh>>,
+    /// Imported fixture types the show uses, so the file opens on any machine.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fixture_types: Vec<crate::fixtures::FixtureType>,
 }
 
 impl Scene {
