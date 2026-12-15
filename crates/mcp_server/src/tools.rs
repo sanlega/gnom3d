@@ -1,0 +1,772 @@
+//! MCP tools, resources and prompts. Every mutation goes through `Document::execute`.
+
+use glam::Vec3;
+use gnom3d_core::camera::Camera;
+use gnom3d_core::command::Command;
+use gnom3d_core::dmx::{self, DmxAddress};
+use gnom3d_core::{Fixture, FixtureState, ObjectId, ObjectKind, SceneObject, Transform};
+use gnom3d_core::{fixtures, photometry, templates};
+use gnom3d_renderer::{Quality, RenderOptions};
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+
+use crate::{Server, Session, Transaction};
+
+type ToolResult = Result<Value, String>;
+
+struct Tool {
+    name: &'static str,
+    description: &'static str,
+    schema: fn() -> Value,
+    read_only: bool,
+    destructive: bool,
+}
+
+fn obj(props: Value, required: &[&str]) -> Value {
+    json!({ "type": "object", "properties": props, "required": required, "additionalProperties": false })
+}
+fn vec3() -> Value {
+    json!({ "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 })
+}
+fn ids() -> Value {
+    json!({ "type": "array", "items": { "type": "integer", "minimum": 1 } })
+}
+fn empty() -> Value {
+    obj(json!({}), &[])
+}
+
+const TOOLS: &[Tool] = &[
+    Tool {
+        name: "project_create",
+        description: "Create a new project in memory (template 'empty' or 'concert'). Requires confirm:true if the open project has unsaved changes.",
+        read_only: false,
+        destructive: true,
+        schema: || {
+            obj(
+                json!({ "name": {"type": "string"}, "template": {"enum": ["empty", "concert"]}, "moving_heads": {"type": "integer", "minimum": 0, "maximum": 5000}, "confirm": {"type": "boolean"} }),
+                &["name"],
+            )
+        },
+    },
+    Tool {
+        name: "project_open",
+        description: "Open a .g3d project from disk (inside the allowed root).",
+        read_only: false,
+        destructive: true,
+        schema: || obj(json!({ "path": {"type": "string"}, "confirm": {"type": "boolean"} }), &["path"]),
+    },
+    Tool {
+        name: "project_save",
+        description: "Save the project (to its current path or to 'path', a .g3d inside the allowed root).",
+        read_only: false,
+        destructive: false,
+        schema: || obj(json!({ "path": {"type": "string"} }), &[]),
+    },
+    Tool {
+        name: "project_get_info",
+        description: "Project name, path, unsaved state, object counts, history depth and atmosphere.",
+        read_only: true,
+        destructive: false,
+        schema: empty,
+    },
+    Tool {
+        name: "project_validate",
+        description: "Check DMX patch conflicts, unpatched fixtures and hidden/locked objects.",
+        read_only: true,
+        destructive: false,
+        schema: empty,
+    },
+    Tool {
+        name: "scene_list_objects",
+        description: "Paginated object summaries. Filter by kind (stage, truss, block, fixture) and/or name substring.",
+        read_only: true,
+        destructive: false,
+        schema: || {
+            obj(
+                json!({ "kind": {"enum": ["stage", "truss", "block", "fixture"]}, "name_contains": {"type": "string"}, "offset": {"type": "integer", "minimum": 0}, "limit": {"type": "integer", "minimum": 1, "maximum": 500} }),
+                &[],
+            )
+        },
+    },
+    Tool {
+        name: "scene_get_object",
+        description: "Full definition of one object by id.",
+        read_only: true,
+        destructive: false,
+        schema: || obj(json!({ "id": {"type": "integer"} }), &["id"]),
+    },
+    Tool {
+        name: "scene_create_object",
+        description: "Insert any object. 'kind' is tagged by 'type': {type:'stage',width,depth,height} | {type:'truss',length} | {type:'block',size:[x,y,z],color:[r,g,b]} | {type:'fixture',type_id,mode,patch,state}.",
+        read_only: false,
+        destructive: false,
+        schema: || {
+            obj(
+                json!({ "name": {"type": "string"}, "position": vec3(), "rotation_deg": vec3(), "kind": {"type": "object"} }),
+                &["name", "kind"],
+            )
+        },
+    },
+    Tool {
+        name: "scene_update_object",
+        description: "Change name, position, rotation (deg, yaw→pitch→roll), visibility, lock or parametric kind of an object, atomically.",
+        read_only: false,
+        destructive: false,
+        schema: || {
+            obj(
+                json!({ "id": {"type": "integer"}, "name": {"type": "string"}, "position": vec3(), "rotation_deg": vec3(), "visible": {"type": "boolean"}, "locked": {"type": "boolean"}, "kind": {"type": "object"} }),
+                &["id"],
+            )
+        },
+    },
+    Tool {
+        name: "scene_delete_objects",
+        description: "Delete objects. Destructive: requires confirm:true (still undoable).",
+        read_only: false,
+        destructive: true,
+        schema: || obj(json!({ "ids": ids(), "confirm": {"type": "boolean"} }), &["ids", "confirm"]),
+    },
+    Tool {
+        name: "scene_duplicate_object",
+        description: "Duplicate an object 'count' times, each copy shifted by 'offset' metres from the previous (linear array).",
+        read_only: false,
+        destructive: false,
+        schema: || {
+            obj(
+                json!({ "id": {"type": "integer"}, "offset": vec3(), "count": {"type": "integer", "minimum": 1, "maximum": 1000} }),
+                &["id"],
+            )
+        },
+    },
+    Tool {
+        name: "scene_batch_execute",
+        description: "Execute typed core commands atomically (all or nothing). Ops: insert, delete, set_name, set_transform, set_kind, set_fixture_state, set_patch, set_visible, set_locked, set_atmosphere, batch.",
+        read_only: false,
+        destructive: false,
+        schema: || obj(json!({ "commands": {"type": "array", "items": {"type": "object"}} }), &["commands"]),
+    },
+    Tool {
+        name: "scene_undo",
+        description: "Undo the last change (shared with the desktop UI history).",
+        read_only: false,
+        destructive: false,
+        schema: empty,
+    },
+    Tool { name: "scene_redo", description: "Redo the last undone change.", read_only: false, destructive: false, schema: empty },
+    Tool {
+        name: "transaction_begin",
+        description: "Start a transaction: following changes can be inspected with transaction_diff and reverted as a whole.",
+        read_only: false,
+        destructive: false,
+        schema: empty,
+    },
+    Tool {
+        name: "transaction_diff",
+        description: "Objects added, removed and modified since transaction_begin.",
+        read_only: true,
+        destructive: false,
+        schema: empty,
+    },
+    Tool {
+        name: "transaction_commit",
+        description: "Keep the transaction's changes.",
+        read_only: false,
+        destructive: false,
+        schema: empty,
+    },
+    Tool {
+        name: "transaction_rollback",
+        description: "Revert every change made since transaction_begin.",
+        read_only: false,
+        destructive: false,
+        schema: empty,
+    },
+    Tool {
+        name: "venue_create_stage",
+        description: "Add a rectangular stage deck. Origin is the centre of its footprint on the floor; top surface at 'height'.",
+        read_only: false,
+        destructive: false,
+        schema: || {
+            obj(
+                json!({ "width": {"type": "number"}, "depth": {"type": "number"}, "height": {"type": "number"}, "position": vec3(), "name": {"type": "string"} }),
+                &["width", "depth", "height"],
+            )
+        },
+    },
+    Tool {
+        name: "venue_create_truss",
+        description: "Add a straight generic square truss (~290 mm class) of 'length' m along its local X axis, centred on 'position'.",
+        read_only: false,
+        destructive: false,
+        schema: || {
+            obj(
+                json!({ "length": {"type": "number"}, "position": vec3(), "rotation_deg": vec3(), "name": {"type": "string"} }),
+                &["length", "position"],
+            )
+        },
+    },
+    Tool {
+        name: "fixture_search_library",
+        description: "Search the GNOM3D Library (id, manufacturer, model, category). Returns summaries.",
+        read_only: true,
+        destructive: false,
+        schema: || obj(json!({ "query": {"type": "string"} }), &[]),
+    },
+    Tool {
+        name: "fixture_get_specifications",
+        description: "Full specification of a fixture type, including DMX modes and data provenance (estimated/manufacturer/measured).",
+        read_only: true,
+        destructive: false,
+        schema: || obj(json!({ "type_id": {"type": "string"} }), &["type_id"]),
+    },
+    Tool {
+        name: "fixture_add",
+        description: "Add 'count' fixtures of a type, the first at 'position', each next shifted by 'spacing'. hung:true mounts it upside down (beam pointing down).",
+        read_only: false,
+        destructive: false,
+        schema: || {
+            obj(
+                json!({ "type_id": {"type": "string"}, "position": vec3(), "rotation_deg": vec3(), "hung": {"type": "boolean"}, "count": {"type": "integer", "minimum": 1, "maximum": 1000}, "spacing": vec3(), "name": {"type": "string"}, "mode": {"type": "integer", "minimum": 0}, "state": {"type": "object"} }),
+                &["type_id", "position"],
+            )
+        },
+    },
+    Tool {
+        name: "fixture_set_attributes",
+        description: "Set pan/tilt (deg), dimmer (0..1), color [r,g,b] (0..1 linear), zoom_deg, shutter_open on the given fixtures (or all:true). Unspecified attributes are kept. Values are clamped to each type's limits.",
+        read_only: false,
+        destructive: false,
+        schema: || {
+            obj(
+                json!({ "ids": ids(), "all": {"type": "boolean"}, "pan_deg": {"type": "number"}, "tilt_deg": {"type": "number"}, "dimmer": {"type": "number"}, "color": vec3(), "zoom_deg": {"type": "number"}, "shutter_open": {"type": "boolean"} }),
+                &[],
+            )
+        },
+    },
+    Tool {
+        name: "fixture_set_patch",
+        description: "Patch a fixture at universe (1-based) and address (1..512), or unpatch with universe:null.",
+        read_only: false,
+        destructive: false,
+        schema: || {
+            obj(json!({ "id": {"type": "integer"}, "universe": {"type": ["integer", "null"]}, "address": {"type": "integer"} }), &["id"])
+        },
+    },
+    Tool {
+        name: "fixture_auto_patch",
+        description: "Patch unpatched fixtures (or all with repatch_all) sequentially from universe/address without splitting a fixture across universes.",
+        read_only: false,
+        destructive: false,
+        schema: || {
+            obj(
+                json!({ "universe": {"type": "integer", "minimum": 1}, "address": {"type": "integer", "minimum": 1, "maximum": 512}, "repatch_all": {"type": "boolean"} }),
+                &[],
+            )
+        },
+    },
+    Tool {
+        name: "fixture_get_dmx_state",
+        description: "The 512 DMX values of a universe generated from the fixtures' current state, plus which fixture owns which channels.",
+        read_only: true,
+        destructive: false,
+        schema: || obj(json!({ "universe": {"type": "integer", "minimum": 1} }), &["universe"]),
+    },
+    Tool {
+        name: "lighting_calculate_illuminance",
+        description: "Direct illuminance (lux) at points for a surface normal (default up). Analytic photometric model, no shadowing; fixture data are estimates unless their spec says otherwise.",
+        read_only: true,
+        destructive: false,
+        schema: || {
+            obj(json!({ "points": {"type": "array", "items": vec3(), "minItems": 1, "maxItems": 10000}, "normal": vec3() }), &["points"])
+        },
+    },
+    Tool {
+        name: "atmosphere_set",
+        description: "Set haze: density = extinction coefficient in 1/m (0 = clear, 0.01 light, 0.05 heavy), anisotropy = Henyey-Greenstein g (-0.99..0.99).",
+        read_only: false,
+        destructive: false,
+        schema: || obj(json!({ "density": {"type": "number"}, "anisotropy": {"type": "number"} }), &[]),
+    },
+    Tool {
+        name: "render_capture_view",
+        description: "Render the scene from a camera and return a PNG image (optionally also saved inside the allowed root).",
+        read_only: true,
+        destructive: false,
+        schema: || {
+            obj(
+                json!({ "eye": vec3(), "target": vec3(), "fov_y_deg": {"type": "number"}, "ortho_height": {"type": "number"}, "width": {"type": "integer", "minimum": 16, "maximum": 4096}, "height": {"type": "integer", "minimum": 16, "maximum": 4096}, "quality": {"enum": ["ultra_low", "low", "medium", "high", "ultra"]}, "exposure": {"type": "number"}, "save_path": {"type": "string"} }),
+                &[],
+            )
+        },
+    },
+];
+
+pub fn list() -> Vec<Value> {
+    TOOLS
+        .iter()
+        .map(|t| {
+            json!({
+                "name": t.name,
+                "description": t.description,
+                "inputSchema": (t.schema)(),
+                "annotations": { "readOnlyHint": t.read_only, "destructiveHint": t.destructive, "openWorldHint": false }
+            })
+        })
+        .collect()
+}
+
+fn opt<T: DeserializeOwned>(a: &Value, key: &str) -> Result<Option<T>, String> {
+    match a.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => serde_json::from_value(v.clone()).map(Some).map_err(|e| format!("argument '{key}': {e}")),
+    }
+}
+fn req<T: DeserializeOwned>(a: &Value, key: &str) -> Result<T, String> {
+    opt(a, key)?.ok_or_else(|| format!("missing argument '{key}'"))
+}
+
+fn text_result(v: Value, is_error: bool) -> Value {
+    json!({ "content": [{ "type": "text", "text": v.to_string() }], "structuredContent": v, "isError": is_error })
+}
+
+/// None = unknown tool.
+pub fn call(s: &mut Server, name: &str, args: &Value) -> Option<Value> {
+    let tool = TOOLS.iter().find(|t| t.name == name)?;
+    if !args.is_object() && !args.is_null() {
+        return Some(text_result(json!({ "status": "error", "error": "arguments must be an object" }), true));
+    }
+    if s.config.read_only && !tool.read_only {
+        return Some(text_result(json!({ "status": "error", "error": "server is read-only" }), true));
+    }
+    if name == "render_capture_view" {
+        return Some(capture(s, args).unwrap_or_else(|e| text_result(json!({ "status": "error", "error": e }), true)));
+    }
+    Some(match run(s, name, args) {
+        Ok(v) => text_result(v, false),
+        Err(e) => text_result(json!({ "status": "error", "error": e }), true),
+    })
+}
+
+fn summary(o: &SceneObject) -> Value {
+    let mut v = json!({
+        "id": o.id, "name": o.name, "kind": o.kind.label(),
+        "position": o.transform.position, "rotation_deg": o.transform.rotation_deg,
+        "visible": o.visible, "locked": o.locked,
+    });
+    if let Some(f) = o.fixture() {
+        v["type_id"] = json!(f.type_id);
+        v["patch"] = json!(f.patch.map(|p| p.to_string()));
+        v["dimmer"] = json!(f.state.dimmer);
+    }
+    v
+}
+
+fn exec(s: &mut Server, cmd: Command) -> ToolResult {
+    let out = s.session.doc.execute(cmd).map_err(|e| e.to_string())?;
+    Ok(json!({
+        "status": "ok",
+        "affected": out.affected,
+        "warnings": out.warnings,
+        "undo_available": s.session.doc.can_undo(),
+        "transaction": s.transaction.is_some(),
+    }))
+}
+
+fn insert(name: String, transform: Transform, kind: ObjectKind) -> Command {
+    Command::Insert { object: SceneObject::new(name, transform, kind), index: None }
+}
+
+fn get(s: &Server, id: ObjectId) -> Result<&SceneObject, String> {
+    s.session.doc.scene.get(id).ok_or_else(|| format!("object {id} not found"))
+}
+
+fn confirm_discard(s: &Server, a: &Value) -> Result<(), String> {
+    if s.session.is_dirty() && opt::<bool>(a, "confirm")? != Some(true) {
+        return Err("the open project has unsaved changes; save it first or pass confirm:true".into());
+    }
+    Ok(())
+}
+
+fn run(s: &mut Server, name: &str, a: &Value) -> ToolResult {
+    match name {
+        "project_create" => {
+            confirm_discard(s, a)?;
+            let scene = match opt::<String>(a, "template")?.as_deref().unwrap_or("empty") {
+                "empty" => templates::empty(),
+                "concert" => templates::concert(opt(a, "moving_heads")?.unwrap_or(24usize).min(5000)),
+                t => return Err(format!("unknown template '{t}'")),
+            };
+            s.session = Session::new(req::<String>(a, "name")?, scene);
+            s.transaction = None;
+            Ok(json!({ "status": "ok", "objects": s.session.doc.scene.objects.len() }))
+        }
+        "project_open" => {
+            confirm_discard(s, a)?;
+            let path = s.resolve(&req::<String>(a, "path")?, "g3d")?;
+            s.session = Session::open(&path)?;
+            s.transaction = None;
+            Ok(json!({ "status": "ok", "name": s.session.name, "objects": s.session.doc.scene.objects.len() }))
+        }
+        "project_save" => {
+            let path = match opt::<String>(a, "path")? {
+                Some(p) => s.resolve(&p, "g3d")?,
+                None => s.session.path.clone().ok_or("project has no path yet; pass 'path'")?,
+            };
+            s.session.save(&path)?;
+            Ok(json!({ "status": "ok", "path": path }))
+        }
+        "project_get_info" => {
+            let sc = &s.session.doc.scene;
+            let count = |k: &str| sc.objects.iter().filter(|o| o.kind.label() == k).count();
+            let (undo, redo) = s.session.doc.history_len();
+            Ok(json!({
+                "name": s.session.name, "path": s.session.path, "unsaved_changes": s.session.is_dirty(),
+                "objects": sc.objects.len(),
+                "counts": { "stage": count("stage"), "truss": count("truss"), "block": count("block"), "fixture": count("fixture") },
+                "history": { "undo": undo, "redo": redo },
+                "atmosphere": sc.atmosphere,
+                "units": "metres, degrees; Y up; audience at +Z",
+            }))
+        }
+        "project_validate" => {
+            let sc = &s.session.doc.scene;
+            let issues = dmx::find_conflicts(sc);
+            let unpatched: Vec<_> = sc.fixtures().filter(|(_, f)| f.patch.is_none()).map(|(o, _)| o.id).collect();
+            Ok(json!({ "valid": issues.is_empty(), "patch_issues": issues, "unpatched_fixtures": unpatched }))
+        }
+        "scene_list_objects" => {
+            let kind: Option<String> = opt(a, "kind")?;
+            let needle = opt::<String>(a, "name_contains")?.map(|n| n.to_lowercase());
+            let offset: usize = opt(a, "offset")?.unwrap_or(0);
+            let limit: usize = opt::<usize>(a, "limit")?.unwrap_or(50).clamp(1, 500);
+            let matching: Vec<&SceneObject> = s
+                .session
+                .doc
+                .scene
+                .objects
+                .iter()
+                .filter(|o| kind.as_deref().is_none_or(|k| o.kind.label() == k))
+                .filter(|o| needle.as_deref().is_none_or(|n| o.name.to_lowercase().contains(n)))
+                .collect();
+            let page: Vec<Value> = matching.iter().skip(offset).take(limit).map(|o| summary(o)).collect();
+            let next = (offset + page.len() < matching.len()).then_some(offset + page.len());
+            Ok(json!({ "total": matching.len(), "offset": offset, "next_offset": next, "objects": page }))
+        }
+        "scene_get_object" => Ok(serde_json::to_value(get(s, req(a, "id")?)?).expect("serializable")),
+        "scene_create_object" => {
+            let kind: ObjectKind = req(a, "kind")?;
+            let t =
+                Transform { position: opt(a, "position")?.unwrap_or_default(), rotation_deg: opt(a, "rotation_deg")?.unwrap_or_default() };
+            exec(s, insert(req(a, "name")?, t, kind))
+        }
+        "scene_update_object" => {
+            let id: ObjectId = req(a, "id")?;
+            let o = get(s, id)?.clone();
+            let mut cmds = Vec::new();
+            if let Some(n) = opt::<String>(a, "name")? {
+                cmds.push(Command::SetName { id, name: n });
+            }
+            let p: Option<Vec3> = opt(a, "position")?;
+            let r: Option<Vec3> = opt(a, "rotation_deg")?;
+            if p.is_some() || r.is_some() {
+                let transform =
+                    Transform { position: p.unwrap_or(o.transform.position), rotation_deg: r.unwrap_or(o.transform.rotation_deg) };
+                cmds.push(Command::SetTransform { id, transform });
+            }
+            if let Some(v) = opt(a, "visible")? {
+                cmds.push(Command::SetVisible { id, visible: v });
+            }
+            if let Some(l) = opt(a, "locked")? {
+                cmds.push(Command::SetLocked { id, locked: l });
+            }
+            if let Some(k) = opt(a, "kind")? {
+                cmds.push(Command::SetKind { id, kind: k });
+            }
+            if cmds.is_empty() {
+                return Err("nothing to update".into());
+            }
+            exec(s, Command::Batch { commands: cmds })
+        }
+        "scene_delete_objects" => {
+            if opt::<bool>(a, "confirm")? != Some(true) {
+                return Err("deleting objects requires confirm:true".into());
+            }
+            let ids: Vec<ObjectId> = req(a, "ids")?;
+            exec(s, Command::Batch { commands: ids.into_iter().map(|id| Command::Delete { id }).collect() })
+        }
+        "scene_duplicate_object" => {
+            let src = get(s, req(a, "id")?)?.clone();
+            let offset: Vec3 = opt(a, "offset")?.unwrap_or(Vec3::new(1.0, 0.0, 0.0));
+            let count: usize = opt::<usize>(a, "count")?.unwrap_or(1).clamp(1, 1000);
+            let cmds = (1..=count)
+                .map(|i| {
+                    let mut o = src.clone();
+                    o.id = ObjectId(0);
+                    o.name = format!("{} ({})", src.name, i);
+                    o.transform.position += offset * i as f32;
+                    if let ObjectKind::Fixture(f) = &mut o.kind {
+                        f.patch = None; // a copy must not collide with the original's address
+                    }
+                    Command::Insert { object: o, index: None }
+                })
+                .collect();
+            exec(s, Command::Batch { commands: cmds })
+        }
+        "scene_batch_execute" => exec(s, Command::Batch { commands: req(a, "commands")? }),
+        "scene_undo" => s.session.doc.undo().map(|o| json!({ "status": "ok", "affected": o.affected })).map_err(|e| e.to_string()),
+        "scene_redo" => s.session.doc.redo().map(|o| json!({ "status": "ok", "affected": o.affected })).map_err(|e| e.to_string()),
+        "transaction_begin" => {
+            if s.transaction.is_some() {
+                return Err("a transaction is already open".into());
+            }
+            s.transaction = Some(Transaction { undo_depth: s.session.doc.history_len().0, before: s.session.doc.scene.clone() });
+            Ok(json!({ "status": "ok" }))
+        }
+        "transaction_diff" => {
+            let t = s.transaction.as_ref().ok_or("no open transaction")?;
+            let now = &s.session.doc.scene;
+            let added: Vec<_> = now.objects.iter().filter(|o| t.before.get(o.id).is_none()).map(|o| o.id).collect();
+            let removed: Vec<_> = t.before.objects.iter().filter(|o| now.get(o.id).is_none()).map(|o| o.id).collect();
+            let modified: Vec<_> = now.objects.iter().filter(|o| t.before.get(o.id).is_some_and(|b| b != *o)).map(|o| o.id).collect();
+            Ok(
+                json!({ "added": added, "removed": removed, "modified": modified, "atmosphere_changed": t.before.atmosphere != now.atmosphere }),
+            )
+        }
+        "transaction_commit" => {
+            s.transaction.take().ok_or("no open transaction")?;
+            Ok(json!({ "status": "ok" }))
+        }
+        "transaction_rollback" => {
+            let t = s.transaction.take().ok_or("no open transaction")?;
+            while s.session.doc.history_len().0 > t.undo_depth {
+                s.session.doc.undo().map_err(|e| e.to_string())?;
+            }
+            let now = &s.session.doc.scene;
+            let exact = now.objects == t.before.objects && now.atmosphere == t.before.atmosphere;
+            Ok(json!({ "status": if exact { "ok" } else { "partial" }, "restored": exact }))
+        }
+        "venue_create_stage" => {
+            let kind = ObjectKind::Stage { width: req(a, "width")?, depth: req(a, "depth")?, height: req(a, "height")? };
+            exec(s, insert(opt(a, "name")?.unwrap_or("Stage".into()), Transform::at(opt(a, "position")?.unwrap_or_default()), kind))
+        }
+        "venue_create_truss" => {
+            let t = Transform { position: req(a, "position")?, rotation_deg: opt(a, "rotation_deg")?.unwrap_or_default() };
+            exec(s, insert(opt(a, "name")?.unwrap_or("Truss".into()), t, ObjectKind::Truss { length: req(a, "length")? }))
+        }
+        "fixture_search_library" => {
+            let q: String = opt(a, "query")?.unwrap_or_default();
+            let list: Vec<Value> = fixtures::search(&q)
+                .into_iter()
+                .map(|t| json!({ "type_id": t.id, "manufacturer": t.manufacturer, "model": t.model, "category": t.category, "data_source": t.data_source }))
+                .collect();
+            Ok(json!({ "fixtures": list }))
+        }
+        "fixture_get_specifications" => {
+            let id: String = req(a, "type_id")?;
+            let t = fixtures::find(&id).ok_or_else(|| format!("unknown fixture type '{id}'"))?;
+            let mut v = serde_json::to_value(t).expect("serializable");
+            v["footprints"] = json!(t.modes.iter().map(|m| m.footprint()).collect::<Vec<_>>());
+            Ok(v)
+        }
+        "fixture_add" => {
+            let type_id: String = req(a, "type_id")?;
+            let t = fixtures::find(&type_id).ok_or_else(|| format!("unknown fixture type '{type_id}'"))?;
+            let pos: Vec3 = req(a, "position")?;
+            let mut rot: Vec3 = opt(a, "rotation_deg")?.unwrap_or_default();
+            if opt(a, "hung")?.unwrap_or(false) {
+                rot.x += 180.0;
+            }
+            let count: usize = opt::<usize>(a, "count")?.unwrap_or(1).clamp(1, 1000);
+            let spacing: Vec3 = opt(a, "spacing")?.unwrap_or(Vec3::new(0.5, 0.0, 0.0));
+            let state: FixtureState = opt(a, "state")?.unwrap_or(FixtureState { zoom_deg: t.beam_angle_deg.0, ..Default::default() });
+            let base: String = opt(a, "name")?.unwrap_or_else(|| t.model.to_string());
+            let mode: usize = opt(a, "mode")?.unwrap_or(0);
+            let cmds = (0..count)
+                .map(|i| {
+                    let name = if count == 1 { base.clone() } else { format!("{base} {}", i + 1) };
+                    let fx = Fixture { type_id: type_id.clone(), mode, patch: None, state };
+                    insert(name, Transform { position: pos + spacing * i as f32, rotation_deg: rot }, ObjectKind::Fixture(fx))
+                })
+                .collect();
+            exec(s, Command::Batch { commands: cmds })
+        }
+        "fixture_set_attributes" => {
+            let targets: Vec<ObjectId> =
+                if opt(a, "all")?.unwrap_or(false) { s.session.doc.scene.fixtures().map(|(o, _)| o.id).collect() } else { req(a, "ids")? };
+            let (pan, tilt, dim): (Option<f32>, Option<f32>, Option<f32>) = (opt(a, "pan_deg")?, opt(a, "tilt_deg")?, opt(a, "dimmer")?);
+            let (color, zoom, shutter): (Option<[f32; 3]>, Option<f32>, Option<bool>) =
+                (opt(a, "color")?, opt(a, "zoom_deg")?, opt(a, "shutter_open")?);
+            let mut cmds = Vec::new();
+            for id in targets {
+                let f = get(s, id)?.fixture().ok_or_else(|| format!("object {id} is not a fixture"))?;
+                let mut st = f.state;
+                st.pan_deg = pan.unwrap_or(st.pan_deg);
+                st.tilt_deg = tilt.unwrap_or(st.tilt_deg);
+                st.dimmer = dim.unwrap_or(st.dimmer);
+                st.color = color.unwrap_or(st.color);
+                st.zoom_deg = zoom.unwrap_or(st.zoom_deg);
+                st.shutter_open = shutter.unwrap_or(st.shutter_open);
+                cmds.push(Command::SetFixtureState { id, state: st });
+            }
+            exec(s, Command::Batch { commands: cmds })
+        }
+        "fixture_set_patch" => {
+            let id: ObjectId = req(a, "id")?;
+            let patch = match opt::<u16>(a, "universe")? {
+                None => None,
+                Some(universe) => Some(DmxAddress { universe, address: req(a, "address")? }),
+            };
+            let mut r = exec(s, Command::SetPatch { id, patch })?;
+            r["patch_issues"] = json!(dmx::find_conflicts(&s.session.doc.scene));
+            Ok(r)
+        }
+        "fixture_auto_patch" => {
+            let start = DmxAddress { universe: opt(a, "universe")?.unwrap_or(1), address: opt(a, "address")?.unwrap_or(1) };
+            start.validate().map_err(|e| e.to_string())?;
+            let plan = dmx::auto_patch(&s.session.doc.scene, start, opt(a, "repatch_all")?.unwrap_or(false));
+            let assigned: Vec<Value> = plan.iter().map(|(id, p)| json!({ "id": id, "patch": p.to_string() })).collect();
+            let mut r =
+                exec(s, Command::Batch { commands: plan.into_iter().map(|(id, p)| Command::SetPatch { id, patch: Some(p) }).collect() })?;
+            r["assigned"] = json!(assigned);
+            Ok(r)
+        }
+        "fixture_get_dmx_state" => {
+            let u: u16 = req(a, "universe")?;
+            let sc = &s.session.doc.scene;
+            let values = dmx::encode(sc).remove(&u).unwrap_or([0; 512]);
+            let owners: Vec<Value> = sc
+                .fixtures()
+                .filter_map(|(o, f)| {
+                    let p = f.patch.filter(|p| p.universe == u)?;
+                    Some(json!({ "id": o.id, "name": o.name, "first": p.address, "last": p.address + dmx::footprint(f)? - 1 }))
+                })
+                .collect();
+            Ok(json!({ "universe": u, "values": values.to_vec(), "fixtures": owners }))
+        }
+        "lighting_calculate_illuminance" => {
+            let points: Vec<Vec3> = req(a, "points")?;
+            if points.len() > 10_000 {
+                return Err("at most 10000 points".into());
+            }
+            let normal: Vec3 = opt(a, "normal")?.unwrap_or(Vec3::Y);
+            let em = photometry::emitters(&s.session.doc.scene);
+            let lux: Vec<f32> = points.iter().map(|p| photometry::illuminance(&em, *p, normal)).collect();
+            let (min, max) = lux.iter().fold((f32::MAX, 0f32), |(lo, hi), &v| (lo.min(v), hi.max(v)));
+            let avg = lux.iter().sum::<f32>() / lux.len() as f32;
+            Ok(json!({
+                "lux": lux, "min": min, "max": max, "average": avg,
+                "uniformity_min_avg": if avg > 0.0 { min / avg } else { 0.0 },
+                "model": "direct light only, analytic beam profile, no occlusion; fixture photometry is estimated unless data_source says otherwise",
+            }))
+        }
+        "atmosphere_set" => {
+            let mut atm = s.session.doc.scene.atmosphere;
+            atm.density = opt(a, "density")?.unwrap_or(atm.density);
+            atm.anisotropy = opt(a, "anisotropy")?.unwrap_or(atm.anisotropy);
+            exec(s, Command::SetAtmosphere { atmosphere: atm })
+        }
+        _ => Err(format!("tool '{name}' not implemented")),
+    }
+}
+
+fn capture(s: &mut Server, a: &Value) -> Result<Value, String> {
+    let d = Camera::default();
+    let cam = Camera {
+        eye: opt(a, "eye")?.unwrap_or(d.eye),
+        target: opt(a, "target")?.unwrap_or(d.target),
+        fov_y_deg: opt(a, "fov_y_deg")?.unwrap_or(d.fov_y_deg),
+        ortho_height: opt(a, "ortho_height")?,
+    };
+    let opts = RenderOptions {
+        width: opt::<u32>(a, "width")?.unwrap_or(1280).clamp(16, 4096),
+        height: opt::<u32>(a, "height")?.unwrap_or(720).clamp(16, 4096),
+        quality: opt::<Quality>(a, "quality")?.unwrap_or(Quality::Medium),
+        exposure: opt(a, "exposure")?.unwrap_or(RenderOptions::default().exposure),
+        ..Default::default()
+    };
+    let save = opt::<String>(a, "save_path")?.map(|p| s.resolve(&p, "png")).transpose()?;
+    let scene = s.session.doc.scene.clone();
+    let (img, stats) = s.renderer()?.capture(&scene, &cam, &opts)?;
+    let mut png = Vec::new();
+    img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).map_err(|e| e.to_string())?;
+    if let Some(p) = &save {
+        std::fs::write(p, &png).map_err(|e| format!("cannot write {}: {e}", p.display()))?;
+    }
+    let meta = json!({ "status": "ok", "width": img.width(), "height": img.height(), "stats": stats, "saved_to": save, "camera": cam });
+    Ok(json!({
+        "content": [
+            { "type": "image", "data": crate::base64(&png), "mimeType": "image/png" },
+            { "type": "text", "text": meta.to_string() }
+        ],
+        "structuredContent": meta,
+        "isError": false
+    }))
+}
+
+pub fn resource_list() -> Vec<Value> {
+    [
+        ("gnom3d://project/current", "Project summary"),
+        ("gnom3d://scene/objects", "All object summaries"),
+        ("gnom3d://fixtures/library", "Fixture library summaries"),
+        ("gnom3d://dmx/universes", "DMX values of every patched universe"),
+        ("gnom3d://reports/validation", "Patch validation report"),
+        ("gnom3d://system/capabilities", "Server capabilities, quality profiles and limits"),
+    ]
+    .into_iter()
+    .map(|(uri, name)| json!({ "uri": uri, "name": name, "mimeType": "application/json" }))
+    .collect()
+}
+
+pub fn read_resource(s: &mut Server, uri: &str) -> Option<Value> {
+    Some(match uri {
+        "gnom3d://project/current" => run(s, "project_get_info", &json!({})).ok()?,
+        "gnom3d://scene/objects" => json!(s.session.doc.scene.objects.iter().map(summary).collect::<Vec<_>>()),
+        "gnom3d://fixtures/library" => run(s, "fixture_search_library", &json!({})).ok()?,
+        "gnom3d://dmx/universes" => {
+            let u = dmx::encode(&s.session.doc.scene);
+            json!(u.iter().map(|(k, v)| json!({ "universe": k, "values": v.to_vec() })).collect::<Vec<_>>())
+        }
+        "gnom3d://reports/validation" => run(s, "project_validate", &json!({})).ok()?,
+        "gnom3d://system/capabilities" => json!({
+            "server": "gnom3d-mcp", "version": env!("CARGO_PKG_VERSION"),
+            "protocol_versions": crate::SUPPORTED_PROTOCOL_VERSIONS,
+            "read_only": s.config.read_only, "root": s.config.root,
+            "quality_profiles": Quality::ALL,
+            "physical_output": "none: GNOM3D never transmits DMX to real devices from MCP",
+        }),
+        _ => return None,
+    })
+}
+
+pub fn prompt_list() -> Vec<Value> {
+    vec![json!({
+        "name": "design_stage",
+        "description": "Build a stage, trusses and a lighting rig from dimensions, then check it visually.",
+        "arguments": [
+            { "name": "width", "description": "Stage width in metres", "required": true },
+            { "name": "depth", "description": "Stage depth in metres", "required": true },
+            { "name": "moving_heads", "description": "Number of moving heads", "required": false }
+        ]
+    })]
+}
+
+pub fn get_prompt(params: &Value) -> Option<Value> {
+    if params.get("name")?.as_str()? != "design_stage" {
+        return None;
+    }
+    let a = params.get("arguments").cloned().unwrap_or(json!({}));
+    let arg = |k: &str, d: &str| a.get(k).and_then(Value::as_str).unwrap_or(d).to_owned();
+    let text = format!(
+        "Design a stage of {w} m wide by {d} m deep in GNOM3D with {n} moving heads.\n\
+1. transaction_begin.\n2. venue_create_stage (height 1.2 unless told otherwise).\n\
+3. venue_create_truss above it (about 7 m high) and fixture_add with hung:true under the truss.\n\
+4. fixture_auto_patch, then project_validate.\n5. atmosphere_set density 0.03.\n\
+6. render_capture_view from the audience (eye [0,4,{z}], target [0,3,0]); fix what looks wrong.\n\
+7. transaction_commit and project_save.",
+        w = arg("width", "12"),
+        d = arg("depth", "8"),
+        n = arg("moving_heads", "12"),
+        z = 20
+    );
+    Some(json!({ "description": "Stage design workflow", "messages": [{ "role": "user", "content": { "type": "text", "text": text } }] }))
+}

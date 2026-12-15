@@ -1,0 +1,184 @@
+use gnom3d_mcp::{Config, Server, Session, http};
+use serde_json::{Value, json};
+use std::io::{Read, Write};
+use std::path::PathBuf;
+
+fn temp_root(tag: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("gnom3d-mcp-{tag}-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn server(root: PathBuf, read_only: bool) -> Server {
+    Server::new(Config { root, read_only }, Session::new("t", Default::default()))
+}
+
+fn call(s: &mut Server, name: &str, args: Value) -> Value {
+    let r = s.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": args } })).unwrap();
+    r["result"].clone()
+}
+
+fn ok(s: &mut Server, name: &str, args: Value) -> Value {
+    let r = call(s, name, args);
+    assert_eq!(r["isError"], false, "{name} failed: {r}");
+    r["structuredContent"].clone()
+}
+
+#[test]
+fn initialize_and_list_tools() {
+    let mut s = server(temp_root("init"), false);
+    let r = s.handle(&json!({ "jsonrpc": "2.0", "id": 0, "method": "initialize", "params": { "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "t", "version": "1" } } })).unwrap();
+    assert_eq!(r["result"]["protocolVersion"], "2025-06-18");
+    let r = s.handle(&json!({ "jsonrpc": "2.0", "id": 0, "method": "initialize", "params": { "protocolVersion": "1999-01-01" } })).unwrap();
+    assert_eq!(r["result"]["protocolVersion"], gnom3d_mcp::SUPPORTED_PROTOCOL_VERSIONS[0]);
+    assert!(s.handle(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).is_none());
+    let tools = s.handle(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).unwrap()["result"]["tools"].clone();
+    let tools = tools.as_array().unwrap();
+    assert!(tools.len() >= 25);
+    for t in tools {
+        let n = t["name"].as_str().unwrap();
+        assert!(n.len() <= 64 && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'), "bad tool name {n}");
+        assert_eq!(t["inputSchema"]["type"], "object");
+    }
+    let r =
+        s.handle(&json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "rm_rf", "arguments": {} } })).unwrap();
+    assert_eq!(r["error"]["code"], -32602);
+    assert_eq!(
+        s.handle_text("{not json").map(|t| serde_json::from_str::<Value>(&t).unwrap()["error"]["code"].clone()),
+        Some(json!(-32700))
+    );
+}
+
+/// Reference scene #10: a project built entirely through MCP.
+#[test]
+fn full_project_built_through_mcp() {
+    let root = temp_root("flow");
+    let mut s = server(root.clone(), false);
+    ok(&mut s, "project_create", json!({ "name": "MCP show" }));
+    ok(&mut s, "transaction_begin", json!({}));
+    let stage = ok(&mut s, "venue_create_stage", json!({ "width": 14, "depth": 10, "height": 1.5 }));
+    let truss = ok(&mut s, "venue_create_truss", json!({ "length": 12, "position": [0, 7, 0] }));
+    assert_ne!(stage["affected"][0], truss["affected"][0]);
+    let heads = ok(
+        &mut s,
+        "fixture_add",
+        json!({ "type_id": "generic.spot", "position": [-5.5, 6.8, 0], "spacing": [1, 0, 0], "count": 12, "hung": true }),
+    );
+    assert_eq!(heads["affected"].as_array().unwrap().len(), 12);
+    let patch = ok(&mut s, "fixture_auto_patch", json!({}));
+    assert_eq!(patch["assigned"][1]["patch"], "1.012");
+    ok(&mut s, "fixture_set_attributes", json!({ "all": true, "dimmer": 1.0, "color": [0, 0, 1], "tilt_deg": 0 }));
+    let clamped = ok(&mut s, "fixture_set_attributes", json!({ "ids": [heads["affected"][0]], "pan_deg": 9999 }));
+    assert_eq!(clamped["status"], "ok");
+    let first = ok(&mut s, "scene_get_object", json!({ "id": heads["affected"][0] }));
+    assert_eq!(first["kind"]["state"]["pan_deg"], 270.0, "pan clamped to the mechanical range");
+    ok(&mut s, "atmosphere_set", json!({ "density": 0.04 }));
+    assert_eq!(ok(&mut s, "project_validate", json!({}))["valid"], true);
+    let diff = ok(&mut s, "transaction_diff", json!({}));
+    assert_eq!(diff["added"].as_array().unwrap().len(), 14);
+    assert_eq!(diff["atmosphere_changed"], true);
+    ok(&mut s, "transaction_commit", json!({}));
+
+    // First point is right under spot #7 (x = 0.5), the second far outside every beam.
+    let lux = ok(&mut s, "lighting_calculate_illuminance", json!({ "points": [[0.5, 1.5, 0], [0, 1.5, 30]] }));
+    assert!(lux["lux"][0].as_f64().unwrap() > 50.0, "stage should be lit: {lux}");
+    assert_eq!(lux["lux"][1], 0.0);
+
+    let page = ok(&mut s, "scene_list_objects", json!({ "kind": "fixture", "limit": 5 }));
+    assert_eq!((page["total"].as_u64(), page["next_offset"].as_u64()), (Some(12), Some(5)));
+    let dmx = ok(&mut s, "fixture_get_dmx_state", json!({ "universe": 1 }));
+    assert_eq!(dmx["values"][4], 255, "dimmer channel of the first spot");
+
+    ok(&mut s, "scene_undo", json!({}));
+    assert_eq!(ok(&mut s, "project_get_info", json!({}))["atmosphere"]["density"].as_f64().map(|d| (d * 100.0).round()), Some(3.0));
+    ok(&mut s, "scene_redo", json!({}));
+
+    ok(&mut s, "project_save", json!({ "path": "show.g3d" }));
+    let before = s.session.doc.scene.clone();
+    ok(&mut s, "project_open", json!({ "path": "show.g3d" }));
+    assert_eq!(s.session.doc.scene, before);
+
+    let cap = call(&mut s, "render_capture_view", json!({ "width": 160, "height": 90, "save_path": "view.png" }));
+    if cap["isError"] == true {
+        assert!(cap["structuredContent"]["error"].as_str().unwrap().contains("GPU"), "{cap}");
+        eprintln!("SKIPPED capture: no GPU");
+    } else {
+        assert_eq!(cap["content"][0]["type"], "image");
+        assert!(cap["content"][0]["data"].as_str().unwrap().starts_with("iVBORw0KGgo"), "PNG signature");
+        assert!(root.join("view.png").exists());
+    }
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn rollback_and_safety_rules() {
+    let root = temp_root("safety");
+    let mut s = server(root.clone(), false);
+    ok(&mut s, "venue_create_stage", json!({ "width": 4, "depth": 4, "height": 1 }));
+    let before = s.session.doc.scene.clone();
+    ok(&mut s, "transaction_begin", json!({}));
+    ok(&mut s, "fixture_add", json!({ "type_id": "generic.wash", "position": [0, 5, 0], "count": 3 }));
+    ok(&mut s, "atmosphere_set", json!({ "density": 0.5 }));
+    assert_eq!(ok(&mut s, "transaction_rollback", json!({}))["restored"], true);
+    assert_eq!((&s.session.doc.scene.objects, s.session.doc.scene.atmosphere), (&before.objects, before.atmosphere));
+
+    let id = s.session.doc.scene.objects[0].id;
+    assert_eq!(call(&mut s, "scene_delete_objects", json!({ "ids": [id], "confirm": false }))["isError"], true);
+    assert_eq!(call(&mut s, "project_save", json!({ "path": "../escape.g3d" }))["isError"], true);
+    assert_eq!(call(&mut s, "project_save", json!({ "path": "notes.txt" }))["isError"], true);
+    assert_eq!(call(&mut s, "venue_create_stage", json!({ "width": -1, "depth": 4, "height": 1 }))["isError"], true);
+    assert_eq!(call(&mut s, "project_create", json!({ "name": "x" }))["isError"], true, "unsaved changes need confirm");
+    assert_eq!(
+        call(&mut s, "scene_batch_execute", json!({ "commands": [{ "op": "delete", "id": id }, { "op": "delete", "id": 999 }] }))["isError"],
+        true
+    );
+    assert!(s.session.doc.scene.get(id).is_some(), "failed batch must not delete anything");
+
+    let mut ro = server(root.clone(), true);
+    assert_eq!(call(&mut ro, "venue_create_stage", json!({ "width": 1, "depth": 1, "height": 1 }))["isError"], true);
+    assert_eq!(call(&mut ro, "project_get_info", json!({}))["isError"], false);
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn resources_and_prompts() {
+    let mut s = server(temp_root("res"), false);
+    let list = s.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "resources/list" })).unwrap();
+    for r in list["result"]["resources"].as_array().unwrap() {
+        let read = s.handle(&json!({ "jsonrpc": "2.0", "id": 2, "method": "resources/read", "params": { "uri": r["uri"] } })).unwrap();
+        let text = read["result"]["contents"][0]["text"].as_str().unwrap_or_else(|| panic!("{read}"));
+        serde_json::from_str::<Value>(text).unwrap();
+    }
+    let p = s.handle(&json!({ "jsonrpc": "2.0", "id": 3, "method": "prompts/get", "params": { "name": "design_stage", "arguments": { "width": "10", "depth": "6" } } })).unwrap();
+    assert!(p["result"]["messages"][0]["content"]["text"].as_str().unwrap().contains("10 m wide"));
+}
+
+#[test]
+fn streamable_http_roundtrip() {
+    let h = http::start("127.0.0.1:0", None, || {}).unwrap();
+    let addr = h.addr.clone();
+    std::thread::spawn(move || {
+        let mut s = server(temp_root("http"), false);
+        for req in h.requests {
+            let _ = req.reply.send(s.handle_text(&req.body));
+        }
+    });
+    let post = |body: &str, origin: Option<&str>| {
+        let mut c = std::net::TcpStream::connect(&addr).unwrap();
+        let o = origin.map(|o| format!("Origin: {o}\r\n")).unwrap_or_default();
+        write!(c, "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\n{o}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        let mut out = String::new();
+        c.read_to_string(&mut out).unwrap();
+        out
+    };
+    let r = post(
+        r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"venue_create_stage","arguments":{"width":8,"depth":6,"height":1}}}"#,
+        None,
+    );
+    assert!(r.starts_with("HTTP/1.1 200"), "{r}");
+    assert!(r.contains(r#"\"status\":\"ok\""#), "{r}");
+    let r = post(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#, Some("http://localhost:5173"));
+    assert!(r.starts_with("HTTP/1.1 202"), "{r}");
+    let r = post(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#, Some("https://evil.example"));
+    assert!(r.starts_with("HTTP/1.1 403"), "{r}");
+}
