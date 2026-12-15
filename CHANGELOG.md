@@ -2,6 +2,14 @@
 
 ## Sin publicar
 
+- Timecode MIDI (MTC) y audio LTC: recepción pasiva de MTC (mensajes *quarter-frame* `0xF1` con
+  desfase de 2 fotogramas y *full-frame* SysEx `F0 7F … 01 01 … F7`, vía `midir`) y de SMPTE LTC
+  desde una entrada de audio (biphase-mark, trama de 80 bits con sincronismo `0x3FFD` y soporte
+  24/25/29.97 DF/30 fps, vía `cpal`). Las tres fuentes alimentan el mismo indicador de la barra de
+  estado con su origen (`TC Art-Net`, `TC MIDI`, `TC LTC`). Nueva sección **Timecode** en **En vivo**
+  con selector de origen (`Art-Net` por defecto, `MIDI`, `LTC` y `Ninguno`), lista de puertos MIDI /
+  entradas de audio (solo se abren al elegir un dispositivo), lectura actual y avisos claros si no hay
+  dispositivos o permisos. Las grabaciones `.g3drec` siguen guardando solo DMX (no timecode).
 - Color sustractivo y ruedas de color: nuevos atributos `Cyan`, `Magenta`, `Yellow`, `Cto` (mezcla
   lineal hacia blanco cálido ~3200 K) y `ColorWheel` (ranuras discretas validadas por rango DMX y
   color sRGB lineal, sin colores partidos ni giro continuo). Dos nuevos tipos genéricos estimados en
