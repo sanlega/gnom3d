@@ -2,6 +2,8 @@
 
 ## Sin publicar
 
+- Audio del show: una pista WAV que suena en sincronía con la grabación DMX abierta (el audio marca el
+  tiempo) o con el timecode entrante (Art-Net, MIDI o LTC), con punto de inicio y saltos.
 - Humo bajo y viento: una máquina puede ser de humo bajo (capa densa a ras de suelo que no llena la
   sala), y la atmósfera tiene viento (X/Z en m/s) que arrastra los penachos. Constantes estimadas.
   Un `.g3d` con atmósfera inválida (densidad no finita, viento excesivo) ya no se abre sin avisar.

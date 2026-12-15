@@ -273,6 +273,14 @@ En **En vivo** (`2`), la sección **Grabación** permite capturar lo que llega d
 
 **Importante:** mientras hay una grabación abierta, la escena sigue a la grabación y no a la red. Al cerrarla, GNOM3D vuelve a mostrar lo que llegue por Art-Net/sACN.
 
+### Audio del show
+
+En **En vivo › Audio del show**, pulsa **Cargar pista WAV…** (PCM de 16, 24 o 32 bits o float de 32 bits, mono o estéreo, de 8 a 192 kHz; hasta unos 80 min a 48 kHz). Suena por la salida de audio por defecto del sistema.
+
+- **Sigue la grabación:** suena mientras se reproduce la grabación DMX abierta, desde el mismo punto. El audio marca el tiempo y la grabación lo sigue, así que no se desfasan aunque la ventana vaya lenta. Mover la barra de la grabación mueve también el audio.
+- **Sigue el timecode:** suena mientras llega timecode del origen elegido en **Timecode** (Art-Net, MIDI o LTC) y se para si deja de llegar durante medio segundo. **Empieza en** indica en qué segundo de timecode empieza la pista (01:00:00:00 son 3600 s); **Aquí** toma el timecode que está llegando. Si la consola salta, el audio salta con ella (a partir de 150 ms de diferencia).
+- **Probar sin consola:** carga una pista, elige **Sigue el timecode** con **Empieza en** = 0 y lanza `gnom3d-cli artnet-test show.g3d`, que envía timecode desde 00:00:00:00.
+
 ---
 
 ## 6. Óptica

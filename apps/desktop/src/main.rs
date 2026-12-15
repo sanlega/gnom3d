@@ -136,6 +136,17 @@ struct Playback {
     name: String,
 }
 
+/// Show audio track and what it follows.
+struct ShowAudio {
+    out: gnom3d_artnet::audio::AudioOut,
+    duration_s: f64,
+    name: String,
+    /// Follow incoming timecode (else the open DMX recording).
+    follow_timecode: bool,
+    /// Timecode (seconds) at which the track starts.
+    tc_start: f64,
+}
+
 /// External timecode source state (Art-Net by default; MIDI/audio open only when chosen).
 struct TimeCodeInput {
     source: TimeCodeSource,
@@ -305,6 +316,7 @@ struct App {
     recorder: Option<Recorder>,
     /// A loaded recording; while it exists it replaces the network input.
     playback: Option<Playback>,
+    audio: Option<ShowAudio>,
     /// DMX-GNOME `GET /api/status` answers, filled by background threads (read only).
     node_status: Arc<Mutex<BTreeMap<Ipv4Addr, Result<NodeStatus, String>>>>,
     /// Last mDNS search (`None` while it runs or before the first).
@@ -385,6 +397,7 @@ impl App {
             input: Input::new(),
             recorder: None,
             playback: None,
+            audio: None,
             node_status: Arc::default(),
             mdns_nodes: Arc::default(),
             mdns_busy: Arc::default(),
@@ -2261,6 +2274,57 @@ impl App {
         }
     }
 
+    fn audio_section(&mut self, ui: &mut egui::Ui) {
+        let Some(a) = &mut self.audio else {
+            if ui.button("Cargar pista WAV…").on_hover_text("Suena por la salida de audio por defecto").clicked() {
+                self.open_audio();
+            }
+            theme::hint(ui, "Una pista WAV que suena a la vez que una grabación DMX o que sigue al timecode de la consola.");
+            return;
+        };
+        ui.label(RichText::new(&a.name).color(theme::TEXT)).on_hover_text(format!("Salida: {}", a.out.device_name));
+        ui.label(
+            RichText::new(format!("{} / {}", clock((a.out.position_s() * 1000.0) as u32), clock((a.duration_s * 1000.0) as u32)))
+                .monospace(),
+        );
+        ui.horizontal(|ui| {
+            ui.radio_value(&mut a.follow_timecode, false, "Sigue la grabación");
+            ui.radio_value(&mut a.follow_timecode, true, "Sigue el timecode");
+        });
+        if a.follow_timecode {
+            ui.horizontal(|ui| {
+                ui.label("Empieza en");
+                ui.add(egui::DragValue::new(&mut a.tc_start).range(0.0..=86_400.0).speed(0.1).suffix(" s"))
+                    .on_hover_text("Segundos de timecode en los que empieza la pista (01:00:00:00 = 3600 s)");
+                if let Some((tc, _, _)) = self.input.snapshot().timecode
+                    && ui.button("Aquí").on_hover_text("Toma el timecode que está llegando ahora").clicked()
+                {
+                    a.tc_start = gnom3d_artnet::audio::timecode_seconds(tc);
+                }
+            });
+            theme::hint(ui, "Suena mientras llega timecode (hasta 0,5 s sin él) y salta si la consola salta.");
+        } else {
+            theme::hint(ui, "Suena mientras se reproduce la grabación DMX abierta; la grabación sigue al audio.");
+        }
+        if ui.button("Quitar la pista").clicked() {
+            self.audio = None;
+        }
+    }
+
+    fn open_audio(&mut self) {
+        let Some(p) = rfd::FileDialog::new().add_filter("Audio WAV", &["wav"]).pick_file() else { return };
+        let loaded = std::fs::read(&p).map_err(|e| e.to_string()).and_then(|b| gnom3d_artnet::audio::parse_wav(&b));
+        let opened = loaded.and_then(|track| Ok((track.duration_s(), gnom3d_artnet::audio::AudioOut::open()?, track)));
+        match opened {
+            Ok((duration_s, out, track)) => {
+                out.set_track(Some(Arc::new(track)));
+                let name = p.file_name().map_or("audio".into(), |n| n.to_string_lossy().into_owned());
+                self.audio = Some(ShowAudio { out, duration_s, name, follow_timecode: false, tc_start: 0.0 });
+            }
+            Err(e) => self.status = format!("Error: no se pudo cargar el audio: {e}"),
+        }
+    }
+
     fn timecode_section(&mut self, ui: &mut egui::Ui) {
         let mut source = self.input.timecode.source;
         let options = [
@@ -2439,6 +2503,7 @@ impl App {
         });
         theme::section(ui, "Timecode", true, |ui| self.timecode_section(ui));
         theme::section(ui, "Grabación", true, |ui| self.recording_section(ui));
+        theme::section(ui, "Audio del show", false, |ui| self.audio_section(ui));
         theme::section(ui, "Nodos", false, |ui| self.nodes_section(ui));
         theme::section(ui, "Mezcla", true, |ui| {
             let mut merge = self.input.state.lock().map(|s| s.merge).unwrap_or_default();
@@ -3251,11 +3316,33 @@ impl App {
                 pb.playing = next < pb.player.duration_ms;
                 live = true;
             }
+            if let Some(a) = self.audio.as_ref().filter(|a| !a.follow_timecode) {
+                // The audio clock leads: frames can be late, the sound card is not. A slider jump
+                // (more than 150 ms off) moves the audio instead.
+                a.out.sync(pb.playing, pb.player.position_ms as f64 / 1000.0, 0.15);
+                if pb.playing {
+                    pb.player.seek(((a.out.position_s() * 1000.0) as u32).min(pb.player.duration_ms));
+                }
+            }
             dmx::decode_into(&mut view_scene, &pb.player.universes);
         } else if !st.universes.is_empty() {
             // The last look stays after the network goes quiet, like a DMX-GNOME node.
             dmx::decode_into(&mut view_scene, &st.universes);
             live |= st.is_live();
+        }
+        if let Some(a) = &self.audio {
+            if a.follow_timecode {
+                match st.timecode.filter(|(_, _, at)| at.elapsed() < Duration::from_millis(500)) {
+                    Some((tc, _, at)) => {
+                        let t = gnom3d_artnet::audio::timecode_seconds(tc) - a.tc_start + at.elapsed().as_secs_f64();
+                        a.out.sync(t >= 0.0, t.max(0.0), 0.15);
+                        live = true;
+                    }
+                    None => a.out.sync(false, a.out.position_s(), f64::INFINITY),
+                }
+            } else if self.playback.is_none() {
+                a.out.sync(false, a.out.position_s(), f64::INFINITY);
+            }
         }
         let moving = self.motion.step(&mut view_scene, dt);
         let hazing = self.haze.step(&mut view_scene, dt);
