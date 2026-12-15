@@ -1,0 +1,100 @@
+// Volumetric beams: single scattering in a homogeneous medium.
+// For each luminaire the view ray is intersected analytically with the beam cone, and only that
+// segment is integrated: L = ∫ σs · I(θ)/d² · p_HG(cos) · e^{-σt (t + d)} dt (Beer-Lambert on
+// both the light path and the view path). Jittered samples hide banding.
+
+@group(1) @binding(0) var depth_tex: texture_depth_2d;
+
+fn unproject(ndc: vec3<f32>) -> vec3<f32> {
+    let p = g.inv_view_proj * vec4<f32>(ndc, 1.0);
+    return p.xyz / p.w;
+}
+
+fn henyey_greenstein(cos_t: f32, k: f32) -> f32 {
+    let d = 1.0 + k * k - 2.0 * k * cos_t;
+    return (1.0 - k * k) / (4.0 * PI * d * sqrt(d));
+}
+
+fn ign(p: vec2<f32>) -> f32 {
+    return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
+}
+
+@fragment
+fn fs_volume(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
+    let sigma = g.atmos.x;
+    if sigma <= 0.0 {
+        return vec4<f32>(0.0);
+    }
+    let depth = textureLoad(depth_tex, vec2<i32>(frag.xy), 0);
+    let ndc = vec2<f32>(frag.x * g.viewport.z * 2.0 - 1.0, 1.0 - frag.y * g.viewport.w * 2.0);
+    let o = unproject(vec3<f32>(ndc, 0.0));
+    let seg = unproject(vec3<f32>(ndc, depth)) - o;
+    let tmax = min(length(seg), 300.0);
+    let d = normalize(seg);
+    let samples = max(u32(g.params.z), 1u);
+    let jitter = ign(frag.xy + vec2<f32>(f32(u32(g.params.w) % 64u) * 5.588238));
+
+    var acc = vec3<f32>(0.0);
+    for (var i = 0u; i < g.counts.x; i++) {
+        let light = lights[i];
+        let p = light.pos.xyz;
+        let a = light.dir.xyz;
+        let c2 = light.dir.w * light.dir.w;
+        let co = o - p;
+        let dv = dot(d, a);
+        let cv = dot(co, a);
+        let qa = dv * dv - c2;
+        let qb = 2.0 * (dv * cv - dot(d, co) * c2);
+        let qc = cv * cv - dot(co, co) * c2;
+        if abs(qa) < 1e-6 {
+            continue;
+        }
+        var t0 = 0.0;
+        var t1 = -1.0;
+        let disc = qb * qb - 4.0 * qa * qc;
+        if disc < 0.0 {
+            // No crossing: the ray is entirely inside or entirely outside the double cone.
+            if qa > 0.0 && cv > 0.0 && qc >= 0.0 {
+                t0 = 0.0;
+                t1 = 1e9;
+            }
+        } else {
+            let s = sqrt(disc);
+            let r0 = (-qb - s) / (2.0 * qa);
+            let r1 = (-qb + s) / (2.0 * qa);
+            let lo = min(r0, r1);
+            let hi = max(r0, r1);
+            if qa < 0.0 {
+                if dot(co + d * (0.5 * (lo + hi)), a) > 0.0 {
+                    t0 = lo;
+                    t1 = hi;
+                }
+            } else if dot(co + d * (hi + 1.0), a) > 0.0 {
+                t0 = hi;
+                t1 = 1e9;
+            } else if dot(co + d * (lo - 1.0), a) > 0.0 {
+                t0 = -1e9;
+                t1 = lo;
+            }
+        }
+        let tc = dot(p - o, d);
+        t0 = max(t0, max(0.0, tc - light.pos.w));
+        t1 = min(t1, min(tmax, tc + light.pos.w));
+        if t1 <= t0 {
+            continue;
+        }
+        let dt = (t1 - t0) / f32(samples);
+        var sum = 0.0;
+        for (var k = 0u; k < samples; k++) {
+            let t = t0 + (f32(k) + jitter) * dt;
+            let v = o + d * t - p;
+            let dist2 = max(dot(v, v), 0.01);
+            let dist = sqrt(dist2);
+            let l = v / dist;
+            sum += profile(dot(l, a), light.cone.x) / dist2 * henyey_greenstein(dot(l, -d), g.atmos.y)
+                * exp(-sigma * (t + dist));
+        }
+        acc += light.color.rgb * (sum * dt);
+    }
+    return vec4<f32>(acc * sigma * g.atmos.z, 1.0);
+}

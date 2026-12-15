@@ -1,0 +1,16 @@
+[package]
+name = "gnom3d-renderer"
+description = "GNOM3D Engine: wgpu renderer with photometric luminaires and volumetric beams"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+gnom3d-core = { workspace = true }
+# Must match the wgpu version eframe/egui-wgpu use, so the desktop app can share one device.
+wgpu = "30"
+glam = { workspace = true }
+bytemuck = { workspace = true }
+serde = { workspace = true }
+image = { workspace = true }
+pollster = { workspace = true }
