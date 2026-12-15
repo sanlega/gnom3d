@@ -2,6 +2,9 @@
 
 ## 0.3.0 — 2026-12-15 — usabilidad y editor (Fase 2, parte 1)
 
+- Biblioteca (tecla L): ventana con miniaturas 3D reales de cada foco, estructura y modelo importado,
+  vista previa 3D giratoria con el haz en niebla, especificaciones y una acción principal: «Add to
+  scene» o «Hang on <truss>», que rellena el siguiente hueco libre de 60 cm del truss.
 - Programación: lista de cues (Record, GO con fundido de pan/tilt/dimmer/color/zoom, Space = GO
   siguiente, Update, Del). Se guarda en el proyecto. MCP: `cue_record`, `cue_go`.
 - Visor: luz de sala de 12 lux con contorno suave y fondo gris azulado oscuro; truss, escenario y

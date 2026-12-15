@@ -1,5 +1,6 @@
 //! GNOM3D desktop application.
 
+mod library;
 mod orbit;
 
 use eframe::egui::{self, Color32, Key, KeyboardShortcut, Modifiers, RichText, Sense};
@@ -10,13 +11,14 @@ use gnom3d_core::camera::Camera;
 use gnom3d_core::command::Command;
 use gnom3d_core::cue;
 use gnom3d_core::dmx::{self, DmxAddress};
-use gnom3d_core::fixtures::{self, DataSource};
+use gnom3d_core::fixtures;
 use gnom3d_core::motion::MotionSim;
 use gnom3d_core::project::{self, ProjectFile};
 use gnom3d_core::{Fixture, FixtureState, ObjectId, ObjectKind, Scene, SceneObject, Transform, geometry, model, templates};
 use gnom3d_mcp::{Config, Server, Session, http};
 use gnom3d_renderer::{FrameStats, Quality, RenderOptions, Renderer};
 use orbit::{Orbit, View};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -167,6 +169,18 @@ struct App {
     status: String,
     drag: Option<Drag>,
     library_filter: String,
+    library_open: bool,
+    lib_filter: library::Filter,
+    lib_selected: Option<library::Item>,
+    /// Truss new fixtures hang on (the last truss selected while the library is open).
+    lib_hang: Option<ObjectId>,
+    lib_thumbs: HashMap<String, egui::TextureHandle>,
+    lib_thumb_budget: u32,
+    /// Live preview and thumbnail renderers, created when the library first opens.
+    lib_renderers: Option<(Renderer, Renderer)>,
+    lib_tex: Option<(egui::TextureId, u64)>,
+    /// Preview azimuth, elevation (degrees) and zoom.
+    lib_view: (f32, f32, f32),
     patch_universe: u16,
     monitor_universe: u16,
     pending: Option<Pending>,
@@ -229,6 +243,15 @@ impl App {
             status,
             drag: None,
             library_filter: String::new(),
+            library_open: false,
+            lib_filter: library::Filter::All,
+            lib_selected: None,
+            lib_hang: None,
+            lib_thumbs: HashMap::new(),
+            lib_thumb_budget: 0,
+            lib_renderers: None,
+            lib_tex: None,
+            lib_view: (35.0, 18.0, 1.0),
             patch_universe: 1,
             monitor_universe: 1,
             pending: None,
@@ -441,23 +464,303 @@ impl App {
         }
     }
 
-    fn add_fixture(&mut self, type_id: &'static str) {
-        let t = fixtures::find(type_id).expect("library id");
-        // Hang under the selected truss if there is one, otherwise stand at the orbit target.
-        let transform = match self.primary().and_then(|id| self.scene().get(id)) {
-            Some(o) if matches!(o.kind, ObjectKind::Truss { .. }) => Transform {
-                position: o.transform.position - Vec3::Y * 0.18,
-                rotation_deg: Vec3::new(180.0, o.transform.rotation_deg.y, 0.0),
-            },
-            _ => Transform::at(Vec3::new(self.orbit.target.x, 0.0, self.orbit.target.z)),
+    /// Add a library item: fixtures hang on the chosen truss (next free slot), the rest stand at the orbit target.
+    fn library_add(&mut self, item: &library::Item) {
+        let Some(mut obj) = library::object(self.scene(), item) else { return };
+        let target = Vec3::new(self.orbit.target.x, 0.0, self.orbit.target.z);
+        if let ObjectKind::Fixture(f) = &obj.kind {
+            let n = self.scene().fixtures().filter(|(_, g)| g.type_id == f.type_id).count() + 1;
+            obj.name = format!("{} {n}", obj.name);
+            match self.lib_hang.and_then(|id| library::truss_slot(self.scene(), id)) {
+                Some(at) => obj.transform = at,
+                None => obj.transform.position = target,
+            }
+        } else {
+            obj.transform.position += target;
+        }
+        let hung = self.lib_hang.is_some() && obj.transform.position != target;
+        let name = obj.name.clone();
+        self.add_object(obj.name, obj.transform, obj.kind);
+        self.status = match (obj_is_fixture(item), hung, self.lib_hang.is_some()) {
+            (true, false, true) => format!("{name}: the truss is full, placed on the floor"),
+            _ => format!("Added {name}"),
         };
-        let state = FixtureState { dimmer: 1.0, zoom_deg: t.beam_angle_deg.0.max(t.beam_angle_deg.1.min(20.0)), ..Default::default() };
-        let n = self.scene().fixtures().filter(|(_, f)| f.type_id == type_id).count() + 1;
-        self.add_object(
-            format!("{} {n}", t.model),
-            transform,
-            ObjectKind::Fixture(Fixture { type_id: type_id.into(), mode: 0, patch: None, state }),
-        );
+    }
+
+    fn library_window(&mut self, ctx: &egui::Context) {
+        if !self.library_open {
+            return;
+        }
+        let mut open = true;
+        egui::Window::new("Library")
+            .open(&mut open)
+            .default_size([1040.0, 640.0])
+            .min_size([720.0, 460.0])
+            .collapsible(false)
+            .show(ctx, |ui| self.library_ui(ui));
+        self.library_open &= open;
+    }
+
+    fn library_ui(&mut self, ui: &mut egui::Ui) {
+        self.lib_thumb_budget = 2;
+        if let Some(id) = self.primary().filter(|&id| matches!(self.scene().get(id).map(|o| &o.kind), Some(ObjectKind::Truss { .. }))) {
+            self.lib_hang = Some(id);
+        }
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.library_filter).hint_text("Search fixtures, structures, models…").desired_width(260.0),
+            );
+            for (f, label) in library::FILTERS {
+                if ui.selectable_label(self.lib_filter == f, label).clicked() {
+                    self.lib_filter = f;
+                }
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Import GLB…").clicked() {
+                    self.import_dialog();
+                }
+            });
+        });
+        ui.separator();
+        let items = library::items(self.scene(), self.lib_filter, &self.library_filter);
+        if self.lib_selected.as_ref().is_none_or(|s| !items.contains(s)) {
+            self.lib_selected = items.first().cloned();
+        }
+        let detail_w = 380.0;
+        let h = ui.available_height();
+        ui.horizontal_top(|ui| {
+            let grid_w = (ui.available_width() - detail_w - 20.0).max(200.0);
+            ui.allocate_ui_with_layout(egui::vec2(grid_w, h), egui::Layout::top_down(egui::Align::Min), |ui| {
+                egui::ScrollArea::vertical().id_salt("lib-grid").auto_shrink([false, false]).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
+                    ui.horizontal_wrapped(|ui| {
+                        for item in &items {
+                            self.library_card(ui, item);
+                        }
+                    });
+                    if items.is_empty() {
+                        ui.label(RichText::new("Nothing matches this search.").weak());
+                    }
+                });
+            });
+            ui.separator();
+            ui.allocate_ui_with_layout(egui::vec2(detail_w, h), egui::Layout::top_down(egui::Align::Min), |ui| {
+                egui::ScrollArea::vertical().id_salt("lib-detail").show(ui, |ui| self.library_detail(ui));
+            });
+        });
+    }
+
+    fn library_card(&mut self, ui: &mut egui::Ui, item: &library::Item) {
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(176.0, 172.0), Sense::click());
+        let thumb = self.thumbnail(ui.ctx(), item);
+        let (title, sub) = library::caption(self.scene(), item);
+        let p = ui.painter();
+        p.rect_filled(rect, 6.0, if resp.hovered() { Color32::from_gray(52) } else { Color32::from_gray(36) });
+        let img = egui::Rect::from_min_size(rect.min + egui::vec2(6.0, 6.0), egui::vec2(164.0, 112.0));
+        match thumb {
+            Some(id) => p.image(id, img, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE),
+            None => p.rect_filled(img, 4.0, Color32::from_gray(22)),
+        };
+        let text = |s: String, size: f32, color: Color32, rows: usize| {
+            let mut job = egui::text::LayoutJob::simple(s, egui::FontId::proportional(size), color, 164.0);
+            job.wrap.max_rows = rows;
+            job.wrap.overflow_character = Some('…');
+            p.layout_job(job)
+        };
+        let t = text(title, 13.0, Color32::from_gray(235), 2);
+        let title_h = t.size().y;
+        p.galley(img.left_bottom() + egui::vec2(0.0, 5.0), t, Color32::WHITE);
+        p.galley(img.left_bottom() + egui::vec2(0.0, 7.0 + title_h), text(sub.clone(), 11.0, Color32::from_gray(150), 1), Color32::WHITE);
+        if self.lib_selected.as_ref() == Some(item) {
+            p.rect_stroke(rect, 6.0, egui::Stroke::new(2.0, ACCENT), egui::StrokeKind::Inside);
+        }
+        if resp.clicked() {
+            self.lib_selected = Some(item.clone());
+        }
+        if resp.double_clicked() {
+            self.library_add(item);
+        }
+        resp.on_hover_text(sub);
+    }
+
+    fn preview_options(&self, scene: &Scene, width: u32, height: u32) -> RenderOptions {
+        let (lo, hi) = library::bounds(scene);
+        // Same downlight as the viewport's work light, 8 m above: readable bodies at normal exposure.
+        let work_light = Some((lo + hi) / 2.0 + Vec3::new(0.0, 8.0, 3.0));
+        RenderOptions { width, height, quality: Quality::Medium, exposure: self.exposure, work_light, grid: true, ..Default::default() }
+    }
+
+    fn lib_renderers(&mut self) -> &mut (Renderer, Renderer) {
+        let rs = &self.render_state;
+        self.lib_renderers
+            .get_or_insert_with(|| (Renderer::new(rs.device.clone(), rs.queue.clone()), Renderer::new(rs.device.clone(), rs.queue.clone())))
+    }
+
+    /// Cached card picture; renders at most `lib_thumb_budget` new ones per frame.
+    fn thumbnail(&mut self, ctx: &egui::Context, item: &library::Item) -> Option<egui::TextureId> {
+        let key = item.key();
+        if let Some(t) = self.lib_thumbs.get(&key) {
+            return Some(t.id());
+        }
+        if self.lib_thumb_budget == 0 {
+            ctx.request_repaint();
+            return None;
+        }
+        self.lib_thumb_budget -= 1;
+        let scene = library::preview_scene(self.scene(), item)?;
+        let cam = library::frame(library::bounds(&scene), 35.0, 18.0, 1.0);
+        let opts = self.preview_options(&scene, 328, 224);
+        match self.lib_renderers().1.capture(&scene, &cam, &opts) {
+            Ok((img, _)) => {
+                let image = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
+                let tex = ctx.load_texture(key.clone(), image, egui::TextureOptions::LINEAR);
+                let id = tex.id();
+                self.lib_thumbs.insert(key, tex);
+                Some(id)
+            }
+            Err(e) => {
+                self.status = format!("Error: preview failed: {e}");
+                None
+            }
+        }
+    }
+
+    fn library_detail(&mut self, ui: &mut egui::Ui) {
+        let Some(item) = self.lib_selected.clone() else {
+            ui.label(RichText::new("Pick an item to see it in 3D.").weak());
+            return;
+        };
+        // Live turntable preview: drag to rotate, scroll to zoom, double-click to reset.
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 290.0), Sense::click_and_drag());
+        if resp.dragged() {
+            let d = resp.drag_delta();
+            self.lib_view.0 -= d.x * 0.4;
+            self.lib_view.1 = (self.lib_view.1 + d.y * 0.3).clamp(-10.0, 85.0);
+        } else {
+            self.lib_view.0 += ui.input(|i| i.stable_dt).min(0.1) * 15.0;
+        }
+        if resp.hovered() {
+            let s = ui.input(|i| i.smooth_scroll_delta.y);
+            self.lib_view.2 = (self.lib_view.2 * (1.0 + s * 0.002)).clamp(0.5, 4.0);
+        }
+        if resp.double_clicked() {
+            self.lib_view = (35.0, 18.0, 1.0);
+        }
+        if let Some(scene) = library::preview_scene(self.scene(), &item) {
+            let ppp = ui.ctx().pixels_per_point();
+            let (w, h) = ((rect.width() * ppp) as u32, (rect.height() * ppp) as u32);
+            let (az, el, zoom) = self.lib_view;
+            let cam = library::frame(library::bounds(&scene), az, el, zoom);
+            let opts = self.preview_options(&scene, w.max(16), h.max(16));
+            let r = &mut self.lib_renderers().0;
+            r.render(&scene, &cam, &opts);
+            let (view, generation) = (r.output_view().expect("rendered").clone(), r.output_generation);
+            let rs = &self.render_state;
+            let tid = match self.lib_tex {
+                Some((tid, g)) if g == generation => tid,
+                Some((tid, _)) => {
+                    rs.renderer.write().update_egui_texture_from_wgpu_texture(&rs.device, &view, eframe::wgpu::FilterMode::Linear, tid);
+                    tid
+                }
+                None => rs.renderer.write().register_native_texture(&rs.device, &view, eframe::wgpu::FilterMode::Linear),
+            };
+            self.lib_tex = Some((tid, generation));
+            let p = ui.painter_at(rect);
+            p.image(tid, rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+            p.text(
+                rect.left_bottom() + egui::vec2(8.0, -6.0),
+                egui::Align2::LEFT_BOTTOM,
+                "Drag to rotate · scroll to zoom · double-click to reset",
+                egui::FontId::proportional(11.0),
+                Color32::from_gray(170),
+            );
+            ui.ctx().request_repaint();
+        }
+        let (title, sub) = library::caption(self.scene(), &item);
+        ui.add_space(6.0);
+        ui.heading(title);
+        ui.label(RichText::new(sub).weak());
+        ui.add_space(6.0);
+
+        let is_fixture = obj_is_fixture(&item);
+        let truss = self.lib_hang.and_then(|id| self.scene().get(id)).filter(|o| matches!(o.kind, ObjectKind::Truss { .. }));
+        let truss_name = truss.map(|o| o.name.clone());
+        let label = match (&truss_name, is_fixture) {
+            (Some(n), true) => format!("Hang on {n}"),
+            _ => "Add to scene".to_owned(),
+        };
+        let add = egui::Button::new(RichText::new(label).strong().color(Color32::BLACK)).fill(ACCENT);
+        if ui.add_sized([ui.available_width(), 34.0], add).clicked() {
+            self.library_add(&item);
+        }
+        ui.horizontal_wrapped(|ui| {
+            match (&truss_name, is_fixture) {
+                (Some(_), true) => {
+                    ui.label(RichText::new("Fills the next free 60 cm slot.").weak());
+                    if ui.small_button("Stand on the floor instead").clicked() {
+                        self.lib_hang = None;
+                    }
+                }
+                (None, true) => {
+                    ui.label(RichText::new("Select a truss in the scene to hang fixtures on it.").weak());
+                }
+                _ => {
+                    ui.label(RichText::new("Placed at the view's centre.").weak());
+                }
+            }
+            ui.label(RichText::new("Double-click a card to add it.").weak());
+        });
+        ui.add_space(8.0);
+        self.library_specs(ui, &item);
+    }
+
+    fn library_specs(&self, ui: &mut egui::Ui, item: &library::Item) {
+        let row = |ui: &mut egui::Ui, k: &str, v: String| {
+            ui.label(RichText::new(k).weak());
+            ui.label(v);
+            ui.end_row();
+        };
+        egui::Grid::new("lib-specs").num_columns(2).spacing([16.0, 4.0]).striped(true).show(ui, |ui| match item {
+            library::Item::Fixture(id) => {
+                let Some(t) = fixtures::find(id) else { return };
+                row(ui, "Manufacturer", t.manufacturer.to_owned());
+                row(ui, "Type", library::category(t.category).to_owned());
+                row(ui, "Power", format!("{:.0} W", t.power_w));
+                row(ui, "Output", format!("{:.0} lm", t.luminous_flux_lm));
+                row(ui, "Beam", library::beam(t));
+                if t.is_moving() {
+                    row(ui, "Pan / tilt", format!("{:.0}° / {:.0}°", t.pan_range_deg, t.tilt_range_deg));
+                    row(ui, "Speed", format!("{:.0}°/s pan, {:.0}°/s tilt", t.pan_speed_deg_s, t.tilt_speed_deg_s));
+                }
+                let color = match t.color {
+                    fixtures::ColorSystem::Rgb => "RGB mixing".to_owned(),
+                    fixtures::ColorSystem::Rgbw => "RGBW mixing".to_owned(),
+                    fixtures::ColorSystem::FixedCct { kelvin } => format!("White, {kelvin:.0} K"),
+                };
+                row(ui, "Colour", color);
+                row(ui, "Weight", format!("{:.1} kg", t.weight_kg));
+                let modes: Vec<_> = t.modes.iter().map(|m| format!("{} ({} ch)", m.name, m.footprint())).collect();
+                row(ui, "DMX modes", modes.join(", "));
+                row(ui, "Data", library::source(t.data_source).to_owned());
+            }
+            _ => {
+                let Some(scene) = library::preview_scene(self.scene(), item) else { return };
+                let (lo, hi) = library::bounds(&scene);
+                let (f, u) = (self.units.factor(), self.units.suffix());
+                let d = (hi - lo) * f;
+                row(ui, "Size (W × H × D)", format!("{:.2} × {:.2} × {:.2}{u}", d.x, d.y, d.z));
+                if let library::Item::Model(k) = item {
+                    row(ui, "Triangles", self.scene().assets.get(k).map_or(0, |m| m.indices.len() / 3).to_string());
+                }
+            }
+        });
+        if let library::Item::Fixture(id) = item
+            && let Some(t) = fixtures::find(id)
+            && !t.notes.is_empty()
+        {
+            ui.add_space(4.0);
+            ui.label(RichText::new(t.notes).weak().small());
+        }
     }
 
     fn duplicate_selected(&mut self) {
@@ -540,6 +843,9 @@ impl App {
             }
             if pressed(sc(Modifiers::NONE, Key::Space)) {
                 self.go(self.next_cue);
+            }
+            if pressed(sc(Modifiers::NONE, Key::L)) {
+                self.library_open = !self.library_open;
             }
             if pressed(sc(Modifiers::NONE, Key::M)) {
                 self.tool = Tool::Measure;
@@ -724,34 +1030,15 @@ impl App {
         }
         ui.separator();
         ui.heading("Add");
+        let open = egui::Button::new(RichText::new("Open library  (L)").strong().color(Color32::BLACK)).fill(ACCENT);
+        if ui.add_sized([ui.available_width(), 32.0], open).on_hover_text("Fixtures, structures and models, with a 3D preview").clicked() {
+            self.library_open = true;
+        }
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Stage").clicked() {
-                self.add_object("Stage".into(), Transform::default(), ObjectKind::Stage { width: 12.0, depth: 8.0, height: 1.2 });
-            }
-            if ui.button("Truss").clicked() {
-                self.add_object("Truss".into(), Transform::at(Vec3::new(0.0, 6.0, 0.0)), ObjectKind::Truss { length: 6.0 });
-            }
-            if ui.button("Block").clicked() {
-                self.add_object(
-                    "Block".into(),
-                    Transform::at(Vec3::new(0.0, 0.5, 0.0)),
-                    ObjectKind::Block { size: Vec3::ONE, color: [0.4, 0.4, 0.42] },
-                );
-            }
-            if ui.button("Wall").on_hover_text("6 × 3 m, 20 cm thick (a block: edit its size)").clicked() {
-                self.add_object(
-                    "Wall".into(),
-                    Transform::at(Vec3::new(0.0, 1.5, -5.0)),
-                    ObjectKind::Block { size: Vec3::new(6.0, 3.0, 0.2), color: [0.2, 0.19, 0.22] },
-                );
-            }
-            if ui.button("Stairs").clicked() {
-                let kind = ObjectKind::Steps { width: 1.2, count: 6, step_depth: 0.3, step_height: 0.2 };
-                self.add_object("Stairs".into(), Transform::at(Vec3::new(self.orbit.target.x, 0.0, self.orbit.target.z)), kind);
-            }
-            if ui.button("Risers").on_hover_text("Audience seating rows").clicked() {
-                let kind = ObjectKind::Steps { width: 10.0, count: 6, step_depth: 0.9, step_height: 0.35 };
-                self.add_object("Risers".into(), Transform::at(Vec3::new(self.orbit.target.x, 0.0, self.orbit.target.z)), kind);
+            for (i, st) in library::STRUCTURES.iter().enumerate() {
+                if ui.button(st.name).on_hover_text(st.hint).clicked() {
+                    self.library_add(&library::Item::Structure(i));
+                }
             }
             if ui.button("Camera (from view)").clicked() {
                 let c = self.view_camera();
@@ -760,20 +1047,6 @@ impl App {
             }
             if ui.button("Model (GLB)…").clicked() {
                 self.import_dialog();
-            }
-        });
-        ui.label("Fixture library (select a truss to hang on it)");
-        ui.add(egui::TextEdit::singleline(&mut self.library_filter).hint_text("search…"));
-        egui::ScrollArea::vertical().id_salt("library").show(ui, |ui| {
-            for t in fixtures::search(&self.library_filter) {
-                let src = match t.data_source {
-                    DataSource::Estimated => "est.",
-                    DataSource::Manufacturer => "mfr",
-                    DataSource::Measured => "meas.",
-                };
-                if ui.button(format!("+ {} [{src}]", t.model)).on_hover_text(format!("{}\n{}", t.id, t.notes)).clicked() {
-                    self.add_fixture(t.id);
-                }
             }
         });
     }
@@ -1180,7 +1453,7 @@ impl App {
             .color(ACCENT),
         );
         let Some(first) = ids.first().and_then(|&id| self.scene().get(id)?.fixture()).map(|f| f.state) else {
-            ui.label(RichText::new("No fixtures yet: add some from the library on the left.").weak());
+            ui.label(RichText::new("No fixtures yet: open the Library (L) to add some.").weak());
             return;
         };
         ui.horizontal_wrapped(|ui| {
@@ -1925,6 +2198,10 @@ impl App {
 }
 
 /// Ends of a truss (it runs along local X).
+fn obj_is_fixture(item: &library::Item) -> bool {
+    matches!(item, library::Item::Fixture(_))
+}
+
 fn truss_ends(t: Transform, length: f32) -> [Vec3; 2] {
     let half = t.rotation() * Vec3::X * (length / 2.0);
     [t.position - half, t.position + half]
@@ -2037,6 +2314,7 @@ impl eframe::App for App {
             egui::Panel::bottom("patch").resizable(true).default_size(300.0).show(ui, |ui| self.patch_panel(ui));
         }
         egui::CentralPanel::no_frame().show(ui, |ui| self.viewport(ui));
+        self.library_window(&ctx);
         self.confirm_window(&ctx);
         self.recovery_window(&ctx);
 
