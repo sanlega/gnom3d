@@ -5,6 +5,7 @@ mod orbit;
 use eframe::egui::{self, Color32, Key, KeyboardShortcut, Modifiers, RichText, Sense};
 use eframe::egui_wgpu;
 use glam::{EulerRot, Quat, Vec2, Vec3};
+use gnom3d_core::arrange::{self, Axis};
 use gnom3d_core::camera::Camera;
 use gnom3d_core::command::Command;
 use gnom3d_core::dmx::{self, DmxAddress};
@@ -76,7 +77,7 @@ impl Units {
 }
 
 enum Pending {
-    New(usize),
+    New(fn() -> Scene),
     Open,
     Quit,
 }
@@ -97,10 +98,16 @@ enum Drag {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Gizmo {
+enum Tool {
     Move,
     Rotate,
+    Measure,
 }
+
+const HELP: &str = "Left click: select (Ctrl: add/remove) · drag empty space: box select\n\
+Drag an object: move it (Shift: height, Ctrl: 25 cm snap; truss ends snap together)\n\
+W move · E rotate · M measure · F focus · Ctrl+A select all · Esc clear\n\
+Right click: object menu · right-drag orbit · middle or Shift+right-drag pan · wheel zoom";
 
 const AXES: [(Vec3, Color32); 3] =
     [(Vec3::X, Color32::from_rgb(230, 70, 70)), (Vec3::Y, Color32::from_rgb(90, 210, 90)), (Vec3::Z, Color32::from_rgb(70, 130, 240))];
@@ -125,7 +132,13 @@ struct App {
     mode: Mode,
     /// Selected objects; the last one is the primary (inspector, gizmo pivot).
     selection: Vec<ObjectId>,
-    gizmo: Gizmo,
+    tool: Tool,
+    /// Measure tool points (0..2).
+    measure: Vec<Vec3>,
+    array_count: usize,
+    array_circular: bool,
+    array_offset: Vec3,
+    array_center: Vec3,
     /// Scene camera the viewport looks through instead of the orbit camera.
     look_through: Option<ObjectId>,
     autosave_at: Instant,
@@ -180,7 +193,12 @@ impl App {
             units: Units::M,
             mode: Mode::Design,
             selection: Vec::new(),
-            gizmo: Gizmo::Move,
+            tool: Tool::Move,
+            measure: Vec::new(),
+            array_count: 4,
+            array_circular: false,
+            array_offset: Vec3::X,
+            array_center: Vec3::ZERO,
             look_through: None,
             autosave_at: Instant::now(),
             autosave_revision: 0,
@@ -312,8 +330,8 @@ impl App {
 
     // ---------------------------------------------------------------- file actions
 
-    fn new_project(&mut self, heads: usize) {
-        let scene = if heads == 0 { templates::empty() } else { templates::concert(heads) };
+    fn new_project(&mut self, make: fn() -> Scene) {
+        let scene = make();
         self.mcp.session = Session::new("Untitled show", scene);
         self.select(None);
         self.status = "New project".into();
@@ -452,11 +470,21 @@ impl App {
         }
     }
 
+    /// Above the first stage (or the orbit target), clear of the highest rigging.
+    fn work_light_position(&self) -> Vec3 {
+        let sc = self.scene();
+        let c = sc.objects.iter().find(|o| matches!(o.kind, ObjectKind::Stage { .. })).map_or(self.orbit.target, |o| o.transform.position);
+        let top =
+            sc.objects.iter().filter(|o| !matches!(o.kind, ObjectKind::Camera { .. })).map(|o| o.transform.position.y).fold(6.5, f32::max);
+        Vec3::new(c.x, top + 1.5, c.z)
+    }
+
     fn render_options(&self) -> RenderOptions {
         RenderOptions {
             quality: self.quality,
             exposure: self.exposure,
-            ambient_lux: if self.work_light { 60.0 } else { 2.0 },
+            ambient_lux: 2.0,
+            work_light: self.work_light.then(|| self.work_light_position()),
             grid: self.mode != Mode::Lighting || self.work_light,
             selected: self.selection.clone(),
             frame: self.frame,
@@ -489,19 +517,24 @@ impl App {
             if pressed(sc(Modifiers::NONE, Key::Delete)) {
                 self.delete_selected();
             }
-            if pressed(sc(Modifiers::NONE, Key::F))
-                && let Some(o) = self.primary().and_then(|id| self.scene().get(id))
-            {
-                self.orbit.target = o.transform.position;
+            if pressed(sc(Modifiers::NONE, Key::F)) {
+                self.focus_selection();
+            }
+            if pressed(sc(Modifiers::COMMAND, Key::A)) {
+                self.select_all();
+            }
+            if pressed(sc(Modifiers::NONE, Key::M)) {
+                self.tool = Tool::Measure;
             }
             if pressed(sc(Modifiers::NONE, Key::W)) {
-                self.gizmo = Gizmo::Move;
+                self.tool = Tool::Move;
             }
             if pressed(sc(Modifiers::NONE, Key::E)) {
-                self.gizmo = Gizmo::Rotate;
+                self.tool = Tool::Rotate;
             }
             if pressed(sc(Modifiers::NONE, Key::Escape)) {
                 self.select(None);
+                self.measure.clear();
                 self.look_through = None;
             }
         }
@@ -513,10 +546,13 @@ impl App {
             ui.separator();
             ui.menu_button("File", |ui| {
                 if ui.button("New empty project").clicked() {
-                    self.request(Pending::New(0));
+                    self.request(Pending::New(templates::empty));
                 }
                 if ui.button("New concert template (24 moving heads)").clicked() {
-                    self.request(Pending::New(24));
+                    self.request(Pending::New(|| templates::concert(24)));
+                }
+                if ui.button("New theatre template (stage, stairs, risers, walls)").clicked() {
+                    self.request(Pending::New(templates::theatre));
                 }
                 if ui.button("Open…  Ctrl+O").clicked() {
                     self.request(Pending::Open);
@@ -559,18 +595,11 @@ impl App {
                 }
             }
             ui.separator();
-            for v in View::ALL {
-                if ui.selectable_label(self.orbit.view == v, v.label()).clicked() {
-                    self.orbit.view = v;
-                }
-            }
-            ui.separator();
             egui::ComboBox::from_id_salt("quality").selected_text(format!("Quality: {}", self.quality.label())).show_ui(ui, |ui| {
                 for q in Quality::ALL {
                     ui.selectable_value(&mut self.quality, q, q.label());
                 }
             });
-            ui.checkbox(&mut self.work_light, "Work light");
             ui.add(egui::Slider::new(&mut self.exposure, 0.001..=0.2).logarithmic(true).text("Exposure"));
             egui::ComboBox::from_id_salt("units").selected_text(self.units.suffix().trim()).width(50.0).show_ui(ui, |ui| {
                 for u in Units::ALL {
@@ -617,18 +646,23 @@ impl App {
         let mut select = None;
         let mut toggle = None;
         let additive = ui.input(|i| i.modifiers.command);
-        egui::ScrollArea::vertical().id_salt("explorer").max_height(ui.available_height() * 0.55).show(ui, |ui| {
-            for o in &self.scene().objects {
+        let rows: Vec<_> = self.scene().objects.iter().map(|o| (o.id, o.name.clone(), o.kind.label(), o.visible, o.locked)).collect();
+        egui::ScrollArea::vertical().id_salt("explorer").max_height(ui.available_height() * 0.5).show(ui, |ui| {
+            for (id, name, label, mut visible, locked) in rows {
                 ui.horizontal(|ui| {
-                    let mut visible = o.visible;
                     if ui.checkbox(&mut visible, "").on_hover_text("Visible").changed() {
-                        toggle = Some((o.id, visible));
+                        toggle = Some((id, visible));
                     }
-                    let lock = if o.locked { " (locked)" } else { "" };
-                    if ui.selectable_label(self.selection.contains(&o.id), format!("{}{lock}", o.name)).clicked() {
-                        select = Some(o.id);
+                    let lock = if locked { " (locked)" } else { "" };
+                    let row = ui.selectable_label(self.selection.contains(&id), format!("{name}{lock}"));
+                    if row.clicked() {
+                        select = Some(id);
                     }
-                    ui.label(RichText::new(o.kind.label()).weak().small());
+                    if row.secondary_clicked() && !self.selection.contains(&id) {
+                        self.select(Some(id));
+                    }
+                    row.context_menu(|ui| self.object_menu(ui));
+                    ui.label(RichText::new(label).weak().small());
                 });
             }
         });
@@ -655,6 +689,21 @@ impl App {
                     Transform::at(Vec3::new(0.0, 0.5, 0.0)),
                     ObjectKind::Block { size: Vec3::ONE, color: [0.4, 0.4, 0.42] },
                 );
+            }
+            if ui.button("Wall").on_hover_text("6 × 3 m, 20 cm thick (a block: edit its size)").clicked() {
+                self.add_object(
+                    "Wall".into(),
+                    Transform::at(Vec3::new(0.0, 1.5, -5.0)),
+                    ObjectKind::Block { size: Vec3::new(6.0, 3.0, 0.2), color: [0.2, 0.19, 0.22] },
+                );
+            }
+            if ui.button("Stairs").clicked() {
+                let kind = ObjectKind::Steps { width: 1.2, count: 6, step_depth: 0.3, step_height: 0.2 };
+                self.add_object("Stairs".into(), Transform::at(Vec3::new(self.orbit.target.x, 0.0, self.orbit.target.z)), kind);
+            }
+            if ui.button("Risers").on_hover_text("Audience seating rows").clicked() {
+                let kind = ObjectKind::Steps { width: 10.0, count: 6, step_depth: 0.9, step_height: 0.35 };
+                self.add_object("Risers".into(), Transform::at(Vec3::new(self.orbit.target.x, 0.0, self.orbit.target.z)), kind);
             }
             if ui.button("Camera (from view)").clicked() {
                 let c = self.view_camera();
@@ -699,7 +748,10 @@ impl App {
         let id = o.id;
         ui.heading(o.kind.label().to_uppercase());
         if self.selection.len() > 1 {
-            ui.label(RichText::new(format!("{} selected · gizmo and Delete/Duplicate act on all", self.selection.len())).color(ACCENT));
+            ui.label(
+                RichText::new(format!("{} selected · gizmo, fixture controls, Delete/Duplicate act on all", self.selection.len()))
+                    .color(ACCENT),
+            );
         }
         ui.label(RichText::new(format!("id {id}")).weak());
         let mut name = o.name.clone();
@@ -783,6 +835,22 @@ impl App {
                     kind_changed |= ui.color_edit_button_rgb(color).changed();
                 });
             }
+            ObjectKind::Steps { width, count, step_depth, step_height } => {
+                egui::Grid::new("steps").show(ui, |ui| {
+                    ui.label("Width");
+                    kind_changed |= self.len_edit(ui, width);
+                    ui.end_row();
+                    ui.label("Steps");
+                    kind_changed |= ui.add(egui::DragValue::new(count).range(1..=200)).changed();
+                    ui.end_row();
+                    for (label, v) in [("Step depth", step_depth), ("Step height", step_height)] {
+                        ui.label(label);
+                        kind_changed |= self.len_edit(ui, v);
+                        ui.end_row();
+                    }
+                });
+                ui.label(RichText::new("Rises towards the object's local -Z. Rotate 180° to face the other way.").weak());
+            }
             ObjectKind::Camera { fov_y_deg } => {
                 ui.horizontal(|ui| {
                     ui.label("Vertical FOV");
@@ -809,7 +877,237 @@ impl App {
                 self.delete_selected();
             }
             if ui.button("Focus").clicked() {
-                self.orbit.target = o.transform.position;
+                self.focus_selection();
+            }
+        });
+        ui.separator();
+        self.arrange_panel(ui);
+    }
+
+    fn arrange_panel(&mut self, ui: &mut egui::Ui) {
+        egui::CollapsingHeader::new("Arrange").default_open(true).show(ui, |ui| {
+            let n = self.selection.len();
+            let mut job = None;
+            ui.horizontal(|ui| {
+                ui.label("Align to primary");
+                for a in Axis::ALL {
+                    if ui.add_enabled(n >= 2, egui::Button::new(format!("{a:?}"))).clicked() {
+                        job = Some(arrange::align(self.scene(), &self.ordered_selection(), a));
+                    }
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Distribute evenly");
+                for a in Axis::ALL {
+                    if ui.add_enabled(n >= 3, egui::Button::new(format!("{a:?}"))).clicked() {
+                        job = Some(arrange::distribute(self.scene(), &self.selection, a));
+                    }
+                }
+            });
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.label("Array");
+                ui.add(egui::DragValue::new(&mut self.array_count).range(2..=200).suffix(" items"));
+                ui.checkbox(&mut self.array_circular, "Circular");
+            });
+            let (mut v, label) = if self.array_circular { (self.array_center, "Centre") } else { (self.array_offset, "Step") };
+            ui.horizontal(|ui| {
+                ui.label(label);
+                for k in 0..3 {
+                    self.len_edit(ui, &mut v[k]);
+                }
+            });
+            if self.array_circular {
+                self.array_center = v;
+                if ui.small_button("Centre = orbit target").clicked() {
+                    self.array_center = self.orbit.target;
+                }
+            } else {
+                self.array_offset = v;
+            }
+            if ui.add_enabled(n >= 1, egui::Button::new("Create array")).clicked() {
+                let (offset, rot) =
+                    if self.array_circular { (Vec3::ZERO, 360.0 / self.array_count as f32) } else { (self.array_offset, 0.0) };
+                job = Some(arrange::array(self.scene(), &self.selection, self.array_count, offset, rot, self.array_center));
+            }
+            if let Some(job) = job {
+                match job {
+                    Ok(commands) => {
+                        if let Some(o) = self.exec(Command::Batch { commands })
+                            && !o.affected.is_empty()
+                        {
+                            self.selection = o.affected;
+                        }
+                    }
+                    Err(e) => self.status = format!("Error: {e}"),
+                }
+            }
+        });
+    }
+
+    /// Selection with the primary first (align uses the first id as reference).
+    fn ordered_selection(&self) -> Vec<ObjectId> {
+        let mut v = self.selection.clone();
+        v.rotate_right(1);
+        v
+    }
+
+    fn focus_selection(&mut self) {
+        let ps: Vec<Vec3> = self.selection.iter().filter_map(|&id| self.scene().get(id)).map(|o| o.transform.position).collect();
+        if !ps.is_empty() {
+            self.orbit.target = ps.iter().sum::<Vec3>() / ps.len() as f32;
+            self.look_through = None;
+        }
+    }
+
+    fn select_all(&mut self) {
+        self.selection = self.scene().objects.iter().filter(|o| o.visible && !o.locked).map(|o| o.id).collect();
+    }
+
+    fn object_menu(&mut self, ui: &mut egui::Ui) {
+        let has = !self.selection.is_empty();
+        let clicked = |ui: &mut egui::Ui, enabled: bool, label: &str| ui.add_enabled(enabled, egui::Button::new(label)).clicked();
+        if clicked(ui, has, "Duplicate  Ctrl+D") {
+            self.duplicate_selected();
+        }
+        if clicked(ui, has, "Delete  Del") {
+            self.delete_selected();
+        }
+        if clicked(ui, has, "Focus  F") {
+            self.focus_selection();
+        }
+        ui.separator();
+        if clicked(ui, has, "Hide") {
+            let commands = std::mem::take(&mut self.selection).into_iter().map(|id| Command::SetVisible { id, visible: false }).collect();
+            self.exec(Command::Batch { commands });
+        }
+        let locked = self.primary().and_then(|id| self.scene().get(id)).is_some_and(|o| o.locked);
+        if clicked(ui, has, if locked { "Unlock" } else { "Lock" }) {
+            let commands = self.selection.iter().map(|&id| Command::SetLocked { id, locked: !locked }).collect();
+            self.exec(Command::Batch { commands });
+        }
+        if clicked(ui, has, "Select same type") {
+            let kind = self.primary().and_then(|id| self.scene().get(id)).map(|o| o.kind.label());
+            self.selection = self.scene().objects.iter().filter(|o| Some(o.kind.label()) == kind && o.visible).map(|o| o.id).collect();
+        }
+        ui.separator();
+        if clicked(ui, true, "Select all  Ctrl+A") {
+            self.select_all();
+        }
+        if clicked(ui, true, "Show all hidden") {
+            let commands =
+                self.scene().objects.iter().filter(|o| !o.visible).map(|o| Command::SetVisible { id: o.id, visible: true }).collect();
+            self.exec(Command::Batch { commands });
+        }
+    }
+
+    /// Selected fixtures, or every fixture when the selection holds none.
+    fn fixture_targets(&self) -> (Vec<ObjectId>, bool) {
+        let sel: Vec<_> =
+            self.selection.iter().copied().filter(|&id| self.scene().get(id).is_some_and(|o| o.fixture().is_some())).collect();
+        if sel.is_empty() { (self.scene().fixtures().map(|(o, _)| o.id).collect(), true) } else { (sel, false) }
+    }
+
+    /// Apply `f` to the state of `ids` in one batch; with `gesture`, slider drags merge into one undo step.
+    fn set_fixtures(&mut self, ids: &[ObjectId], gesture: Option<&str>, f: impl Fn(&mut FixtureState)) {
+        let commands: Vec<_> = ids
+            .iter()
+            .filter_map(|&id| self.scene().get(id)?.fixture().map(|fx| (id, fx.state)))
+            .map(|(id, mut state)| {
+                f(&mut state);
+                Command::SetFixtureState { id, state }
+            })
+            .collect();
+        let batch = Command::Batch { commands };
+        match gesture {
+            Some(key) => self.exec_gesture(key.into(), batch),
+            None => {
+                self.exec(batch);
+            }
+        }
+    }
+
+    fn lighting_panel(&mut self, ui: &mut egui::Ui) {
+        let (ids, all) = self.fixture_targets();
+        ui.heading("Lighting");
+        ui.label(
+            RichText::new(if all {
+                format!("All {} fixtures (select some to narrow)", ids.len())
+            } else {
+                format!("{} selected fixtures", ids.len())
+            })
+            .color(ACCENT),
+        );
+        let Some(first) = ids.first().and_then(|&id| self.scene().get(id)?.fixture()).map(|f| f.state) else {
+            ui.label(RichText::new("No fixtures yet: add some from the library on the left.").weak());
+            return;
+        };
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Select all fixtures").clicked() {
+                self.selection = self.scene().fixtures().map(|(o, _)| o.id).collect();
+            }
+            if ui.button("Blackout").clicked() {
+                self.set_fixtures(&ids, None, |s| s.dimmer = 0.0);
+            }
+            if ui.button("Full").clicked() {
+                self.set_fixtures(&ids, None, |s| s.dimmer = 1.0);
+            }
+            if ui.button("Shutters open").clicked() {
+                self.set_fixtures(&ids, None, |s| s.shutter_open = true);
+            }
+            if ui.button("Pan/tilt home").clicked() {
+                self.set_fixtures(&ids, None, |s| (s.pan_deg, s.tilt_deg) = (0.0, 0.0));
+            }
+        });
+        let mut st = first;
+        egui::Grid::new("master").num_columns(2).show(ui, |ui| {
+            ui.label("Dimmer");
+            if ui.add(egui::Slider::new(&mut st.dimmer, 0.0..=1.0)).changed() {
+                self.set_fixtures(&ids, Some("master-dimmer"), |s| s.dimmer = st.dimmer);
+            }
+            ui.end_row();
+            ui.label("Zoom");
+            if ui
+                .add(egui::Slider::new(&mut st.zoom_deg, 2.0..=60.0).suffix("°"))
+                .on_hover_text("Clamped to each fixture's range")
+                .changed()
+            {
+                self.set_fixtures(&ids, Some("master-zoom"), |s| s.zoom_deg = st.zoom_deg);
+            }
+            ui.end_row();
+            ui.label("Pan");
+            if ui.add(egui::Slider::new(&mut st.pan_deg, -270.0..=270.0).suffix("°")).changed() {
+                self.set_fixtures(&ids, Some("master-pan"), |s| s.pan_deg = st.pan_deg);
+            }
+            ui.end_row();
+            ui.label("Tilt");
+            if ui.add(egui::Slider::new(&mut st.tilt_deg, -135.0..=135.0).suffix("°")).changed() {
+                self.set_fixtures(&ids, Some("master-tilt"), |s| s.tilt_deg = st.tilt_deg);
+            }
+            ui.end_row();
+            ui.label("Color");
+            if ui.color_edit_button_rgb(&mut st.color).changed() {
+                self.set_fixtures(&ids, Some("master-color"), |s| s.color = st.color);
+            }
+            ui.end_row();
+        });
+        ui.horizontal_wrapped(|ui| {
+            const COLORS: [(&str, [f32; 3]); 9] = [
+                ("Red", [1.0, 0.0, 0.0]),
+                ("Amber", [1.0, 0.5, 0.05]),
+                ("Yellow", [1.0, 0.9, 0.0]),
+                ("Green", [0.0, 1.0, 0.1]),
+                ("Cyan", [0.0, 0.8, 1.0]),
+                ("Blue", [0.0, 0.2, 1.0]),
+                ("Magenta", [1.0, 0.0, 0.7]),
+                ("Lavender", [0.6, 0.4, 1.0]),
+                ("White", [1.0, 1.0, 1.0]),
+            ];
+            for (label, c) in COLORS {
+                let swatch = Color32::from_rgb((c[0] * 255.0) as u8, (c[1] * 255.0) as u8, (c[2] * 255.0) as u8);
+                if ui.add(egui::Button::new(RichText::new(label).color(Color32::BLACK)).fill(swatch)).clicked() {
+                    self.set_fixtures(&ids, None, |s| s.color = c);
+                }
             }
         });
     }
@@ -857,7 +1155,32 @@ impl App {
             ui.end_row();
         });
         if changed {
-            self.exec_gesture(format!("state{id}"), Command::SetFixtureState { id, state: s });
+            // Only the edited fields are copied, so other fixtures keep their own pan, colour, etc.
+            let old = f.state;
+            let mut ids = self.fixture_targets().0;
+            if !ids.contains(&id) {
+                ids = vec![id];
+            }
+            self.set_fixtures(&ids, Some(&format!("state{id}")), |x| {
+                if s.pan_deg != old.pan_deg {
+                    x.pan_deg = s.pan_deg;
+                }
+                if s.tilt_deg != old.tilt_deg {
+                    x.tilt_deg = s.tilt_deg;
+                }
+                if s.dimmer != old.dimmer {
+                    x.dimmer = s.dimmer;
+                }
+                if s.color != old.color {
+                    x.color = s.color;
+                }
+                if s.zoom_deg != old.zoom_deg {
+                    x.zoom_deg = s.zoom_deg;
+                }
+                if s.shutter_open != old.shutter_open {
+                    x.shutter_open = s.shutter_open;
+                }
+            });
         }
         ui.separator();
         let mode = t.mode(f.mode).map(|m| format!("{} ({} ch)", m.name, m.footprint())).unwrap_or_default();
@@ -895,35 +1218,7 @@ impl App {
         }
         ui.label(RichText::new("Single scattering, Beer-Lambert extinction, Henyey-Greenstein phase. Homogeneous medium.").weak());
         ui.separator();
-        ui.heading("Lighting");
-        if ui.button("Blackout (all dimmers 0)").clicked() {
-            self.set_all(|s| s.dimmer = 0.0);
-        }
-        if ui.button("Full (all dimmers 100 %)").clicked() {
-            self.set_all(|s| s.dimmer = 1.0);
-        }
-        ui.horizontal(|ui| {
-            for (label, c) in [("Blue", [0.0, 0.2, 1.0]), ("Magenta", [1.0, 0.0, 0.7]), ("Amber", [1.0, 0.5, 0.05]), ("White", [1.0; 3])] {
-                if ui.button(label).clicked() {
-                    self.set_all(|s| s.color = c);
-                }
-            }
-        });
-        ui.separator();
         ui.label(RichText::new("Select an object in the viewport or the scene list to edit it.").weak());
-    }
-
-    fn set_all(&mut self, f: impl Fn(&mut FixtureState)) {
-        let cmds = self
-            .scene()
-            .fixtures()
-            .map(|(o, fx)| {
-                let mut s = fx.state;
-                f(&mut s);
-                Command::SetFixtureState { id: o.id, state: s }
-            })
-            .collect();
-        self.exec(Command::Batch { commands: cmds });
     }
 
     fn patch_panel(&mut self, ui: &mut egui::Ui) {
@@ -1059,7 +1354,49 @@ impl App {
         });
     }
 
+    fn toolbar(&mut self, ui: &mut egui::Ui) {
+        egui::Frame::new().fill(Color32::from_rgb(24, 26, 30)).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                for (t, label, tip) in [
+                    (Tool::Move, "Move", "W · drag the arrows, or drag objects directly"),
+                    (Tool::Rotate, "Rotate", "E · drag a ring"),
+                    (Tool::Measure, "Measure", "M · click two points on surfaces or the floor"),
+                ] {
+                    if ui.selectable_label(self.tool == t, label).on_hover_text(tip).clicked() {
+                        self.tool = t;
+                    }
+                }
+                ui.separator();
+                for v in View::ALL {
+                    if ui.selectable_label(self.orbit.view == v && self.look_through.is_none(), v.label()).clicked() {
+                        self.orbit.view = v;
+                        self.look_through = None;
+                    }
+                }
+                ui.separator();
+                ui.toggle_value(&mut self.work_light, "Work light")
+                    .on_hover_text("White downlight above the stage to work by. Simulation only: not DMX, not lit in haze.");
+                let mut atm = self.scene().atmosphere;
+                ui.label("Haze");
+                if ui.add(egui::Slider::new(&mut atm.density, 0.0..=0.1).show_value(false)).changed() {
+                    self.exec_gesture("atmosphere".into(), Command::SetAtmosphere { atmosphere: atm });
+                }
+                ui.separator();
+                if ui.add_enabled(!self.selection.is_empty(), egui::Button::new("Focus")).clicked() {
+                    self.focus_selection();
+                }
+                if self.look_through.is_some() && ui.button("Exit camera").clicked() {
+                    self.look_through = None;
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(RichText::new(" ? ").strong().background_color(Color32::from_gray(50))).on_hover_text(HELP);
+                });
+            });
+        });
+    }
+
     fn viewport(&mut self, ui: &mut egui::Ui) {
+        self.toolbar(ui);
         let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         let ppp = ui.ctx().pixels_per_point();
         let (w, h) = ((rect.width() * ppp) as u32, (rect.height() * ppp) as u32);
@@ -1095,7 +1432,7 @@ impl App {
         };
 
         // Gizmo at the primary selection, sized to ~90 px on screen.
-        let gizmo = self.primary().and_then(|id| self.scene().get(id)).filter(|o| !o.locked).map(|o| {
+        let gizmo = self.primary().and_then(|id| self.scene().get(id)).filter(|o| !o.locked && self.tool != Tool::Measure).map(|o| {
             let pivot = o.transform.position;
             let world_per_px = match cam.ortho_height {
                 Some(h) => h / rect.height(),
@@ -1110,15 +1447,16 @@ impl App {
                 .map(|a| to_screen(pivot + (u * a.cos() + v * a.sin()) * len))
                 .collect()
         };
-        let gizmo_mode = self.gizmo;
+        let gizmo_mode = self.tool;
         // Index of the gizmo handle under `p`.
         let handle_at = |p: egui::Pos2| -> Option<usize> {
             let (pivot, len) = gizmo?;
             let near =
                 |a: egui::Pos2, b: egui::Pos2| egui::Rect::from_two_pos(a, b).expand(8.0).contains(p) && dist_to_segment(p, a, b) < 8.0;
             AXES.iter().position(|&(axis, _)| match gizmo_mode {
-                Gizmo::Move => matches!((to_screen(pivot), to_screen(pivot + axis * len)), (Some(a), Some(b)) if near(a, b)),
-                Gizmo::Rotate => ring(pivot, len, axis).windows(2).any(|w| matches!((w[0], w[1]), (Some(a), Some(b)) if near(a, b))),
+                Tool::Move => matches!((to_screen(pivot), to_screen(pivot + axis * len)), (Some(a), Some(b)) if near(a, b)),
+                Tool::Rotate => ring(pivot, len, axis).windows(2).any(|w| matches!((w[0], w[1]), (Some(a), Some(b)) if near(a, b))),
+                Tool::Measure => false,
             })
         };
         let hovered_handle = if self.drag.is_none() { resp.hover_pos().and_then(handle_at) } else { None };
@@ -1128,21 +1466,48 @@ impl App {
             && let Some(p) = resp.interact_pointer_pos()
         {
             let (o, d) = cam.ray(ndc(p), aspect);
-            match geometry::pick(self.scene(), o, d).map(|(id, _)| id) {
-                Some(id) if ctrl => self.toggle_selected(id),
-                hit => self.select(hit),
+            let hit = geometry::pick(self.scene(), o, d);
+            if self.tool == Tool::Measure {
+                // Surface under the pointer, else the floor plane.
+                let point = match hit {
+                    Some((_, t)) => Some(o + d * t),
+                    None => (d.y.abs() > 1e-4 && -o.y / d.y > 0.0).then(|| o + d * (-o.y / d.y)),
+                };
+                if let Some(pt) = point {
+                    if self.measure.len() == 2 {
+                        self.measure.clear();
+                    }
+                    self.measure.push(pt);
+                }
+            } else {
+                match hit.map(|(id, _)| id) {
+                    Some(id) if ctrl => self.toggle_selected(id),
+                    hit => self.select(hit),
+                }
             }
         }
-        if resp.drag_started_by(egui::PointerButton::Primary)
+        if resp.secondary_clicked()
+            && let Some(p) = resp.interact_pointer_pos()
+        {
+            let (o, d) = cam.ray(ndc(p), aspect);
+            if let Some((id, _)) = geometry::pick(self.scene(), o, d)
+                && !self.selection.contains(&id)
+            {
+                self.select(Some(id));
+            }
+        }
+        resp.context_menu(|ui| self.object_menu(ui));
+        if self.tool != Tool::Measure
+            && resp.drag_started_by(egui::PointerButton::Primary)
             && let Some(p) = ui.input(|i| i.pointer.press_origin())
         {
             let (o, d) = cam.ray(ndc(p), aspect);
             if let (Some(k), Some((pivot, _))) = (handle_at(p), gizmo) {
                 let axis = AXES[k].0;
                 let origins = self.origins();
-                self.drag = match self.gizmo {
-                    Gizmo::Move => geometry::closest_on_axis(o, d, pivot, axis).map(|start| Drag::Axis { axis, pivot, start, origins }),
-                    Gizmo::Rotate => to_screen(pivot).map(|center| Drag::Rotate {
+                self.drag = match self.tool {
+                    Tool::Move => geometry::closest_on_axis(o, d, pivot, axis).map(|start| Drag::Axis { axis, pivot, start, origins }),
+                    Tool::Rotate => to_screen(pivot).map(|center| Drag::Rotate {
                         axis,
                         pivot,
                         center,
@@ -1150,6 +1515,7 @@ impl App {
                         toward_camera: axis.dot(cam.eye - pivot) > 0.0,
                         origins,
                     }),
+                    Tool::Measure => None,
                 };
             } else if let Some((id, t)) = geometry::pick(self.scene(), o, d) {
                 if !self.selection.contains(&id) {
@@ -1187,7 +1553,10 @@ impl App {
                         to.x = snap(hit.x + grab_offset.x, 0.25);
                         to.z = snap(hit.z + grab_offset.z, 0.25);
                     }
-                    let delta = to - *anchor;
+                    let mut delta = to - *anchor;
+                    if let [(id, t)] = origins.as_slice() {
+                        delta += truss_snap(self.scene(), *id, *t, delta);
+                    }
                     Some(origins.iter().map(|&(id, t)| (id, Transform { position: t.position + delta, ..t })).collect())
                 }
                 Drag::Axis { axis, pivot, start, origins } => geometry::closest_on_axis(o, d, *pivot, *axis).map(|s| {
@@ -1274,20 +1643,21 @@ impl App {
                     || matches!(&self.drag, Some(Drag::Axis { axis: a, .. } | Drag::Rotate { axis: a, .. }) if *a == axis);
                 let stroke =
                     egui::Stroke::new(if active { 4.0 } else { 2.5 }, if active { Color32::from_rgb(255, 220, 80) } else { color });
-                match self.gizmo {
-                    Gizmo::Move => {
+                match self.tool {
+                    Tool::Move => {
                         if let (Some(a), Some(b)) = (to_screen(pivot), to_screen(pivot + axis * len)) {
                             painter.line_segment([a, b], stroke);
                             painter.circle_filled(b, 5.0, stroke.color);
                         }
                     }
-                    Gizmo::Rotate => {
+                    Tool::Rotate => {
                         for w in ring(pivot, len, axis).windows(2) {
                             if let (Some(a), Some(b)) = (w[0], w[1]) {
                                 painter.line_segment([a, b], stroke);
                             }
                         }
                     }
+                    Tool::Measure => {}
                 }
             }
         }
@@ -1300,17 +1670,33 @@ impl App {
             Some(c) => format!("Camera: {} (navigate to return to orbit)", c.name),
             None => self.orbit.view.label().to_string(),
         };
-        let gizmo_label = if self.gizmo == Gizmo::Move { "Move (W)" } else { "Rotate (E)" };
+        let pts: Vec<_> = self.measure.iter().filter_map(|&p| to_screen(p)).collect();
+        for &p in &pts {
+            painter.circle_filled(p, 4.0, Color32::from_rgb(255, 220, 80));
+        }
+        if let ([a, b], [pa, pb]) = (self.measure.as_slice(), pts.as_slice()) {
+            painter.line_segment([*pa, *pb], egui::Stroke::new(2.0, Color32::from_rgb(255, 220, 80)));
+            let (f, u) = (self.units.factor(), self.units.suffix());
+            let d = *b - *a;
+            painter.text(
+                *pa + (*pb - *pa) / 2.0 + egui::vec2(0.0, -10.0),
+                egui::Align2::CENTER_BOTTOM,
+                format!("{:.3}{u}  (Δx {:.2} Δy {:.2} Δz {:.2})", d.length() * f, d.x * f, d.y * f, d.z * f),
+                egui::FontId::proportional(14.0),
+                Color32::from_rgb(255, 220, 80),
+            );
+        }
+        let gizmo_label = match self.tool {
+            Tool::Move => "Move (W)",
+            Tool::Rotate => "Rotate (E)",
+            Tool::Measure => "Measure (M): click two points",
+        };
         painter.text(
             rect.left_top() + egui::vec2(8.0, 6.0),
             egui::Align2::LEFT_TOP,
             format!("{view_label} · {} · {gizmo_label}", self.quality.label()),
             egui::FontId::proportional(12.0),
             Color32::from_gray(150),
-        );
-        resp.on_hover_text_at_pointer(
-            "Click select (Ctrl: add/remove) · drag empty space: box select · drag object: move (Shift: height, Ctrl: snap) · \
-             W/E move/rotate gizmo · right-drag orbit · middle/Shift+right pan · wheel zoom · F focus · Esc clear",
         );
     }
 
@@ -1397,6 +1783,28 @@ impl App {
     }
 }
 
+/// Ends of a truss (it runs along local X).
+fn truss_ends(t: Transform, length: f32) -> [Vec3; 2] {
+    let half = t.rotation() * Vec3::X * (length / 2.0);
+    [t.position - half, t.position + half]
+}
+
+/// Extra offset that joins a dragged truss end to the nearest other truss end within 40 cm.
+fn truss_snap(scene: &Scene, id: ObjectId, start: Transform, delta: Vec3) -> Vec3 {
+    let Some(ObjectKind::Truss { length }) = scene.get(id).map(|o| &o.kind) else { return Vec3::ZERO };
+    let mine = truss_ends(Transform { position: start.position + delta, ..start }, *length);
+    scene
+        .objects
+        .iter()
+        .filter(|o| o.id != id && o.visible)
+        .filter_map(|o| if let ObjectKind::Truss { length } = o.kind { Some(truss_ends(o.transform, length)) } else { None })
+        .flatten()
+        .flat_map(|other| mine.map(|m| other - m))
+        .filter(|gap| gap.length() < 0.4)
+        .min_by(|a, b| a.length().total_cmp(&b.length()))
+        .unwrap_or(Vec3::ZERO)
+}
+
 fn dist_to_segment(p: egui::Pos2, a: egui::Pos2, b: egui::Pos2) -> f32 {
     let ab = b - a;
     let t = ((p - a).dot(ab) / ab.length_sq().max(1e-6)).clamp(0.0, 1.0);
@@ -1469,7 +1877,17 @@ impl eframe::App for App {
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
         egui::Panel::left("explorer").resizable(true).default_size(260.0).show(ui, |ui| self.explorer(ui));
         egui::Panel::right("inspector").resizable(true).default_size(330.0).show(ui, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| if self.mode == Mode::Ai { self.ai_panel(ui) } else { self.inspector(ui) });
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                if self.mode == Mode::Ai {
+                    self.ai_panel(ui);
+                } else {
+                    if self.mode == Mode::Lighting || self.selection.is_empty() {
+                        self.lighting_panel(ui);
+                        ui.separator();
+                    }
+                    self.inspector(ui);
+                }
+            });
         });
         if self.mode == Mode::Patch {
             egui::Panel::bottom("patch").resizable(true).default_size(300.0).show(ui, |ui| self.patch_panel(ui));
@@ -1488,6 +1906,21 @@ impl eframe::App for App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn truss_ends_snap_together() {
+        let mut doc = gnom3d_core::Document::default();
+        let truss = |x: f32| Command::Insert {
+            object: SceneObject::new("t", Transform::at(Vec3::new(x, 6.0, 0.0)), ObjectKind::Truss { length: 2.0 }),
+            index: None,
+        };
+        let ids = doc.execute(Command::Batch { commands: vec![truss(0.0), truss(5.0)] }).unwrap().affected;
+        let start = doc.scene.get(ids[1]).unwrap().transform;
+        // Dragged 2.7 m left: its left end sits at 1.3, 30 cm from the first truss's right end (1.0).
+        let snap = truss_snap(&doc.scene, ids[1], start, Vec3::new(-2.7, 0.0, 0.0));
+        assert!(snap.abs_diff_eq(Vec3::new(-0.3, 0.0, 0.0), 1e-5), "{snap:?}");
+        assert_eq!(truss_snap(&doc.scene, ids[1], start, Vec3::new(-1.0, 0.0, 0.0)), Vec3::ZERO, "too far: no snap");
+    }
 
     #[test]
     fn group_rotation_moves_positions_and_orientations() {
