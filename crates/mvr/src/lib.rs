@@ -172,11 +172,13 @@ pub fn export_mvr(scene: &Scene, name: &str) -> Result<Vec<u8>, String> {
     let _ = writeln!(xml, "        <Matrix>{identity}</Matrix>");
     xml.push_str("        <ChildList>\n");
 
+    let worlds = scene.world_transforms();
     for (idx, obj) in scene.objects.iter().enumerate() {
+        let world = worlds.get(&obj.id).copied().unwrap_or(obj.transform);
         match &obj.kind {
             ObjectKind::Fixture(fixture) => {
                 let uuid = object_uuid(obj.id.0, idx);
-                let mat = gnom3d_to_mvr_matrix(&obj.transform).map_err(|e| format!("fixture '{}': {e}", obj.name))?;
+                let mat = gnom3d_to_mvr_matrix(&world).map_err(|e| format!("fixture '{}': {e}", obj.name))?;
                 let mat_str = format_mvr_matrix(&mat);
                 let gdtf_spec = format!("{}.gdtf", fixture.type_id);
                 let gdtf_mode = resolve_mode_name(scene, fixture);
@@ -202,7 +204,7 @@ pub fn export_mvr(scene: &Scene, name: &str) -> Result<Vec<u8>, String> {
             }
             ObjectKind::Truss { .. } => {
                 let uuid = object_uuid(obj.id.0, idx);
-                let mat = gnom3d_to_mvr_matrix(&obj.transform).map_err(|e| format!("truss '{}': {e}", obj.name))?;
+                let mat = gnom3d_to_mvr_matrix(&world).map_err(|e| format!("truss '{}': {e}", obj.name))?;
                 let mat_str = format_mvr_matrix(&mat);
                 let _ = writeln!(xml, "          <Truss name=\"{}\" uuid=\"{uuid}\">", escape_xml_attr(&obj.name));
                 let _ = writeln!(xml, "            <Matrix>{mat_str}</Matrix>");
@@ -210,7 +212,7 @@ pub fn export_mvr(scene: &Scene, name: &str) -> Result<Vec<u8>, String> {
             }
             ObjectKind::Stage { .. } | ObjectKind::Block { .. } | ObjectKind::Steps { .. } | ObjectKind::Model { .. } => {
                 let uuid = object_uuid(obj.id.0, idx);
-                let mat = gnom3d_to_mvr_matrix(&obj.transform).map_err(|e| format!("scene object '{}': {e}", obj.name))?;
+                let mat = gnom3d_to_mvr_matrix(&world).map_err(|e| format!("scene object '{}': {e}", obj.name))?;
                 let mat_str = format_mvr_matrix(&mat);
                 let _ = writeln!(xml, "          <SceneObject name=\"{}\" uuid=\"{uuid}\">", escape_xml_attr(&obj.name));
                 let _ = writeln!(xml, "            <Matrix>{mat_str}</Matrix>");
@@ -806,6 +808,7 @@ mod tests {
         assert_eq!(imported.trusses.len(), expected_trusses.len());
         assert_eq!(imported.scene_objects.len(), expected_scene_objs.len());
 
+        let orig_worlds = arena.world_transforms();
         let mut uuids = HashSet::new();
         for ((orig_obj, orig_fix), got) in expected_fixtures.iter().zip(&imported.fixtures) {
             assert!(is_v4_uuid(&got.uuid), "invalid UUID {}", got.uuid);
@@ -815,9 +818,10 @@ mod tests {
             assert_eq!(got.address, orig_fix.patch);
             assert_eq!(got.fixture_id.as_deref(), Some(orig_obj.id.to_string().as_str()));
 
-            let pos_err_m = (got.transform.position - orig_obj.transform.position).length();
+            let orig_w = orig_worlds[&orig_obj.id];
+            let pos_err_m = (got.transform.position - orig_w.position).length();
             assert!(pos_err_m < 0.001, "fixture '{}': position error {pos_err_m} m >= 1 mm", orig_obj.name);
-            let rot_dot = got.transform.rotation().dot(orig_obj.transform.rotation()).abs();
+            let rot_dot = got.transform.rotation().dot(orig_w.rotation()).abs();
             assert!(rot_dot > 0.9999, "fixture '{}': rotation mismatch (dot={rot_dot})", orig_obj.name);
         }
 
@@ -825,16 +829,18 @@ mod tests {
             assert!(is_v4_uuid(&got.uuid));
             assert!(uuids.insert(got.uuid.clone()));
             assert_eq!(got.name, orig_obj.name);
-            assert!((got.transform.position - orig_obj.transform.position).length() < 0.001);
-            assert!(got.transform.rotation().dot(orig_obj.transform.rotation()).abs() > 0.9999);
+            let orig_w = orig_worlds[&orig_obj.id];
+            assert!((got.transform.position - orig_w.position).length() < 0.001);
+            assert!(got.transform.rotation().dot(orig_w.rotation()).abs() > 0.9999);
         }
 
         for (orig_obj, got) in expected_scene_objs.iter().zip(&imported.scene_objects) {
             assert!(is_v4_uuid(&got.uuid));
             assert!(uuids.insert(got.uuid.clone()));
             assert_eq!(got.name, orig_obj.name);
-            assert!((got.transform.position - orig_obj.transform.position).length() < 0.001);
-            assert!(got.transform.rotation().dot(orig_obj.transform.rotation()).abs() > 0.9999);
+            let orig_w = orig_worlds[&orig_obj.id];
+            assert!((got.transform.position - orig_w.position).length() < 0.001);
+            assert!(got.transform.rotation().dot(orig_w.rotation()).abs() > 0.9999);
         }
 
         // Apply to_commands to a fresh Document and confirm every fixture & object inserts cleanly.
@@ -849,7 +855,7 @@ mod tests {
             assert_eq!(new_fix.type_id, orig_fix.type_id);
             assert_eq!(new_fix.mode, orig_fix.mode);
             assert_eq!(new_fix.patch, orig_fix.patch);
-            assert!((new_obj.transform.position - orig_obj.transform.position).length() < 0.001);
+            assert!((new_obj.transform.position - orig_worlds[&orig_obj.id].position).length() < 0.001);
         }
     }
 

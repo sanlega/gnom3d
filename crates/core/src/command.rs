@@ -30,6 +30,14 @@ pub enum Command {
         id: ObjectId,
         transform: Transform,
     },
+    /// Attach `id` to `parent` (or detach with `None`). With `keep_world`, recomputes `id`'s local
+    /// transform so its world position and orientation stay unchanged.
+    SetParent {
+        id: ObjectId,
+        parent: Option<ObjectId>,
+        #[serde(default = "yes")]
+        keep_world: bool,
+    },
     /// Replace the object's parametric definition (stage size, truss length, fixture...).
     SetKind {
         id: ObjectId,
@@ -86,6 +94,10 @@ impl std::error::Error for CommandError {}
 
 fn err<T>(msg: impl Into<String>) -> Result<T, CommandError> {
     Err(CommandError(msg.into()))
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -180,6 +192,14 @@ pub fn apply(scene: &mut Scene, cmd: Command) -> Result<(Command, Outcome), Comm
             } else {
                 scene.next_id = scene.next_id.max(object.id.0 + 1);
             }
+            if let Some(pid) = object.parent {
+                if scene.get(pid).is_none() {
+                    return err(format!("parent object {pid} not found"));
+                }
+                if pid == object.id || scene.would_cycle(object.id, pid) {
+                    return err(format!("parent {pid} of {} would create a cycle", object.id));
+                }
+            }
             let id = object.id;
             let at = index.unwrap_or(scene.objects.len()).min(scene.objects.len());
             scene.objects.insert(at, object);
@@ -187,8 +207,32 @@ pub fn apply(scene: &mut Scene, cmd: Command) -> Result<(Command, Outcome), Comm
         }
         Command::Delete { id } => {
             let Some(index) = scene.index_of(id) else { return err(format!("object {id} not found")) };
+            let children: Vec<(ObjectId, Transform, Transform)> = scene
+                .objects
+                .iter()
+                .filter(|o| o.parent == Some(id))
+                .map(|o| (o.id, o.transform, scene.world_transform(o.id).unwrap_or(o.transform)))
+                .collect();
+            let mut affected = vec![id];
+            for &(cid, _, world) in &children {
+                let c = scene.get_mut(cid).expect("child exists");
+                c.parent = None;
+                c.transform = world;
+                affected.push(cid);
+            }
             let object = scene.objects.remove(index);
-            (Command::Insert { object, index: Some(index) }, one(id))
+            let inv = if children.is_empty() {
+                Command::Insert { object, index: Some(index) }
+            } else {
+                let mut commands = Vec::with_capacity(1 + children.len() * 2);
+                commands.push(Command::Insert { object, index: Some(index) });
+                for (cid, old_local, _) in children {
+                    commands.push(Command::SetParent { id: cid, parent: Some(id), keep_world: false });
+                    commands.push(Command::SetTransform { id: cid, transform: old_local });
+                }
+                Command::Batch { commands }
+            };
+            (inv, Outcome { affected, warnings: vec![] })
         }
         Command::SetName { id, name } => {
             let o = find_mut(scene, id)?;
@@ -202,6 +246,41 @@ pub fn apply(scene: &mut Scene, cmd: Command) -> Result<(Command, Outcome), Comm
             let o = find_mut(scene, id)?;
             let old = std::mem::replace(&mut o.transform, transform);
             (Command::SetTransform { id, transform: old }, one(id))
+        }
+        Command::SetParent { id, parent, keep_world } => {
+            let Some(o) = scene.get(id) else { return err(format!("object {id} not found")) };
+            let (old_parent, old_transform) = (o.parent, o.transform);
+            if let Some(pid) = parent {
+                if scene.get(pid).is_none() {
+                    return err(format!("parent object {pid} not found"));
+                }
+                if scene.would_cycle(id, pid) {
+                    return err(format!("setting parent of {id} to {pid} would create a cycle"));
+                }
+            }
+            let new_transform = if keep_world && old_parent != parent {
+                let old_world = scene.world_transform(id).unwrap_or(old_transform);
+                match parent.and_then(|pid| scene.world_transform(pid)) {
+                    Some(pw) => old_world.relative_to(pw),
+                    None => old_world,
+                }
+            } else {
+                old_transform
+            };
+            let o = find_mut(scene, id)?;
+            o.parent = parent;
+            o.transform = new_transform;
+            let inv = if keep_world && old_parent != parent {
+                Command::Batch {
+                    commands: vec![
+                        Command::SetParent { id, parent: old_parent, keep_world: false },
+                        Command::SetTransform { id, transform: old_transform },
+                    ],
+                }
+            } else {
+                Command::SetParent { id, parent: old_parent, keep_world: false }
+            };
+            (inv, one(id))
         }
         Command::SetKind { id, mut kind } => {
             let warnings = validate_kind(scene, &mut kind)?;
@@ -489,5 +568,106 @@ mod tests {
         let mut builtin = t.clone();
         builtin.id = "generic.spot".into();
         assert!(d.execute(set(&builtin)).is_err());
+    }
+
+    #[test]
+    fn set_parent_keeps_world_refuses_cycles_and_undoes() {
+        let mut d = Document::default();
+        let truss = d
+            .execute(Command::Insert {
+                object: SceneObject::new(
+                    "Truss",
+                    Transform { position: Vec3::new(0.0, 7.0, -1.0), rotation_deg: Vec3::new(0.0, 90.0, 0.0) },
+                    ObjectKind::Truss { length: 10.0 },
+                ),
+                index: None,
+            })
+            .unwrap()
+            .affected[0];
+        let child = d
+            .execute(Command::Insert {
+                object: SceneObject::new(
+                    "Spot",
+                    Transform { position: Vec3::new(0.0, 6.82, -3.0), rotation_deg: Vec3::new(180.0, 0.0, 0.0) },
+                    ObjectKind::Fixture(Fixture { type_id: "generic.spot".into(), mode: 0, patch: None, state: Default::default() }),
+                ),
+                index: None,
+            })
+            .unwrap()
+            .affected[0];
+
+        let before = d.scene.clone();
+        let before_world = d.scene.world_transform(child).unwrap();
+        d.execute(Command::SetParent { id: child, parent: Some(truss), keep_world: true }).unwrap();
+        assert_eq!(d.scene.get(child).unwrap().parent, Some(truss));
+        let after_world = d.scene.world_transform(child).unwrap();
+        assert!(after_world.position.abs_diff_eq(before_world.position, 1e-4));
+        assert!(after_world.rotation().dot(before_world.rotation()).abs() > 0.9999);
+
+        // Moving the truss moves the child in world space.
+        d.execute(Command::SetTransform {
+            id: truss,
+            transform: Transform { position: Vec3::new(2.0, 8.0, -1.0), rotation_deg: Vec3::new(0.0, 90.0, 0.0) },
+        })
+        .unwrap();
+        let moved_world = d.scene.world_transform(child).unwrap();
+        assert!(moved_world.position.abs_diff_eq(Vec3::new(2.0, 7.82, -3.0), 1e-4));
+
+        // Cycles are refused: self-parent and ancestor-to-descendant.
+        assert!(d.execute(Command::SetParent { id: child, parent: Some(child), keep_world: true }).is_err());
+        assert!(d.execute(Command::SetParent { id: truss, parent: Some(child), keep_world: true }).is_err());
+        assert!(d.execute(Command::SetParent { id: child, parent: Some(ObjectId(999)), keep_world: true }).is_err());
+
+        // Undo truss move, then undo SetParent -> exact restoration.
+        d.undo().unwrap();
+        d.undo().unwrap();
+        assert_eq!(d.scene, before);
+        d.redo().unwrap();
+        assert_eq!(d.scene.get(child).unwrap().parent, Some(truss));
+    }
+
+    #[test]
+    fn deleting_parent_reparents_children_keeping_world_and_undo_restores() {
+        let mut d = Document::default();
+        let truss = d
+            .execute(Command::Insert {
+                object: SceneObject::new(
+                    "Truss",
+                    Transform { position: Vec3::new(1.0, 7.0, 2.0), rotation_deg: Vec3::new(0.0, 45.0, 0.0) },
+                    ObjectKind::Truss { length: 8.0 },
+                ),
+                index: None,
+            })
+            .unwrap()
+            .affected[0];
+        let mut fx = SceneObject::new(
+            "Spot",
+            Transform { position: Vec3::new(2.0, -0.18, 0.0), rotation_deg: Vec3::new(180.0, 0.0, 0.0) },
+            ObjectKind::Fixture(Fixture { type_id: "generic.spot".into(), mode: 0, patch: None, state: Default::default() }),
+        );
+        fx.parent = Some(truss);
+        let child = d.execute(Command::Insert { object: fx, index: None }).unwrap().affected[0];
+
+        let before = d.scene.clone();
+        let world_before = d.scene.world_transform(child).unwrap();
+
+        let out = d.execute(Command::Delete { id: truss }).unwrap();
+        assert!(out.affected.contains(&truss) && out.affected.contains(&child));
+        assert!(d.scene.get(truss).is_none());
+        let detached = d.scene.get(child).unwrap();
+        assert_eq!(detached.parent, None);
+        assert!(detached.transform.position.abs_diff_eq(world_before.position, 1e-4));
+        assert!(detached.transform.rotation().dot(world_before.rotation()).abs() > 0.9999);
+        assert!(d.scene.validate_hierarchy().is_ok());
+
+        // Undo restores the parent, the child's parent link, and its exact local transform.
+        d.undo().unwrap();
+        assert_eq!(d.scene, before);
+
+        // Redo deletes the parent again cleanly.
+        d.redo().unwrap();
+        assert!(d.scene.get(truss).is_none());
+        assert_eq!(d.scene.get(child).unwrap().parent, None);
+        assert!(d.scene.get(child).unwrap().transform.position.abs_diff_eq(world_before.position, 1e-4));
     }
 }

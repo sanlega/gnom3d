@@ -451,16 +451,18 @@ pub fn checks(scene: &Scene) -> Vec<Check> {
     }
 
     // 4. Fixtures not hung near any structure (> 0.5 m from every structure bounding box).
+    let worlds = scene.world_transforms();
     let mut structure_parts: Vec<geometry::Part> = Vec::new();
     for obj in &scene.objects {
         if is_structure(&obj.kind) {
-            geometry::parts(scene, obj, &mut structure_parts);
+            let m = worlds.get(&obj.id).copied().unwrap_or(obj.transform).matrix();
+            geometry::parts_at(scene, obj, m, &mut structure_parts);
         }
     }
 
     for (obj, _) in scene.fixtures() {
-        let min_dist =
-            structure_parts.iter().map(|part| point_to_part_distance(obj.transform.position, part.matrix)).fold(f32::INFINITY, f32::min);
+        let pos = worlds.get(&obj.id).copied().unwrap_or(obj.transform).position;
+        let min_dist = structure_parts.iter().map(|part| point_to_part_distance(pos, part.matrix)).fold(f32::INFINITY, f32::min);
         if min_dist > FLOATING_THRESHOLD_M {
             let message = if min_dist.is_finite() {
                 format!("La luminaria «{}» está a {} m de la estructura más cercana (puede estar flotando).", obj.name, fmt_num(min_dist))
@@ -469,6 +471,11 @@ pub fn checks(scene: &Scene) -> Vec<Check> {
             };
             out.push(Check { severity: Severity::Aviso, message, objects: vec![obj.id] });
         }
+    }
+
+    // 4b. Hierarchy integrity (cycles or dangling parent links).
+    for issue in scene.hierarchy_issues() {
+        out.push(Check { severity: Severity::Error, message: format!("Error de jerarquía: {issue}."), objects: Vec::new() });
     }
 
     // 5. Universes in use.

@@ -775,11 +775,13 @@ impl Renderer {
         };
         self.instances.clear();
         self.instances.push(instance(&floor, 3.0, false));
+        let worlds = scene.world_transforms();
         let mut cylinders = Vec::new();
         let mut models: std::collections::BTreeMap<&str, Vec<Instance>> = Default::default();
         for o in scene.objects.iter().filter(|o| o.visible) {
             self.parts.clear();
-            geometry::parts(scene, o, &mut self.parts);
+            let world = worlds.get(&o.id).copied().unwrap_or(o.transform).matrix();
+            geometry::parts_at(scene, o, world, &mut self.parts);
             let selected = opts.selected.contains(&o.id);
             for p in &self.parts {
                 let kind = match p.surface {
@@ -792,7 +794,7 @@ impl Renderer {
                     (Primitive::Cylinder, _) => cylinders.push(instance(p, kind, selected)),
                     // The part is the bounding box; the mesh is already in object space.
                     (Primitive::Model, gnom3d_core::ObjectKind::Model { asset, .. }) => {
-                        let whole = Part { matrix: o.transform.matrix(), ..*p };
+                        let whole = Part { matrix: world, ..*p };
                         models.entry(asset).or_default().push(instance(&whole, kind, selected));
                     }
                     (Primitive::Model, _) => {}

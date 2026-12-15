@@ -5,7 +5,7 @@ use glam::{Quat, Vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::command::Command;
-use crate::scene::{ObjectId, ObjectKind, Scene, SceneObject};
+use crate::scene::{ObjectId, ObjectKind, Scene, SceneObject, Transform};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -29,38 +29,47 @@ fn movable<'a>(scene: &'a Scene, ids: &[ObjectId]) -> Result<Vec<&'a SceneObject
         .collect()
 }
 
-/// Put every object at the first one's coordinate on `axis`.
+fn to_local(o: &SceneObject, world: Transform, worlds: &std::collections::BTreeMap<ObjectId, Transform>) -> Transform {
+    match o.parent.and_then(|pid| worlds.get(&pid).copied()) {
+        Some(pw) => world.relative_to(pw),
+        None => world,
+    }
+}
+
+/// Put every object at the first one's world coordinate on `axis`.
 pub fn align(scene: &Scene, ids: &[ObjectId], axis: Axis) -> Result<Vec<Command>, String> {
     let objs = movable(scene, ids)?;
     let Some(reference) = objs.first() else { return Err("nothing to align".into()) };
-    let v = reference.transform.position[axis.index()];
+    let worlds = scene.world_transforms();
+    let v = worlds[&reference.id].position[axis.index()];
     Ok(objs
         .iter()
         .map(|o| {
-            let mut t = o.transform;
-            t.position[axis.index()] = v;
-            Command::SetTransform { id: o.id, transform: t }
+            let mut w = worlds[&o.id];
+            w.position[axis.index()] = v;
+            Command::SetTransform { id: o.id, transform: to_local(o, w, &worlds) }
         })
         .collect())
 }
 
-/// Space objects evenly on `axis` between the two outermost ones, keeping their order.
+/// Space objects evenly on `axis` in world space between the two outermost ones, keeping their order.
 pub fn distribute(scene: &Scene, ids: &[ObjectId], axis: Axis) -> Result<Vec<Command>, String> {
     let mut objs = movable(scene, ids)?;
     if objs.len() < 3 {
         return Err("distribute needs at least 3 unlocked objects".into());
     }
+    let worlds = scene.world_transforms();
     let k = axis.index();
-    objs.sort_by(|a, b| a.transform.position[k].total_cmp(&b.transform.position[k]));
-    let (lo, hi) = (objs[0].transform.position[k], objs[objs.len() - 1].transform.position[k]);
+    objs.sort_by(|a, b| worlds[&a.id].position[k].total_cmp(&worlds[&b.id].position[k]));
+    let (lo, hi) = (worlds[&objs[0].id].position[k], worlds[&objs[objs.len() - 1].id].position[k]);
     let step = (hi - lo) / (objs.len() - 1) as f32;
     Ok(objs
         .iter()
         .enumerate()
         .map(|(i, o)| {
-            let mut t = o.transform;
-            t.position[k] = lo + step * i as f32;
-            Command::SetTransform { id: o.id, transform: t }
+            let mut w = worlds[&o.id];
+            w.position[k] = lo + step * i as f32;
+            Command::SetTransform { id: o.id, transform: to_local(o, w, &worlds) }
         })
         .collect())
 }
@@ -75,16 +84,24 @@ pub fn array(scene: &Scene, ids: &[ObjectId], count: usize, offset: Vec3, rotate
     if !(offset.is_finite() && rotate_deg.is_finite() && center.is_finite()) {
         return Err("array parameters must be finite".into());
     }
+    let worlds = scene.world_transforms();
     let mut cmds = Vec::new();
     for src in ids.iter().map(|&id| scene.get(id).ok_or_else(|| format!("object {id} not found"))) {
         let src = src?;
+        let src_world = worlds[&src.id];
         for k in 1..count {
             let q = Quat::from_rotation_y((rotate_deg * k as f32).to_radians());
             let mut o = src.clone();
             o.id = ObjectId(0);
             o.name = format!("{} ({})", src.name, k + 1);
-            o.transform.position = center + q * (src.transform.position - center) + offset * k as f32;
-            o.transform.rotation_deg.y += rotate_deg * k as f32;
+            if src.parent.is_some() {
+                let pos = center + q * (src_world.position - center) + offset * k as f32;
+                let rot = q * src_world.rotation();
+                o.transform = to_local(src, Transform::from_rotation_translation(rot, pos), &worlds);
+            } else {
+                o.transform.position = center + q * (src.transform.position - center) + offset * k as f32;
+                o.transform.rotation_deg.y += rotate_deg * k as f32;
+            }
             if let ObjectKind::Fixture(f) = &mut o.kind {
                 f.patch = None;
             }

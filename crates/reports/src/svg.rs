@@ -2,7 +2,8 @@ use std::fmt::Write as _;
 
 use glam::{Mat4, Vec2, Vec3};
 use gnom3d_core::fixtures::{self, Body};
-use gnom3d_core::{Fixture, ObjectKind, Scene, SceneObject, geometry};
+use gnom3d_core::{Fixture, ObjectId, ObjectKind, Scene, SceneObject, Transform, geometry};
+use std::collections::BTreeMap;
 
 const SVG_WIDTH: f32 = 1600.0;
 const PAD_X: f32 = 64.0;
@@ -77,7 +78,7 @@ fn convex_hull_2d(pts: &[Vec2]) -> Vec<Vec2> {
     lower
 }
 
-fn scene_bounds_xz(scene: &Scene) -> (Vec2, Vec2) {
+fn scene_bounds_xz(scene: &Scene, worlds: &BTreeMap<ObjectId, Transform>) -> (Vec2, Vec2) {
     let mut lo = Vec2::splat(f32::INFINITY);
     let mut hi = Vec2::splat(f32::NEG_INFINITY);
     let mut include = |p: Vec2| {
@@ -89,9 +90,10 @@ fn scene_bounds_xz(scene: &Scene) -> (Vec2, Vec2) {
 
     let mut parts = Vec::new();
     for obj in &scene.objects {
-        include(Vec2::new(obj.transform.position.x, obj.transform.position.z));
+        let w = worlds.get(&obj.id).copied().unwrap_or(obj.transform);
+        include(Vec2::new(w.position.x, w.position.z));
         parts.clear();
-        geometry::parts(scene, obj, &mut parts);
+        geometry::parts_at(scene, obj, w.matrix(), &mut parts);
         for part in &parts {
             for c in part_corners_xz(part.matrix) {
                 include(c);
@@ -112,21 +114,22 @@ fn scene_bounds_xz(scene: &Scene) -> (Vec2, Vec2) {
     (Vec2::new(min_x, min_z), Vec2::new(max_x.max(min_x + 2.0), max_z.max(min_z + 2.0)))
 }
 
-fn fixture_heading_xz(obj: &SceneObject, f: &Fixture) -> Vec2 {
-    if let Some(beam) = geometry::fixture_beam(obj) {
+fn fixture_heading_xz(obj: &SceneObject, f: &Fixture, world: Transform) -> Vec2 {
+    let wm = world.matrix();
+    if let Some(beam) = geometry::fixture_beam_at(obj, wm) {
         let h = Vec2::new(beam.direction.x, beam.direction.z);
         if h.length_squared() > 0.0025 {
             return h.normalize();
         }
     }
-    let m = obj.transform.matrix() * Mat4::from_rotation_y(f.state.pan_deg.to_radians());
+    let m = wm * Mat4::from_rotation_y(f.state.pan_deg.to_radians());
     let fwd = m.transform_vector3(Vec3::Z);
     let h = Vec2::new(fwd.x, fwd.z);
     if h.length_squared() > 0.0025 { h.normalize() } else { Vec2::new(0.0, 1.0) }
 }
 
-fn camera_heading_xz(obj: &SceneObject) -> Vec2 {
-    let fwd = obj.transform.rotation() * (-Vec3::Z);
+fn camera_heading_xz(world: Transform) -> Vec2 {
+    let fwd = world.rotation() * (-Vec3::Z);
     let h = Vec2::new(fwd.x, fwd.z);
     if h.length_squared() > 0.0025 { h.normalize() } else { Vec2::new(0.0, -1.0) }
 }
@@ -151,7 +154,8 @@ fn choose_scale_bar_metres(px_per_m: f32) -> f32 {
 ///
 /// Coordinate convention: `+X` to the right, `+Z` down the page (downstage / audience).
 pub fn plot_svg(scene: &Scene) -> String {
-    let (min_w, max_w) = scene_bounds_xz(scene);
+    let worlds = scene.world_transforms();
+    let (min_w, max_w) = scene_bounds_xz(scene, &worlds);
     let world_w = (max_w.x - min_w.x).max(2.0);
     let world_h = (max_w.y - min_w.y).max(2.0);
 
@@ -244,8 +248,9 @@ pub fn plot_svg(scene: &Scene) -> String {
             ObjectKind::Model { .. } => (1.2, " stroke-dasharray=\"6,4\""),
             ObjectKind::Truss { .. } | ObjectKind::Fixture(_) | ObjectKind::Camera { .. } => continue,
         };
+        let wm = worlds.get(&obj.id).copied().unwrap_or(obj.transform).matrix();
         parts.clear();
-        geometry::parts(scene, obj, &mut parts);
+        geometry::parts_at(scene, obj, wm, &mut parts);
         for part in &parts {
             let hull = convex_hull_2d(&part_corners_xz(part.matrix));
             if hull.len() < 3 {
@@ -265,7 +270,7 @@ pub fn plot_svg(scene: &Scene) -> String {
             );
         }
         if let ObjectKind::Stage { depth, .. } = obj.kind {
-            let p = obj.transform.matrix().transform_point3(Vec3::new(0.0, 0.0, depth * 0.5));
+            let p = wm.transform_point3(Vec3::new(0.0, 0.0, depth * 0.5));
             let c = to_svg(Vec2::new(p.x, p.z));
             let label = escape_xml(&obj.name);
             let _ = writeln!(
@@ -282,7 +287,7 @@ pub fn plot_svg(scene: &Scene) -> String {
     let _ = writeln!(out, "  <g id=\"trusses\">");
     for obj in &scene.objects {
         let ObjectKind::Truss { length } = obj.kind else { continue };
-        let m = obj.transform.matrix();
+        let m = worlds.get(&obj.id).copied().unwrap_or(obj.transform).matrix();
         let p0 = m.transform_point3(Vec3::new(-length * 0.5, 0.0, 0.0));
         let p1 = m.transform_point3(Vec3::new(length * 0.5, 0.0, 0.0));
         let s0 = to_svg(Vec2::new(p0.x, p0.z));
@@ -312,13 +317,14 @@ pub fn plot_svg(scene: &Scene) -> String {
     // Layer 3: Fixtures as small circles or rectangles oriented by pan/rotation, labelled with name + DMX address.
     let _ = writeln!(out, "  <g id=\"fixtures\">");
     for (obj, f) in scene.fixtures() {
-        let c = to_svg(Vec2::new(obj.transform.position.x, obj.transform.position.z));
-        let dir = fixture_heading_xz(obj, f);
+        let w = worlds.get(&obj.id).copied().unwrap_or(obj.transform);
+        let c = to_svg(Vec2::new(w.position.x, w.position.z));
+        let dir = fixture_heading_xz(obj, f, w);
         let body = fixtures::find(&f.type_id).map(|t| t.body);
 
         match body {
             Some(Body::Bar { length, width, .. }) => {
-                let m = obj.transform.matrix();
+                let m = w.matrix();
                 let hx = m.transform_vector3(Vec3::X * (length * 0.5));
                 let hz = m.transform_vector3(Vec3::Z * (width * 0.5));
                 let ax = Vec2::new(hx.x, hx.z) * px_per_m;
@@ -401,8 +407,9 @@ pub fn plot_svg(scene: &Scene) -> String {
         if !matches!(obj.kind, ObjectKind::Camera { .. }) {
             continue;
         }
-        let c = to_svg(Vec2::new(obj.transform.position.x, obj.transform.position.z));
-        let dir = camera_heading_xz(obj);
+        let w = worlds.get(&obj.id).copied().unwrap_or(obj.transform);
+        let c = to_svg(Vec2::new(w.position.x, w.position.z));
+        let dir = camera_heading_xz(w);
         let perp = Vec2::new(-dir.y, dir.x);
         let tip = c + dir * 13.0;
         let back_l = c - dir * 8.0 + perp * 8.0;
