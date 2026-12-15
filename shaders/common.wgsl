@@ -10,7 +10,7 @@ struct Globals {
     viewport: vec4<f32>, // width, height, 1/width, 1/height (internal render resolution)
     atmos: vec4<f32>,    // extinction σt (1/m), Henyey-Greenstein g, scattering albedo, -
     params: vec4<f32>,   // ambient work light (lux), exposure, volumetric samples, frame index
-    counts: vec4<u32>,   // light count, grid on, -, -
+    counts: vec4<u32>,   // light count, grid on, beam (haze) light count, -
 };
 
 struct Light {

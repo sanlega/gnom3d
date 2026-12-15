@@ -77,8 +77,11 @@ pub struct RenderOptions {
     pub quality: Quality,
     /// Multiplier from scene radiance to display value.
     pub exposure: f32,
-    /// Hemispherical work light, in lux.
+    /// Hemispherical fill, in lux (keeps geometry readable in a blackout).
     pub ambient_lux: f32,
+    /// Work light: a wide white downlight at this position. It lights surfaces with real falloff
+    /// but is kept out of the haze pass, like house lights rigged above the stage.
+    pub work_light: Option<glam::Vec3>,
     pub grid: bool,
     /// Objects drawn with the selection tint.
     pub selected: Vec<ObjectId>,
@@ -93,6 +96,7 @@ impl Default for RenderOptions {
             quality: Quality::Medium,
             exposure: 0.02,
             ambient_lux: 3.0,
+            work_light: None,
             grid: true,
             selected: Vec::new(),
             frame: 0,
@@ -179,6 +183,8 @@ pub struct Renderer {
     model_batches: Vec<(String, std::ops::Range<u32>)>,
     model_meshes: std::collections::HashMap<String, mesh::GpuMesh>,
     lights: Vec<GpuLight>,
+    /// Lights[..beam_lights] are show fixtures (also scattered in haze); the rest are work lights.
+    beam_lights: u32,
     pub adapter_info: Option<wgpu::AdapterInfo>,
 }
 
@@ -368,6 +374,7 @@ impl Renderer {
             model_batches: Vec::new(),
             model_meshes: Default::default(),
             lights: Vec::new(),
+            beam_lights: 0,
             adapter_info: None,
         }
     }
@@ -515,6 +522,18 @@ impl Renderer {
                 cone: [e.beam_half_rad, 0.0, 0.0, 0.0],
             });
         }
+        self.beam_lights = self.lights.len() as u32;
+        if let Some(p) = opts.work_light {
+            // ~940 lux on the floor 8 m below: bright enough to work, below show levels.
+            let (half, cd) = (45f32.to_radians(), 60_000.0);
+            let c = glam::Vec3::from(photometry::cct_to_rgb(4000.0)) * cd;
+            self.lights.push(GpuLight {
+                pos: [p.x, p.y, p.z, 300.0],
+                dir: [0.0, -1.0, 0.0, (half * CUTOFF_TO_BEAM).min(85f32.to_radians()).cos()],
+                color: [c.x, c.y, c.z, 0.0],
+                cone: [half, 0.0, 0.0, 0.0],
+            });
+        }
     }
 
     /// Render `scene` into the internal output texture and submit the GPU work.
@@ -547,7 +566,7 @@ impl Renderer {
             viewport: [w as f32, h as f32, 1.0 / w as f32, 1.0 / h as f32],
             atmos: [scene.atmosphere.density, scene.atmosphere.anisotropy, 1.0, 0.0],
             params: [opts.ambient_lux, opts.exposure, opts.quality.volume_samples() as f32, opts.frame as f32],
-            counts: [self.lights.len() as u32, opts.grid as u32, 0, 0],
+            counts: [self.lights.len() as u32, opts.grid as u32, self.beam_lights, 0],
         };
         self.queue.write_buffer(&self.globals_buf, 0, bytemuck::bytes_of(&globals));
 
@@ -555,7 +574,7 @@ impl Renderer {
         let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame") });
         let mut stats = FrameStats {
             fixtures: scene.fixtures().count() as u32,
-            active_lights: self.lights.len() as u32,
+            active_lights: self.beam_lights,
             instances: self.instances.len() as u32,
             internal_width: w,
             internal_height: h,
@@ -599,7 +618,7 @@ impl Renderer {
                 stats.draw_calls += 1;
             }
         }
-        if scene.atmosphere.density > 0.0 && !self.lights.is_empty() {
+        if scene.atmosphere.density > 0.0 && self.beam_lights > 0 {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("volume"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -727,6 +746,34 @@ mod tests {
         let (dark, s) = r.capture(&scene, &cam, &opts).unwrap();
         assert_eq!(s.active_lights, 0);
         assert!(mean_luma(&dark) < clear, "blackout must be darker");
+    }
+
+    #[test]
+    fn work_light_lights_surfaces_not_haze() {
+        let mut r = match Renderer::headless() {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("SKIPPED: {e}");
+                return;
+            }
+        };
+        let mut scene = gnom3d_core::templates::concert(12);
+        let cam = Camera::default();
+        let off = RenderOptions { width: 160, height: 90, ..Default::default() };
+        let on = RenderOptions { work_light: Some(glam::Vec3::new(0.0, 9.0, 0.0)), ..off.clone() };
+        let (lit, s) = r.capture(&scene, &cam, &on).unwrap();
+        assert_eq!(s.active_lights, 20, "the work light is not a show fixture");
+        assert!(mean_luma(&lit) > mean_luma(&r.capture(&scene, &cam, &off).unwrap().0) + 1.0, "work light must brighten the stage");
+        // With the show dark, haze must not add light from the work light.
+        for o in &mut scene.objects {
+            if let gnom3d_core::ObjectKind::Fixture(f) = &mut o.kind {
+                f.state.dimmer = 0.0;
+            }
+        }
+        let hazy = mean_luma(&r.capture(&scene, &cam, &on).unwrap().0);
+        scene.atmosphere.density = 0.0;
+        let clear = mean_luma(&r.capture(&scene, &cam, &on).unwrap().0);
+        assert!(hazy <= clear + 0.5, "work light must not glow in haze: {hazy} vs {clear}");
     }
 
     #[test]

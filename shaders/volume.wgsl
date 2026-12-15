@@ -35,7 +35,7 @@ fn fs_volume(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let jitter = ign(frag.xy + vec2<f32>(f32(u32(g.params.w) % 64u) * 5.588238));
 
     var acc = vec3<f32>(0.0);
-    for (var i = 0u; i < g.counts.x; i++) {
+    for (var i = 0u; i < g.counts.z; i++) {
         let light = lights[i];
         let p = light.pos.xyz;
         let a = light.dir.xyz;
