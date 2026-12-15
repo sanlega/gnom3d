@@ -288,6 +288,13 @@ const TOOLS: &[Tool] = &[
         schema: || obj(json!({ "density": {"type": "number"}, "anisotropy": {"type": "number"} }), &[]),
     },
     Tool {
+        name: "fixture_type_import_gdtf",
+        description: "Import a GDTF fixture file (.gdtf, inside the allowed root) as a fixture type embedded in the project. Pan, tilt, dimmer, RGB(W), zoom and frost are simulated; other attributes keep their DMX slots and are listed in warnings. The file is untrusted data and validated. Returns the new type_id for fixture_add.",
+        read_only: false,
+        destructive: false,
+        schema: || obj(json!({ "path": {"type": "string"} }), &["path"]),
+    },
+    Tool {
         name: "scene_import_model",
         description: "Import a binary glTF (.glb, inside the allowed root) as a model object. The mesh is embedded in the project; re-importing the same file reuses it. Geometry only (no materials/textures); the file is treated as untrusted data and validated.",
         read_only: false,
@@ -719,6 +726,15 @@ fn run(s: &mut Server, name: &str, a: &Value) -> ToolResult {
                 "uniformity_min_avg": if avg > 0.0 { min / avg } else { 0.0 },
                 "model": "direct light only, analytic beam profile, no occlusion; fixture photometry is estimated unless data_source says otherwise",
             }))
+        }
+        "fixture_type_import_gdtf" => {
+            let path = s.resolve(&req::<String>(a, "path")?, "gdtf")?;
+            let bytes = std::fs::read(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+            let (cmd, type_id, warnings) = gnom3d_gdtf::import_command(&bytes)?;
+            let mut out = exec(s, cmd)?;
+            out["type_id"] = json!(type_id);
+            out["not_simulated"] = json!(warnings);
+            Ok(out)
         }
         "scene_import_model" => {
             let path = s.resolve(&req::<String>(a, "path")?, "glb")?;

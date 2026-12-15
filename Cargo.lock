@@ -1176,6 +1176,7 @@ dependencies = [
  "glam",
  "gnom3d-artnet",
  "gnom3d-core",
+ "gnom3d-gdtf",
  "gnom3d-mcp",
  "gnom3d-renderer",
  "rfd",
@@ -1195,6 +1196,7 @@ dependencies = [
  "glam",
  "gnom3d-artnet",
  "gnom3d-core",
+ "gnom3d-gdtf",
  "gnom3d-renderer",
  "gnom3d-reports",
  "serde_json",
@@ -1214,6 +1216,7 @@ dependencies = [
 name = "gnom3d-gdtf"
 version = "0.4.0"
 dependencies = [
+ "gnom3d-core",
  "roxmltree",
  "serde",
  "zip",
@@ -1225,6 +1228,7 @@ version = "0.4.0"
 dependencies = [
  "glam",
  "gnom3d-core",
+ "gnom3d-gdtf",
  "gnom3d-renderer",
  "image",
  "serde",

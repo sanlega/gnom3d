@@ -19,6 +19,7 @@ USAGE:
   gnom3d-cli bench [--fixtures 100,500] [--frames N] [--width W] [--height H] [--quality Q]
   gnom3d-cli artnet-test <file.g3d> [--sacn] [--target 127.0.0.1:6454|5568] [--seconds S]
   gnom3d-cli report <file.g3d> <out_dir>
+  gnom3d-cli import-gdtf <file.g3d> <fixture.gdtf>
 
 Quality: ultra_low | low | medium | high | ultra";
 
@@ -69,6 +70,20 @@ fn run(args: &[String]) -> Result<(), String> {
             let name = flag(args, "--name").unwrap_or("Untitled show");
             project::save(Path::new(path), &ProjectFile::new(name, scene))?;
             println!("created {path}");
+            Ok(())
+        }
+        Some("import-gdtf") => {
+            let path = Path::new(positional(args, 1)?);
+            let p = project::load(path)?;
+            let bytes = std::fs::read(positional(args, 2)?).map_err(|e| e.to_string())?;
+            let (cmd, id, warnings) = gnom3d_gdtf::import_command(&bytes)?;
+            let mut doc = gnom3d_core::Document::new(p.scene);
+            doc.execute(cmd).map_err(|e| e.to_string())?;
+            project::save(path, &ProjectFile::new(p.name, doc.scene))?;
+            println!("imported {id}");
+            for w in warnings {
+                println!("  {w}");
+            }
             Ok(())
         }
         Some("info") => {

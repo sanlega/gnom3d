@@ -37,7 +37,18 @@
 //!   no filesystem paths are accessed or traversed.
 //! - XML DTD processing is disabled (preventing entity-expansion attacks).
 
+mod convert;
 mod dmx;
+
+pub use convert::to_fixture_type;
+
+/// Reads a `.gdtf` file and returns the command that embeds its type in a show, the type id and
+/// what was not simulated.
+pub fn import_command(bytes: &[u8]) -> Result<(gnom3d_core::Command, String, Vec<String>), String> {
+    let (t, warnings) = to_fixture_type(&read_gdtf(bytes)?)?;
+    let id = t.id.clone();
+    Ok((gnom3d_core::Command::SetFixtureType { id: id.clone(), fixture_type: Some(Box::new(t)) }, id, warnings))
+}
 
 use std::io::{Cursor, Read};
 

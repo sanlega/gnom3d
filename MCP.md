@@ -36,10 +36,11 @@ Nombres `area_accion` (los clientes rechazan puntos). Todas devuelven `structure
 | camera.create | `camera_create` (cámara persistente en la escena) |
 | scene.align / distribute / create_array | `scene_arrange` (align, distribute), `scene_array` (lineal o circular) |
 | import de modelos | `scene_import_model` (`.glb` dentro de la raíz; geometría embebida y validada) |
+| fixture.import_gdtf | `fixture_type_import_gdtf` (`.gdtf` dentro de la raíz; devuelve `type_id` y lo no simulado) |
 
 **No implementadas todavía** (ver ROADMAP.md): project.list/snapshot/restore/export/get_statistics,
 scene.group/find/get_bounds, venue.* (paredes, gradas, escaleras, import de planos,
-colisiones), fixture.import_gdtf/replace/create_group, lighting.analyse_coverage/heatmap,
+colisiones), fixture.replace/create_group, lighting.analyse_coverage/heatmap,
 atmosphere volúmenes locales y airflow, audio.*, video.*, show.*, camera.set/list,
 render.export_video/set_quality global, rider.*, report.*.
 

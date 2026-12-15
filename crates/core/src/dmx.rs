@@ -160,6 +160,7 @@ fn attr_to_normalized(t: &FixtureType, s: &FixtureState, attr: Attribute, white:
         Attribute::Blue => s.color[2] - white,
         Attribute::White => white,
         Attribute::Zoom => lerp_inv(s.zoom_deg, t.beam_angle_deg),
+        Attribute::Other => 0.0,
     }
 }
 
@@ -229,6 +230,7 @@ pub fn decode_into(scene: &mut Scene, universes: &Universes) {
                 Attribute::Blue => s.color[2] = n,
                 Attribute::White => white = n,
                 Attribute::Zoom => s.zoom_deg = lerp(t.beam_angle_deg),
+                Attribute::Other => {}
             }
             ch += if c.fine { 2 } else { 1 };
         }

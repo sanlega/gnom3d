@@ -469,6 +469,24 @@ impl App {
         }
     }
 
+    fn import_gdtf_dialog(&mut self) {
+        let Some(p) = rfd::FileDialog::new().add_filter("GDTF", &["gdtf"]).pick_file() else { return };
+        match std::fs::read(&p).map_err(|e| e.to_string()).and_then(|b| gnom3d_gdtf::import_command(&b)) {
+            Ok((cmd, id, warnings)) => {
+                if self.exec(cmd).is_some() {
+                    let model = fixtures::find(&id).map_or(id.clone(), |t| t.model.clone());
+                    self.library_filter = model.clone();
+                    self.lib_filter = library::Filter::All;
+                    self.status = match warnings.first() {
+                        Some(w) => format!("Aviso: importado {model}. {w}"),
+                        None => format!("Importado {model}"),
+                    };
+                }
+            }
+            Err(e) => self.status = format!("Error: no se pudo importar el GDTF: {e}"),
+        }
+    }
+
     fn request(&mut self, action: Pending) {
         if self.mcp.session.is_dirty() {
             self.pending = Some(action);
@@ -545,6 +563,9 @@ impl App {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("Importar GLB…").clicked() {
                     self.import_dialog();
+                }
+                if ui.button("Importar GDTF…").on_hover_text("Añadir un foco real desde su archivo GDTF").clicked() {
+                    self.import_gdtf_dialog();
                 }
             });
         });

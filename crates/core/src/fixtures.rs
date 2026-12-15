@@ -24,6 +24,9 @@ pub enum Attribute {
     Gobo,
     GoboRotation,
     Prism,
+    /// A channel the fixture has but GNOM3D does not simulate (imported types): it keeps its slot
+    /// in the footprint, sends 0 and is ignored on input.
+    Other,
 }
 
 /// Generic optics shared by the built-in types (engineering estimates, like the rest of their data).
