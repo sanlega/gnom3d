@@ -36,6 +36,7 @@ Nombres `area_accion` (los clientes rechazan puntos). Todas devuelven `structure
 | camera.create | `camera_create` (cámara persistente en la escena) |
 | scene.align / distribute / create_array | `scene_arrange` (align, distribute), `scene_array` (lineal o circular) |
 | import de modelos | `scene_import_model` (`.glb` dentro de la raíz; geometría embebida y validada) |
+| informes | `report_get` (rider, patch CSV, plano SVG, comprobaciones), `report_export` (`.md`/`.csv`/`.svg` dentro de la raíz) |
 | MVR | `scene_import_mvr`, `project_export_mvr` (`.mvr` dentro de la raíz; sobrescribir pide `confirm:true`) |
 | fixture.import_gdtf | `fixture_type_import_gdtf` (`.gdtf` dentro de la raíz; devuelve `type_id` y lo no simulado) |
 
@@ -43,7 +44,7 @@ Nombres `area_accion` (los clientes rechazan puntos). Todas devuelven `structure
 scene.group/find/get_bounds, venue.* (paredes, gradas, escaleras, import de planos,
 colisiones), fixture.replace/create_group, lighting.analyse_coverage/heatmap,
 atmosphere volúmenes locales y airflow, audio.*, video.*, show.*, camera.set/list,
-render.export_video/set_quality global, rider.*, report.*.
+render.export_video/set_quality global.
 
 ## Recursos
 

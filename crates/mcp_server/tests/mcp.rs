@@ -239,3 +239,28 @@ fn streamable_http_roundtrip() {
     let r = post(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#, Some("https://evil.example"));
     assert!(r.starts_with("HTTP/1.1 403"), "{r}");
 }
+
+#[test]
+fn reports_mvr_and_gdtf_stay_inside_the_root() {
+    let root = temp_root("reports");
+    let mut s = server(root.clone(), false);
+    ok(&mut s, "project_create", json!({ "name": "R", "template": "club" }));
+    let rider = ok(&mut s, "report_get", json!({ "kind": "rider" }));
+    assert!(rider["markdown"].as_str().unwrap().contains("Rider"));
+    assert!(ok(&mut s, "report_get", json!({ "kind": "checks" }))["checks"].is_array());
+    ok(&mut s, "report_export", json!({ "path": "plot.svg" }));
+    assert!(std::fs::read_to_string(root.join("plot.svg")).unwrap().contains("<svg"));
+    assert_eq!(call(&mut s, "report_export", json!({ "path": "plot.svg" }))["isError"], true, "overwrite needs confirm");
+    assert_eq!(call(&mut s, "report_export", json!({ "path": "../escape.md" }))["isError"], true);
+    assert_eq!(call(&mut s, "report_export", json!({ "path": "x.exe" }))["isError"], true);
+    // MVR out and back in doubles the fixtures, in one undo step.
+    ok(&mut s, "project_export_mvr", json!({ "path": "club.mvr" }));
+    let before = ok(&mut s, "project_get_info", json!({}))["objects"].as_u64().unwrap();
+    ok(&mut s, "scene_import_mvr", json!({ "path": "club.mvr" }));
+    let after = ok(&mut s, "project_get_info", json!({}))["objects"].as_u64().unwrap();
+    assert_eq!(after, before * 2);
+    assert_eq!(call(&mut s, "fixture_type_import_gdtf", json!({ "path": "missing.gdtf" }))["isError"], true);
+    let mut ro = server(root.clone(), true);
+    assert_eq!(call(&mut ro, "report_export", json!({ "path": "ro.md" }))["isError"], true, "read-only refuses writes");
+    std::fs::remove_dir_all(root).ok();
+}

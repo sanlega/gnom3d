@@ -295,6 +295,20 @@ const TOOLS: &[Tool] = &[
         schema: || obj(json!({ "path": {"type": "string"} }), &["path"]),
     },
     Tool {
+        name: "report_get",
+        description: "Technical reports of the open project. kind 'rider' (Markdown: equipment, power, weight, patch, checks), 'patch_csv', 'plot_svg' (top view) or 'checks' (structured findings: patch conflicts, unpatched or floating fixtures, estimated data). Estimated figures are always marked as such.",
+        read_only: true,
+        destructive: false,
+        schema: || obj(json!({ "kind": {"enum": ["rider", "patch_csv", "plot_svg", "checks"]} }), &["kind"]),
+    },
+    Tool {
+        name: "report_export",
+        description: "Write a report file inside the allowed root: .md writes the rider, .csv the patch sheet, .svg the top-view plot. Requires confirm:true to overwrite an existing file.",
+        read_only: false,
+        destructive: false,
+        schema: || obj(json!({ "path": {"type": "string"}, "confirm": {"type": "boolean"} }), &["path"]),
+    },
+    Tool {
         name: "scene_import_mvr",
         description: "Add the contents of an MVR file (.mvr, inside the allowed root) to the open project: fixtures with their patch, trusses and objects, plus the fixture types of its embedded GDTF files. Untrusted data, validated. One undo step.",
         read_only: false,
@@ -749,6 +763,33 @@ fn run(s: &mut Server, name: &str, a: &Value) -> ToolResult {
             out["type_id"] = json!(type_id);
             out["not_simulated"] = json!(warnings);
             Ok(out)
+        }
+        "report_get" => {
+            let sc = &s.session.doc.scene;
+            Ok(match req::<String>(a, "kind")?.as_str() {
+                "rider" => json!({ "markdown": gnom3d_reports::rider_markdown(&s.session.name, sc) }),
+                "patch_csv" => json!({ "csv": gnom3d_reports::patch_csv(sc) }),
+                "plot_svg" => json!({ "svg": gnom3d_reports::plot_svg(sc) }),
+                "checks" => json!({ "checks": gnom3d_reports::checks(sc) }),
+                k => return Err(format!("unknown report kind '{k}'")),
+            })
+        }
+        "report_export" => {
+            let raw: String = req(a, "path")?;
+            let ext = std::path::Path::new(&raw).extension().and_then(|e| e.to_str()).unwrap_or_default().to_owned();
+            let path = s.resolve(&raw, &ext)?;
+            let sc = &s.session.doc.scene;
+            let text = match ext.as_str() {
+                "md" => gnom3d_reports::rider_markdown(&s.session.name, sc),
+                "csv" => gnom3d_reports::patch_csv(sc),
+                "svg" => gnom3d_reports::plot_svg(sc),
+                _ => return Err("path must end in .md, .csv or .svg".into()),
+            };
+            if path.exists() && opt::<bool>(a, "confirm")? != Some(true) {
+                return Err(format!("{} exists; pass confirm:true to overwrite it", path.display()));
+            }
+            std::fs::write(&path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+            Ok(json!({ "status": "ok", "path": path }))
         }
         "scene_import_mvr" => {
             let path = s.resolve(&req::<String>(a, "path")?, "mvr")?;

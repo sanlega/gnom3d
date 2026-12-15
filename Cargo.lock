@@ -1233,6 +1233,7 @@ dependencies = [
  "gnom3d-gdtf",
  "gnom3d-mvr",
  "gnom3d-renderer",
+ "gnom3d-reports",
  "image",
  "serde",
  "serde_json",
