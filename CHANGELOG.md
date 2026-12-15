@@ -7,7 +7,8 @@
   con menús, espacios de trabajo (1–4), nombre del proyecto e insignia SIMULACIÓN; inspector por
   secciones plegables con valores en % y unidades; panel de patch con monitor DMX en 000–255;
   barra de estado coloreada. Los atajos ya no se bloquean tras pulsar un botón (solo al escribir);
-  Esc cierra la Biblioteca.
+  Esc cierra la Biblioteca, que ahora se puede mover y redimensionar (antes crecía sola hasta
+  ocupar la pantalla).
 
 - Biblioteca (tecla L): ventana con miniaturas 3D reales de cada foco, estructura y modelo importado,
   vista previa 3D giratoria con el haz en niebla, especificaciones y una acción principal: «Añadir a

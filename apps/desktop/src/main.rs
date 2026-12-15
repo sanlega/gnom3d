@@ -525,28 +525,31 @@ impl App {
         if self.lib_selected.as_ref().is_none_or(|s| !items.contains(s)) {
             self.lib_selected = items.first().cloned();
         }
-        let detail_w = 380.0;
-        let h = ui.available_height();
-        ui.horizontal_top(|ui| {
-            let grid_w = (ui.available_width() - detail_w - 20.0).max(200.0);
-            ui.allocate_ui_with_layout(egui::vec2(grid_w, h), egui::Layout::top_down(egui::Align::Min), |ui| {
-                egui::ScrollArea::vertical().id_salt("lib-grid").auto_shrink([false, false]).show(ui, |ui| {
-                    ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
-                    ui.horizontal_wrapped(|ui| {
-                        for item in &items {
-                            self.library_card(ui, item);
-                        }
-                    });
-                    if items.is_empty() {
-                        theme::empty(ui, "Nada coincide", "Prueba con otra palabra o cambia el filtro.");
-                    }
-                });
+        // Split the space left in the window into two fixed rects. Child UIs do not allocate in the
+        // parent, so the content can never push the window bigger: it stays movable and resizable.
+        let full = ui.available_rect_before_wrap();
+        ui.allocate_rect(full, Sense::hover());
+        let detail_w = 380.0_f32.min(full.width() * 0.45);
+        let split = full.right() - detail_w;
+        let grid = egui::Rect::from_min_max(full.min, egui::pos2(split - 12.0, full.bottom()));
+        let detail = egui::Rect::from_min_max(egui::pos2(split, full.top()), full.max);
+        ui.painter().vline(split - 6.0, full.y_range(), egui::Stroke::new(1.0, theme::BORDER));
+        let mut gui = ui.new_child(egui::UiBuilder::new().max_rect(grid));
+        gui.set_clip_rect(grid.intersect(ui.clip_rect()));
+        egui::ScrollArea::vertical().id_salt("lib-grid").auto_shrink([false, false]).show(&mut gui, |ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
+            ui.horizontal_wrapped(|ui| {
+                for item in &items {
+                    self.library_card(ui, item);
+                }
             });
-            ui.separator();
-            ui.allocate_ui_with_layout(egui::vec2(detail_w, h), egui::Layout::top_down(egui::Align::Min), |ui| {
-                egui::ScrollArea::vertical().id_salt("lib-detail").show(ui, |ui| self.library_detail(ui));
-            });
+            if items.is_empty() {
+                theme::empty(ui, "Nada coincide", "Prueba con otra palabra o cambia el filtro.");
+            }
         });
+        let mut dui = ui.new_child(egui::UiBuilder::new().max_rect(detail).layout(egui::Layout::top_down(egui::Align::Min)));
+        dui.set_clip_rect(detail.intersect(ui.clip_rect()));
+        egui::ScrollArea::vertical().id_salt("lib-detail").auto_shrink([false, false]).show(&mut dui, |ui| self.library_detail(ui));
     }
 
     fn library_card(&mut self, ui: &mut egui::Ui, item: &library::Item) {
