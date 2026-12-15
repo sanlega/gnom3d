@@ -13,7 +13,7 @@ Servidor Model Context Protocol del núcleo GNOM3D. Versiones negociadas: 2025-1
 
 Endpoint HTTP: `POST /mcp` (JSON-RPC, respuesta `application/json`; notificaciones → 202).
 
-## Herramientas (30)
+## Herramientas (41)
 
 Nombres `area_accion` (los clientes rechazan puntos). Todas devuelven `structuredContent` con
 `status`, `affected`, `warnings`, `undo_available`, `transaction` cuando modifican.
@@ -21,7 +21,8 @@ Nombres `area_accion` (los clientes rechazan puntos). Todas devuelven `structure
 | Enunciado | Implementado |
 |---|---|
 | project.create / open / save / get_info / validate | `project_create`, `project_open`, `project_save`, `project_get_info`, `project_validate` |
-| scene.list_objects / get_object / create_object / update_object | `scene_list_objects` (paginado, filtros), `scene_get_object`, `scene_create_object`, `scene_update_object` |
+| scene.list_objects / get_object / create_object / update_object | `scene_list_objects` (paginado, filtros, incluye `parent` y posición mundial), `scene_get_object`, `scene_create_object`, `scene_update_object` |
+| scene.set_parent | `scene_set_parent` (colgar de un padre o soltar con `parent:null`; `keep_world:true` por defecto, rechaza ciclos) |
 | scene.delete_object | `scene_delete_objects` (requiere `confirm:true`) |
 | scene.duplicate_object / create_array | `scene_duplicate_object` (count + offset = array lineal) |
 | scene.batch_execute / undo / redo | `scene_batch_execute` (atómico), `scene_undo`, `scene_redo` |

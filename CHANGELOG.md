@@ -2,6 +2,12 @@
 
 ## Sin publicar
 
+- Jerarquías de objetos (padre/hijo): cualquier objeto puede colgar de otro (`parent`, compatible con
+  `.g3d` anteriores) para que los focos colgados en un truss se muevan y giren con él. Comando
+  `SetParent` con deshacer y protección frente a ciclos; borrar un padre conserva la posición mundial
+  de sus hijos y deshacer restaura el vínculo. Las plantillas cuelgan sus focos en los trusses que
+  les corresponden, el explorador muestra los hijos sangrados bajo su padre, el inspector añade el
+  selector «Colgar de» y MCP expone `scene_set_parent` (y `parent`/`world_position` en listados).
 - Entrada DMX: varias fuentes en el mismo universo se mezclan HTP (por defecto) o LTP, siempre dentro
   de la prioridad más alta; como mucho 8 fuentes por universo. Al perder la señal se mantiene el
   último look, igual que un nodo DMX-GNOME; «Soltar el último look» vuelve al estado del show.
