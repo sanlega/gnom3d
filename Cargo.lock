@@ -1325,6 +1325,7 @@ dependencies = [
  "gnom3d-mcp",
  "gnom3d-mvr",
  "gnom3d-renderer",
+ "gnom3d-reports",
  "rfd",
 ]
 

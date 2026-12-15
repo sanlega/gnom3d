@@ -58,6 +58,10 @@ render.export_video/set_quality global.
 
 `design_stage(width, depth, moving_heads)`: flujo guiado con transacción y verificación visual.
 
+`review_show()`: revisión como un jefe de eléctricos: comprobaciones, corrección en una transacción, cargas por truss (solo datos, nunca «seguro») y capturas.
+
+`show_paperwork(folder)`: rider, hoja de patch, planta y alzado frontal (`report_export` con `view: "front"`).
+
 ## Seguridad
 
 - Rutas: solo dentro de `--root` (se canonicaliza el directorio; `..` fuera de la raíz se rechaza);

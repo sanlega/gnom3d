@@ -28,7 +28,8 @@ fn bounded(s: &str, max: usize) -> String {
 
 /// Node from one resolved answer; `None` without an IPv4 address.
 pub fn node_from(fullname: &str, host: &str, ips: impl IntoIterator<Item = Ipv4Addr>, version: Option<&str>) -> Option<MdnsNode> {
-    let ip = ips.into_iter().min()?;
+    // A spoofed answer must not point the status read or the browser at this machine or a group.
+    let ip = ips.into_iter().filter(|ip| !(ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() || ip.is_broadcast())).min()?;
     let name = fullname.strip_suffix(SERVICE).unwrap_or(fullname).trim_end_matches('.');
     Some(MdnsNode {
         name: bounded(name, 63),
@@ -78,6 +79,8 @@ mod tests {
             }
         );
         assert!(node_from("x._dmxgnome._tcp.local.", "x.local.", [], None).is_none(), "no IPv4, no node");
+        let odd = [Ipv4Addr::LOCALHOST, Ipv4Addr::UNSPECIFIED, Ipv4Addr::BROADCAST, Ipv4Addr::new(224, 0, 0, 251)];
+        assert!(node_from("x._dmxgnome._tcp.local.", "x.local.", odd, None).is_none(), "loopback and groups are ignored");
         let long = node_from(&"\u{7}a".repeat(500), "h", ips, Some(&"9".repeat(100))).unwrap();
         assert_eq!((long.name.chars().count(), long.version.len()), (63, 32));
         assert!(!long.name.contains('\u{7}'));

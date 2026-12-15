@@ -12,11 +12,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use glam::{Mat4, Vec3};
 use gnom3d_core::dmx::{self, DmxAddress, PatchIssue};
 use gnom3d_core::fixtures::{self, DataSource};
-use gnom3d_core::{ObjectId, ObjectKind, Scene, geometry};
+use gnom3d_core::{ObjectId, ObjectKind, Scene, SceneObject, geometry};
 use serde::Serialize;
 
 pub use markdown::{patch_csv, rider_markdown};
-pub use svg::plot_svg;
+pub use svg::{PlotView, plot_svg, plot_svg_view};
 
 const FLOATING_THRESHOLD_M: f32 = 0.5;
 const PHASE_VOLTAGE_V: f32 = 230.0;
@@ -593,6 +593,55 @@ pub fn checks(scene: &Scene) -> Vec<Check> {
         out.push(Check { severity: Severity::Info, message: msg, objects: Vec::new() });
     }
 
+    // 5b. Other DMX equipment without a patch: it shows nothing from the console.
+    let idle: Vec<&SceneObject> = scene
+        .objects
+        .iter()
+        .filter(|o| matches!(o.kind, ObjectKind::HazeMachine { patch: None, .. } | ObjectKind::LedScreen { patch: None, .. }))
+        .collect();
+    if !idle.is_empty() {
+        let names: Vec<&str> = idle.iter().take(8).map(|o| o.name.as_str()).collect();
+        let suffix = if idle.len() > 8 { format!(" y {} más", idle.len() - 8) } else { String::new() };
+        out.push(Check {
+            severity: Severity::Aviso,
+            message: format!("Pantallas LED o máquinas sin parchear (no siguen a la consola): {}{suffix}.", names.join(", ")),
+            objects: idle.iter().map(|o| o.id).collect(),
+        });
+    }
+
+    // 5c. Weight hung on each truss (fixtures whose nearest truss ancestor it is). Data only: the
+    // allowed load depends on the truss model and span, which GNOM3D does not know.
+    let mut loads: BTreeMap<ObjectId, (usize, f32, bool)> = BTreeMap::new();
+    for (obj, f) in scene.fixtures() {
+        let mut up = obj.parent;
+        while let Some(p) = up.and_then(|id| scene.get(id)) {
+            if matches!(p.kind, ObjectKind::Truss { .. }) {
+                let e = loads.entry(p.id).or_default();
+                e.0 += 1;
+                if let Some(t) = fixtures::find(&f.type_id) {
+                    e.1 += t.weight_kg;
+                    e.2 |= t.data_source == DataSource::Estimated;
+                }
+                break;
+            }
+            up = p.parent;
+        }
+    }
+    for (id, (count, kg, estimated)) in loads {
+        let Some(ObjectKind::Truss { length }) = scene.get(id).map(|o| &o.kind) else { continue };
+        let source = if estimated { "pesos estimados" } else { "pesos de biblioteca" };
+        out.push(Check {
+            severity: Severity::Info,
+            message: format!(
+                "Carga colgada en «{}» ({} m): {count} luminaria(s), {kg:.0} kg ({:.1} kg/m; {source}; sin cableado ni accesorios). Compárala con la tabla de carga del fabricante de ese truss.",
+                object_name(scene, id),
+                fmt_num(*length),
+                kg / length
+            ),
+            objects: vec![id],
+        });
+    }
+
     // 6. Total estimated power and 230 V phase current (I = P / 230).
     let current_a = total_power_w / PHASE_VOLTAGE_V;
     let source_note = if any_estimated { "datos estimados de biblioteca" } else { "cálculo estimado I = P/230" };
@@ -775,8 +824,26 @@ mod tests {
 
         let c = checks(&scene);
         assert!(c.iter().any(|x| x.severity == Severity::Error && x.message.contains("Solape DMX")));
+        assert!(!c.iter().any(|x| x.message.contains("máquinas sin parchear")), "the hazer here is patched");
         assert!(c.iter().any(|x| x.severity == Severity::Error && x.message.contains("vendor.mystery")));
         assert!(c.iter().any(|x| x.severity == Severity::Aviso && x.message.contains("sin parchear")));
+    }
+
+    #[test]
+    fn truss_loads_and_unpatched_screens_are_reported() {
+        let mut scene = templates::concert(8);
+        let mut screen = SceneObject::new(
+            "Pantalla",
+            Transform::default(),
+            ObjectKind::LedScreen { width: 4.0, height: 2.0, pixels_x: 8, pixels_y: 4, patch: None, pixels: Vec::new() },
+        );
+        screen.id = scene.alloc_id();
+        scene.objects.push(screen);
+        let c = checks(&scene);
+        let load = c.iter().find(|x| x.message.starts_with("Carga colgada en")).expect("the rig truss carries fixtures");
+        assert_eq!(load.severity, Severity::Info);
+        assert!(load.message.contains("kg/m") && !load.message.contains(" 0 kg"), "{}", load.message);
+        assert!(c.iter().any(|x| x.severity == Severity::Aviso && x.message.contains("Pantalla")));
     }
 
     #[test]
@@ -856,5 +923,18 @@ mod tests {
 
         // Empty scene also produces valid standalone SVG.
         assert_svg_balanced(&plot_svg(&templates::empty()));
+        // The front elevation puts the truss above the stage floor: smaller page y is higher up.
+        let scene = templates::concert(4);
+        let front = plot_svg_view(&scene, PlotView::Front);
+        assert_svg_balanced(&front);
+        assert!(front.contains("Alzado frontal"));
+        let attr = |from: &str, name: &str| -> f32 {
+            let k = from.find(name).unwrap() + name.len();
+            from[k..k + from[k..].find('"').unwrap()].parse().unwrap()
+        };
+        let truss_y = attr(&front[front.find("<g id=\"trusses\">").unwrap()..], "y1=\"");
+        let floor_label = front.find("text-anchor=\"end\">0 m</text>").unwrap();
+        let floor_y = attr(&front[front[..floor_label].rfind("<text").unwrap()..], " y=\"");
+        assert!(truss_y < floor_y - 100.0, "the truss is drawn metres above the floor: {truss_y} vs {floor_y}");
     }
 }

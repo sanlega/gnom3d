@@ -2,6 +2,13 @@
 
 ## Sin publicar
 
+- Informes: alzado frontal (`elevation.svg`) además de la planta; **Archivo › Exportar informes…** en el
+  escritorio; las comprobaciones dan la carga colgada en cada truss (kg y kg/m, para comparar con la tabla
+  del fabricante) y avisan de pantallas LED y máquinas sin patch. MCP: `report_get` `elevation_svg`,
+  `report_export` con `view`, y los prompts `review_show` y `show_paperwork`.
+- Correcciones tras revisión: dibujar el panel de atmósfera ya no recorta un viento o una densidad
+  puestos por MCP; abrir otro show por MCP limpia la selección; mDNS ignora IPs de loopback, sin
+  especificar o de grupo; recuentos de MCP y de `gnom3d-cli info` completos.
 - Audio del show: una pista WAV que suena en sincronía con la grabación DMX abierta (el audio marca el
   tiempo) o con el timecode entrante (Art-Net, MIDI o LTC), con punto de inicio y saltos.
 - Humo bajo y viento: una máquina puede ser de humo bajo (capa densa a ras de suelo que no llena la

@@ -208,6 +208,11 @@ fn resources_and_prompts() {
     }
     let p = s.handle(&json!({ "jsonrpc": "2.0", "id": 3, "method": "prompts/get", "params": { "name": "design_stage", "arguments": { "width": "10", "depth": "6" } } })).unwrap();
     assert!(p["result"]["messages"][0]["content"]["text"].as_str().unwrap().contains("10 m wide"));
+    let prompts = s.handle(&json!({ "jsonrpc": "2.0", "id": 4, "method": "prompts/list" })).unwrap();
+    for pr in prompts["result"]["prompts"].as_array().unwrap() {
+        let got = s.handle(&json!({ "jsonrpc": "2.0", "id": 5, "method": "prompts/get", "params": { "name": pr["name"] } })).unwrap();
+        assert!(got["result"]["messages"][0]["content"]["text"].as_str().is_some_and(|t| !t.is_empty()), "{got}");
+    }
 }
 
 #[test]
@@ -253,6 +258,9 @@ fn reports_mvr_and_gdtf_stay_inside_the_root() {
     assert_eq!(call(&mut s, "report_export", json!({ "path": "plot.svg" }))["isError"], true, "overwrite needs confirm");
     assert_eq!(call(&mut s, "report_export", json!({ "path": "../escape.md" }))["isError"], true);
     assert_eq!(call(&mut s, "report_export", json!({ "path": "x.exe" }))["isError"], true);
+    assert!(ok(&mut s, "report_get", json!({ "kind": "elevation_svg" }))["svg"].as_str().unwrap().contains("Alzado frontal"));
+    ok(&mut s, "report_export", json!({ "path": "elevation.svg", "view": "front" }));
+    assert_eq!(call(&mut s, "report_export", json!({ "path": "side.svg", "view": "side" }))["isError"], true);
     // MVR out and back in doubles the fixtures, in one undo step.
     ok(&mut s, "project_export_mvr", json!({ "path": "club.mvr" }));
     let before = ok(&mut s, "project_get_info", json!({}))["objects"].as_u64().unwrap();

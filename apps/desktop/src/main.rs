@@ -319,7 +319,7 @@ struct App {
     audio: Option<ShowAudio>,
     /// DMX-GNOME `GET /api/status` answers, filled by background threads (read only).
     node_status: Arc<Mutex<BTreeMap<Ipv4Addr, Result<NodeStatus, String>>>>,
-    /// Last mDNS search (`None` while it runs or before the first).
+    /// Last mDNS search (`None` before the first; cleared when a new one starts).
     mdns_nodes: Arc<Mutex<Option<MdnsSearch>>>,
     mdns_busy: Arc<std::sync::atomic::AtomicBool>,
     status: String,
@@ -475,7 +475,10 @@ impl App {
             let _ = r.reply.send(resp);
         }
         if self.mcp.session_changes != changes {
-            self.haze = Default::default(); // an agent opened another show: its ids start over
+            // An agent opened another show: ids start over, so nothing selected or simulated carries.
+            self.haze = Default::default();
+            self.select(None);
+            self.look_through = None;
         }
         let scene = &self.mcp.session.doc.scene;
         self.selection.retain(|id| scene.get(*id).is_some());
@@ -659,6 +662,32 @@ impl App {
         {
             Ok(()) => format!("MVR exportado a {}", p.display()),
             Err(e) => format!("Error: no se pudo exportar el MVR: {e}"),
+        };
+    }
+
+    fn export_reports_dialog(&mut self) {
+        let Some(dir) = rfd::FileDialog::new().set_title("Carpeta para los informes").pick_folder() else { return };
+        let (name, scene) = (&self.mcp.session.name, &self.mcp.session.doc.scene);
+        let files = [
+            ("rider.md", gnom3d_reports::rider_markdown(name, scene)),
+            ("patch.csv", gnom3d_reports::patch_csv(scene)),
+            ("plot.svg", gnom3d_reports::plot_svg(scene)),
+            ("elevation.svg", gnom3d_reports::plot_svg_view(scene, gnom3d_reports::PlotView::Front)),
+        ];
+        let existing: Vec<&str> = files.iter().map(|(f, _)| *f).filter(|f| dir.join(f).exists()).collect();
+        if !existing.is_empty()
+            && rfd::MessageDialog::new()
+                .set_title("Sobrescribir informes")
+                .set_description(format!("Ya existen en esa carpeta: {}. ¿Sobrescribirlos?", existing.join(", ")))
+                .set_buttons(rfd::MessageButtons::YesNo)
+                .show()
+                != rfd::MessageDialogResult::Yes
+        {
+            return;
+        }
+        self.status = match files.iter().try_for_each(|(f, text)| std::fs::write(dir.join(f), text)) {
+            Ok(()) => format!("Informes guardados en {}", dir.display()),
+            Err(e) => format!("Error: no se pudieron guardar los informes: {e}"),
         };
     }
 
@@ -1210,6 +1239,10 @@ impl App {
                 }
                 if ui.button("Exportar MVR…").clicked() {
                     self.export_mvr_dialog();
+                }
+                if ui.button("Exportar informes…").on_hover_text("Rider, hoja de patch, planta y alzado frontal en una carpeta").clicked()
+                {
+                    self.export_reports_dialog();
                 }
                 if ui.button("Importar modelo GLB…").clicked() {
                     self.import_dialog();
@@ -2117,6 +2150,9 @@ impl App {
         {
             let (store, flag, ctx) = (self.mdns_nodes.clone(), self.mdns_busy.clone(), ui.ctx().clone());
             flag.store(true, std::sync::atomic::Ordering::Relaxed);
+            if let Ok(mut m) = store.lock() {
+                *m = None;
+            }
             std::thread::spawn(move || {
                 let r = gnom3d_artnet::mdns::browse(Duration::from_secs(3));
                 if let Ok(mut m) = store.lock() {
@@ -2821,7 +2857,7 @@ impl App {
             theme::props(ui, "atmosphere", |ui| {
                 theme::prop(ui, "Haze", |ui| {
                     changed |= ui
-                        .add(egui::Slider::new(&mut a.density, 0.0..=0.2).suffix(" /m"))
+                        .add(egui::Slider::new(&mut a.density, 0.0..=0.2).suffix(" /m").clamping(egui::SliderClamping::Edits))
                         .on_hover_text("Coeficiente de dispersión del medio. 0,03 /m es un haze de teatro ligero.")
                         .changed()
                 });
@@ -2834,8 +2870,16 @@ impl App {
                 theme::prop(ui, "Viento", |ui| {
                     let max = gnom3d_core::command::MAX_WIND / 2.0_f32.sqrt();
                     for (v, axis) in [(&mut a.wind.x, "X "), (&mut a.wind.z, "Z ")] {
+                        // Never trim a stronger wind an agent set: drawing the panel must not edit the show.
                         changed |= ui
-                            .add(egui::DragValue::new(v).range(-max..=max).speed(0.05).prefix(axis).suffix(" m/s"))
+                            .add(
+                                egui::DragValue::new(v)
+                                    .range(-max..=max)
+                                    .clamp_existing_to_range(false)
+                                    .speed(0.05)
+                                    .prefix(axis)
+                                    .suffix(" m/s"),
+                            )
                             .on_hover_text("Corriente de aire que arrastra los penachos de las máquinas de haze y humo bajo")
                             .changed();
                     }
@@ -3065,7 +3109,8 @@ impl App {
                 ui.spacing_mut().slider_width = 80.0;
                 ui.label(RichText::new("Haze").color(theme::MUTED));
                 let mut atm = self.scene().atmosphere;
-                if ui.add(egui::Slider::new(&mut atm.density, 0.0..=0.1).show_value(false)).changed() {
+                if ui.add(egui::Slider::new(&mut atm.density, 0.0..=0.1).show_value(false).clamping(egui::SliderClamping::Edits)).changed()
+                {
                     self.exec_gesture("atmosphere".into(), Command::SetAtmosphere { atmosphere: atm });
                 }
                 ui.label(RichText::new("Exposición").color(theme::MUTED));

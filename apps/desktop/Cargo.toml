@@ -12,6 +12,7 @@ gnom3d-mvr = { workspace = true }
 gnom3d-renderer = { workspace = true }
 gnom3d-mcp = { workspace = true }
 gnom3d-artnet = { workspace = true }
+gnom3d-reports = { workspace = true }
 eframe = { workspace = true }
 glam = { workspace = true }
 rfd = "0.18"

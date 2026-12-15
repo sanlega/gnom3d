@@ -143,14 +143,15 @@ fn run(args: &[String]) -> Result<(), String> {
             let count = |k: &str| p.scene.objects.iter().filter(|o| o.kind.label() == k).count();
             println!("name: {}\nformat: {} v{}", p.name, p.format, p.version);
             println!(
-                "objects: {} (stages {}, trusses {}, truss corners {}, fixtures {}, led_screens {}, blocks {})",
+                "objects: {} (stages {}, trusses {}, truss corners {}, fixtures {}, led_screens {}, blocks {}, haze machines {})",
                 p.scene.objects.len(),
                 count("stage"),
                 count("truss"),
                 count("truss_corner"),
                 count("fixture"),
                 count("led_screen"),
-                count("block")
+                count("block"),
+                count("haze_machine")
             );
             let universes = dmx::encode(&p.scene);
             println!("patched universes: {:?}", universes.keys().collect::<Vec<_>>());
@@ -361,7 +362,7 @@ fn artnet_test(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// Generate technical rider (Markdown), DMX patch (CSV) and top-view plot (SVG) into `out_dir`.
+/// Generate technical rider (Markdown), DMX patch (CSV), top-view plot and front elevation (SVG) into `out_dir`.
 fn report(args: &[String]) -> Result<(), String> {
     let p = project::load(Path::new(positional(args, 1)?))?;
     let out_dir = Path::new(positional(args, 2)?);
@@ -370,6 +371,7 @@ fn report(args: &[String]) -> Result<(), String> {
         ("rider.md", gnom3d_reports::rider_markdown(&p.name, &p.scene)),
         ("patch.csv", gnom3d_reports::patch_csv(&p.scene)),
         ("plot.svg", gnom3d_reports::plot_svg(&p.scene)),
+        ("elevation.svg", gnom3d_reports::plot_svg_view(&p.scene, gnom3d_reports::PlotView::Front)),
     ];
     for (name, content) in files {
         let path = out_dir.join(name);

@@ -26,14 +26,41 @@ pub(crate) fn escape_xml(s: &str) -> String {
     out
 }
 
-fn part_corners_xz(m: Mat4) -> [Vec2; 8] {
+/// Which plan to draw.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlotView {
+    /// From above: +X right, +Z (audience) down the page.
+    Top,
+    /// Front elevation, seen from the audience: +X right, +Y up.
+    Front,
+}
+
+impl PlotView {
+    /// World point or direction on the page plane (page y grows downwards).
+    fn proj(self, p: Vec3) -> Vec2 {
+        match self {
+            PlotView::Top => Vec2::new(p.x, p.z),
+            PlotView::Front => Vec2::new(p.x, -p.y),
+        }
+    }
+
+    /// Metres shown on the vertical axis for page coordinate `v`.
+    fn vertical_metres(self, v: i32) -> i32 {
+        match self {
+            PlotView::Top => v,
+            PlotView::Front => -v,
+        }
+    }
+}
+
+fn part_corners(m: Mat4, view: PlotView) -> [Vec2; 8] {
     let mut pts = [Vec2::ZERO; 8];
     let mut idx = 0;
     for sx in [-0.5f32, 0.5] {
         for sy in [-0.5f32, 0.5] {
             for sz in [-0.5f32, 0.5] {
                 let p = m.transform_point3(Vec3::new(sx, sy, sz));
-                pts[idx] = Vec2::new(p.x, p.z);
+                pts[idx] = view.proj(p);
                 idx += 1;
             }
         }
@@ -78,7 +105,7 @@ fn convex_hull_2d(pts: &[Vec2]) -> Vec<Vec2> {
     lower
 }
 
-fn scene_bounds_xz(scene: &Scene, worlds: &BTreeMap<ObjectId, Transform>) -> (Vec2, Vec2) {
+fn scene_bounds(scene: &Scene, worlds: &BTreeMap<ObjectId, Transform>, view: PlotView) -> (Vec2, Vec2) {
     let mut lo = Vec2::splat(f32::INFINITY);
     let mut hi = Vec2::splat(f32::NEG_INFINITY);
     let mut include = |p: Vec2| {
@@ -91,11 +118,11 @@ fn scene_bounds_xz(scene: &Scene, worlds: &BTreeMap<ObjectId, Transform>) -> (Ve
     let mut parts = Vec::new();
     for obj in &scene.objects {
         let w = worlds.get(&obj.id).copied().unwrap_or(obj.transform);
-        include(Vec2::new(w.position.x, w.position.z));
+        include(view.proj(w.position));
         parts.clear();
         geometry::parts_at(scene, obj, w.matrix(), &mut parts);
         for part in &parts {
-            for c in part_corners_xz(part.matrix) {
+            for c in part_corners(part.matrix, view) {
                 include(c);
             }
         }
@@ -114,23 +141,21 @@ fn scene_bounds_xz(scene: &Scene, worlds: &BTreeMap<ObjectId, Transform>) -> (Ve
     (Vec2::new(min_x, min_z), Vec2::new(max_x.max(min_x + 2.0), max_z.max(min_z + 2.0)))
 }
 
-fn fixture_heading_xz(obj: &SceneObject, f: &Fixture, world: Transform) -> Vec2 {
+fn fixture_heading(obj: &SceneObject, f: &Fixture, world: Transform, view: PlotView) -> Vec2 {
     let wm = world.matrix();
     if let Some(beam) = geometry::fixture_beam_at(obj, wm) {
-        let h = Vec2::new(beam.direction.x, beam.direction.z);
+        let h = view.proj(beam.direction);
         if h.length_squared() > 0.0025 {
             return h.normalize();
         }
     }
     let m = wm * Mat4::from_rotation_y(f.state.pan_deg.to_radians());
-    let fwd = m.transform_vector3(Vec3::Z);
-    let h = Vec2::new(fwd.x, fwd.z);
+    let h = view.proj(m.transform_vector3(Vec3::Z));
     if h.length_squared() > 0.0025 { h.normalize() } else { Vec2::new(0.0, 1.0) }
 }
 
-fn camera_heading_xz(world: Transform) -> Vec2 {
-    let fwd = world.rotation() * (-Vec3::Z);
-    let h = Vec2::new(fwd.x, fwd.z);
+fn camera_heading(world: Transform, view: PlotView) -> Vec2 {
+    let h = view.proj(world.rotation() * (-Vec3::Z));
     if h.length_squared() > 0.0025 { h.normalize() } else { Vec2::new(0.0, -1.0) }
 }
 
@@ -154,8 +179,17 @@ fn choose_scale_bar_metres(px_per_m: f32) -> f32 {
 ///
 /// Coordinate convention: `+X` to the right, `+Z` down the page (downstage / audience).
 pub fn plot_svg(scene: &Scene) -> String {
+    plot_svg_view(scene, PlotView::Top)
+}
+
+/// The lighting plot from above (`Top`) or as a front elevation seen from the audience (`Front`).
+pub fn plot_svg_view(scene: &Scene, view: PlotView) -> String {
     let worlds = scene.world_transforms();
-    let (min_w, max_w) = scene_bounds_xz(scene, &worlds);
+    let (min_w, max_w) = scene_bounds(scene, &worlds, view);
+    let (title, axes) = match view {
+        PlotView::Top => ("Planta de iluminación (vista superior)", "Fondo (-Z) ↑ · Público (+Z) ↓ · Cuadrícula: 1 m"),
+        PlotView::Front => ("Alzado frontal (visto desde el público)", "Altura (+Y) ↑ · Cuadrícula: 1 m"),
+    };
     let world_w = (max_w.x - min_w.x).max(2.0);
     let world_h = (max_w.y - min_w.y).max(2.0);
 
@@ -184,15 +218,9 @@ pub fn plot_svg(scene: &Scene) -> String {
     let _ = writeln!(out, "  <rect x=\"0\" y=\"0\" width=\"{SVG_WIDTH:.0}\" height=\"{svg_height:.0}\" fill=\"#ffffff\"/>");
 
     // Header text.
-    let _ = writeln!(
-        out,
-        "  <text x=\"{origin_x:.1}\" y=\"38\" font-size=\"18\" font-weight=\"600\">Planta de iluminación (vista superior)</text>"
-    );
+    let _ = writeln!(out, "  <text x=\"{origin_x:.1}\" y=\"38\" font-size=\"18\" font-weight=\"600\">{title}</text>");
     let right_x = origin_x + plot_w;
-    let _ = writeln!(
-        out,
-        "  <text x=\"{right_x:.1}\" y=\"38\" font-size=\"13\" text-anchor=\"end\">Fondo (-Z) ↑ · Público (+Z) ↓ · Cuadrícula: 1 m</text>"
-    );
+    let _ = writeln!(out, "  <text x=\"{right_x:.1}\" y=\"38\" font-size=\"13\" text-anchor=\"end\">{axes}</text>");
 
     // 1 m metric grid.
     let _ = writeln!(out, "  <g id=\"grid\">");
@@ -225,9 +253,10 @@ pub fn plot_svg(scene: &Scene) -> String {
         if major {
             let _ = writeln!(
                 out,
-                "    <text x=\"{:.1}\" y=\"{:.1}\" font-size=\"10\" text-anchor=\"end\">{z} m</text>",
+                "    <text x=\"{:.1}\" y=\"{:.1}\" font-size=\"10\" text-anchor=\"end\">{} m</text>",
                 origin_x - 8.0,
-                sy + 3.5
+                sy + 3.5,
+                view.vertical_metres(z)
             );
         }
     }
@@ -258,7 +287,7 @@ pub fn plot_svg(scene: &Scene) -> String {
         parts.clear();
         geometry::parts_at(scene, obj, wm, &mut parts);
         for part in &parts {
-            let hull = convex_hull_2d(&part_corners_xz(part.matrix));
+            let hull = convex_hull_2d(&part_corners(part.matrix, view));
             if hull.len() < 3 {
                 continue;
             }
@@ -277,7 +306,7 @@ pub fn plot_svg(scene: &Scene) -> String {
         }
         if let ObjectKind::Stage { depth, .. } = obj.kind {
             let p = wm.transform_point3(Vec3::new(0.0, 0.0, depth * 0.5));
-            let c = to_svg(Vec2::new(p.x, p.z));
+            let c = to_svg(view.proj(p));
             let label = escape_xml(&obj.name);
             let _ = writeln!(
                 out,
@@ -296,10 +325,10 @@ pub fn plot_svg(scene: &Scene) -> String {
         let m = worlds.get(&obj.id).copied().unwrap_or(obj.transform).matrix();
         let p0 = m.transform_point3(Vec3::new(-length * 0.5, 0.0, 0.0));
         let p1 = m.transform_point3(Vec3::new(length * 0.5, 0.0, 0.0));
-        let s0 = to_svg(Vec2::new(p0.x, p0.z));
-        let s1 = to_svg(Vec2::new(p1.x, p1.z));
+        let s0 = to_svg(view.proj(p0));
+        let s1 = to_svg(view.proj(p1));
         if s0.distance_squared(s1) < 4.0 {
-            // Vertical truss projected onto a single point in top view.
+            // A truss seen end-on (vertical from above, running away from the audience in front).
             let _ =
                 writeln!(out, "    <rect x=\"{:.1}\" y=\"{:.1}\" width=\"10\" height=\"10\" fill=\"#000000\"/>", s0.x - 5.0, s0.y - 5.0);
         } else {
@@ -324,8 +353,8 @@ pub fn plot_svg(scene: &Scene) -> String {
     let _ = writeln!(out, "  <g id=\"fixtures\">");
     for (obj, f) in scene.fixtures() {
         let w = worlds.get(&obj.id).copied().unwrap_or(obj.transform);
-        let c = to_svg(Vec2::new(w.position.x, w.position.z));
-        let dir = fixture_heading_xz(obj, f, w);
+        let c = to_svg(view.proj(w.position));
+        let dir = fixture_heading(obj, f, w, view);
         let body = fixtures::find(&f.type_id).map(|t| t.body);
 
         match body {
@@ -333,8 +362,8 @@ pub fn plot_svg(scene: &Scene) -> String {
                 let m = w.matrix();
                 let hx = m.transform_vector3(Vec3::X * (length * 0.5));
                 let hz = m.transform_vector3(Vec3::Z * (width * 0.5));
-                let ax = Vec2::new(hx.x, hx.z) * px_per_m;
-                let az = Vec2::new(hz.x, hz.z) * px_per_m;
+                let ax = view.proj(hx) * px_per_m;
+                let az = view.proj(hz) * px_per_m;
                 let ax = if ax.length() < 12.0 {
                     let u = if ax.length() > 1e-4 { ax.normalize() } else { Vec2::new(1.0, 0.0) };
                     u * 12.0
@@ -393,7 +422,13 @@ pub fn plot_svg(scene: &Scene) -> String {
         let name = escape_xml(&obj.name);
         let addr = f.patch.map_or_else(|| "Sin patch".to_owned(), |p| p.to_string());
         let addr = escape_xml(&addr);
-        let (name_y, addr_y) = if dir.y > 0.35 { (c.y - 25.0, c.y - 14.0) } else { (c.y + 22.0, c.y + 33.0) };
+        // Labels go on the side the beam does not point to; in the elevation a hung fixture sits
+        // under its truss, so its labels go below, past the beam marker.
+        let (name_y, addr_y) = match (dir.y > 0.35, view) {
+            (true, PlotView::Front) => (c.y + 36.0, c.y + 47.0),
+            (true, PlotView::Top) => (c.y - 25.0, c.y - 14.0),
+            (false, _) => (c.y + 22.0, c.y + 33.0),
+        };
         let _ = writeln!(
             out,
             "    <text x=\"{:.1}\" y=\"{name_y:.1}\" font-size=\"10\" font-weight=\"600\" text-anchor=\"middle\" class=\"halo\">{name}</text>",
@@ -414,8 +449,8 @@ pub fn plot_svg(scene: &Scene) -> String {
             continue;
         }
         let w = worlds.get(&obj.id).copied().unwrap_or(obj.transform);
-        let c = to_svg(Vec2::new(w.position.x, w.position.z));
-        let dir = camera_heading_xz(w);
+        let c = to_svg(view.proj(w.position));
+        let dir = camera_heading(w, view);
         let perp = Vec2::new(-dir.y, dir.x);
         let tip = c + dir * 13.0;
         let back_l = c - dir * 8.0 + perp * 8.0;

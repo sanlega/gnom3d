@@ -440,17 +440,20 @@ La herramienta de línea de órdenes genera documentación de producción direct
 gnom3d-cli report show.g3d salida_informes
 ```
 
-Desde un agente MCP: `report_get` devuelve el rider, la hoja de patch, el plano o las comprobaciones, y `report_export` los escribe dentro de la raíz (`.md`, `.csv` o `.svg`).
+En la app de escritorio: **Archivo › Exportar informes…** escribe los mismos cuatro archivos en la carpeta que elijas (pregunta antes de sobrescribir).
 
-Crea la carpeta de salida si no existe y escribe tres archivos:
+Desde un agente MCP: `report_get` devuelve el rider, la hoja de patch, la planta (`plot_svg`), el alzado (`elevation_svg`) o las comprobaciones, y `report_export` los escribe dentro de la raíz (`.md`, `.csv` o `.svg`; con `view: "front"` el `.svg` es el alzado). Los prompts `review_show` y `show_paperwork` guían a un agente para revisar el show y para escribir toda la documentación.
+
+Crea la carpeta de salida si no existe y escribe cuatro archivos:
 
 - **`rider.md`** (Markdown):
   - **Resumen:** recuento de objetos, luminarias parcheadas y sin parchear, universos DMX en uso, estructuras y cámaras, potencia total de luminarias (en W y corriente lineal estimada `I = P / 230` en fase de 230 V) y peso total en kg. Los datos procedentes de tipos genéricos se marcan como estimados.
   - **Listado de equipo:** tabla agrupada por tipo de foco (fabricante, potencia, peso y origen), escenarios por medidas, metros totales de truss, muros/bloques, escaleras/gradas, modelos 3D y cámaras.
   - **Hoja de patch DMX:** tabla ordenada por universo y dirección (sin parchear al final), con modelo, modo, canales y conflictos.
-  - **Comprobaciones:** lista de `Error`, `Aviso` e `Info`: solapes DMX, focos que superan el canal 512, tipos desconocidos o modos inválidos, focos sin parchear, focos a más de `0,5 m` de cualquier estructura (posiblemente flotando), universos en uso y potencia total estimada.
+  - **Comprobaciones:** lista de `Error`, `Aviso` e `Info`: solapes DMX, focos que superan el canal 512, tipos desconocidos o modos inválidos, focos sin parchear, focos a más de `0,5 m` de cualquier estructura (posiblemente flotando), universos en uso, pantallas LED y máquinas sin parchear, **carga colgada en cada truss** (kg y kg/m de las luminarias colgadas de él, sin cableado ni accesorios: compárala con la tabla de carga del fabricante; GNOM3D no conoce el modelo de truss ni su luz) y potencia total estimada.
 - **`patch.csv`** (CSV RFC 4180): hoja de patch lista para hoja de cálculo con columnas `Dirección,Luminaria,Modelo,Modo,Canales,Conflicto`.
 - **`plot.svg`** (SVG autónomo, blanco y negro, 1600 px de ancho): planta en vista superior con cuadrícula de 1 m (etiquetas cada 5 m), indicación `Fondo (-Z) ↑ · Público (+Z) ↓`, escala gráfica y leyenda. Dibuja contornos de escenario/muros/escalones/modelos, líneas gruesas para trusses (cuadrados negros para torres verticales), luminarias orientadas con nombre y dirección DMX, y triángulos para cámaras.
+- **`elevation.svg`**: el mismo plano como **alzado frontal** visto desde el público (`+X` a la derecha, altura hacia arriba, cuadrícula de 1 m): alturas de trusses, focos colgados y escenario.
 
 ---
 
@@ -507,7 +510,7 @@ GNOM3D incluye un servidor Model Context Protocol (`gnom3d-mcp`) que permite a c
 | Importar y exportar | `fixture_type_import_gdtf`, `fixture_type_export_gdtf`, `fixture_apply_photometry`, `scene_import_mvr`, `project_export_mvr`, `scene_import_model` | Importar focos `.gdtf`, importar/exportar escenas `.mvr` e importar modelos `.glb` dentro de la raíz. |
 | Cámaras y render | `camera_create`, `render_capture_view` | Crear cámaras en escena y capturar vistas renderizadas en PNG (devueltas al cliente y opcionalmente guardadas). |
 
-Además expone 6 recursos de solo lectura (`gnom3d://project/current`, `gnom3d://scene/objects`, `gnom3d://fixtures/library`, `gnom3d://dmx/universes`, `gnom3d://reports/validation`, `gnom3d://system/capabilities`) y el prompt guiado `design_stage`.
+Además expone 6 recursos de solo lectura (`gnom3d://project/current`, `gnom3d://scene/objects`, `gnom3d://fixtures/library`, `gnom3d://dmx/universes`, `gnom3d://reports/validation`, `gnom3d://system/capabilities`) y los prompts guiados `design_stage` (montar un escenario), `review_show` (revisar patch, colgado, cargas y aspecto, y corregir en una transacción) y `show_paperwork` (escribir rider, patch, planta y alzado).
 
 ---
 
