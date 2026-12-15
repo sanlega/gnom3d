@@ -161,6 +161,11 @@ pub struct WheelSlot {
     pub name: String,
     /// Optional CIE 1931 `Color="x,y,Y"` attribute (`Y` in `0..=100` per DIN SPEC 15800).
     pub color_xyy: Option<[f32; 3]>,
+    /// `MediaFileName`: a PNG in the archive's `wheels/` folder (gobo or colour filter picture).
+    pub media_file: Option<String>,
+    /// That picture as a `GOBO_IMAGE_SIZE`² luminance image (filled by [`read_gdtf`]).
+    #[serde(skip)]
+    pub image: Option<Vec<u8>>,
 }
 
 /// A physical or virtual wheel (`<Wheel>`) and its ordered slots (`<Slot>`).
@@ -196,7 +201,56 @@ pub fn read_gdtf(bytes: &[u8]) -> Result<GdtfFixture, String> {
     }
 
     let xml = std::str::from_utf8(&buf).map_err(|e| format!("description.xml is not valid UTF-8: {e}"))?;
-    parse_description(xml)
+    let mut fixture = parse_description(xml)?;
+    let mut loaded = 0;
+    for slot in fixture.wheels.iter_mut().flat_map(|w| w.slots.iter_mut()) {
+        let Some(media) = slot.media_file.as_deref() else { continue };
+        if loaded >= MAX_WHEEL_IMAGES {
+            break;
+        }
+        // A missing or unreadable picture only loses the image, not the fixture.
+        slot.image = wheel_image(&mut archive, media);
+        loaded += slot.image.is_some() as usize;
+    }
+    Ok(fixture)
+}
+
+/// Wheel pictures read from one archive, at most.
+const MAX_WHEEL_IMAGES: usize = 64;
+/// Compressed and decoded size limits for one wheel picture.
+const MAX_WHEEL_IMAGE_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_WHEEL_IMAGE_SIDE: u32 = 2048;
+
+/// Reads `wheels/<media>.png` and turns it into a gobo mask: luminance × alpha, resized to
+/// `GOBO_IMAGE_SIZE`², so black or transparent blocks the light and white lets it through.
+fn wheel_image(archive: &mut ZipArchive<Cursor<&[u8]>>, media: &str) -> Option<Vec<u8>> {
+    // The name comes from untrusted XML: only a plain file name inside wheels/.
+    if media.contains(['/', '\\']) || media.contains("..") {
+        return None;
+    }
+    let name = [format!("wheels/{media}.png"), format!("wheels/{media}")].into_iter().find(|n| archive.index_for_name(n).is_some())?;
+    let mut entry = archive.by_name(&name).ok()?;
+    if !entry.is_file() || entry.size() > MAX_WHEEL_IMAGE_BYTES {
+        return None;
+    }
+    let mut buf = Vec::with_capacity(entry.size() as usize);
+    (&mut entry).take(MAX_WHEEL_IMAGE_BYTES + 1).read_to_end(&mut buf).ok()?;
+    if buf.len() as u64 > MAX_WHEEL_IMAGE_BYTES {
+        return None;
+    }
+    let mut reader = image::ImageReader::with_format(Cursor::new(buf), image::ImageFormat::Png);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_WHEEL_IMAGE_SIDE);
+    limits.max_image_height = Some(MAX_WHEEL_IMAGE_SIDE);
+    reader.limits(limits);
+    let rgba = reader.decode().ok()?.to_rgba8();
+    let mask = image::GrayImage::from_fn(rgba.width(), rgba.height(), |x, y| {
+        let [r, g, b, a] = rgba.get_pixel(x, y).0;
+        let luma = (0.2126 * r as f32 + 0.7152 * g as f32 + 0.0722 * b as f32) * a as f32 / 255.0;
+        image::Luma([luma.round().clamp(0.0, 255.0) as u8])
+    });
+    let n = gnom3d_core::fixtures::GOBO_IMAGE_SIZE as u32;
+    Some(image::imageops::resize(&mask, n, n, image::imageops::FilterType::Triangle).into_raw())
 }
 
 /// Parses the XML text of a GDTF `description.xml` document.
@@ -327,7 +381,8 @@ fn parse_wheels(fixture_node: Node<'_, '_>) -> Result<Vec<Wheel>, String> {
                 Some(raw) => Some(parse_color_xyy(raw)?),
                 None => None,
             };
-            slots.push(WheelSlot { name: slot_name, color_xyy });
+            let media_file = slot_node.attribute("MediaFileName").map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+            slots.push(WheelSlot { name: slot_name, color_xyy, media_file, image: None });
         }
         wheels.push(Wheel { name, slots });
     }
@@ -609,6 +664,35 @@ mod tests {
     }
 
     #[test]
+    fn gobo_wheel_pictures_become_gobo_images() {
+        let xml = SAMPLE_MOVING_SPOT_XML
+            .replace(r#"<Slot Name="Dots"/>"#, r#"<Slot Name="Dots" MediaFileName="dots"/><Slot Name="Escape" MediaFileName="../dots"/>"#);
+        // 32 × 16 picture: opaque white on the left half, transparent on the right.
+        let pic = image::RgbaImage::from_fn(32, 16, |x, _| if x < 16 { image::Rgba([255; 4]) } else { image::Rgba([255, 255, 255, 0]) });
+        let mut png = Vec::new();
+        pic.write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        let mut cursor = Cursor::new(Vec::new());
+        {
+            let mut writer = ZipWriter::new(&mut cursor);
+            let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+            writer.start_file("description.xml", options).unwrap();
+            writer.write_all(xml.as_bytes()).unwrap();
+            writer.start_file("wheels/dots.png", options).unwrap();
+            writer.write_all(&png).unwrap();
+            writer.finish().unwrap();
+        }
+        let fixture = read_gdtf(&cursor.into_inner()).unwrap();
+        let slots = &fixture.wheels.iter().find(|w| w.name == "GoboWheel1").unwrap().slots;
+        let n = gnom3d_core::fixtures::GOBO_IMAGE_SIZE;
+        let img = slots[1].image.as_ref().expect("dots.png is read");
+        assert_eq!(img.len(), n * n);
+        assert!(img[n * 10 + 2] > 240 && img[n * 10 + n - 3] < 15, "white passes, transparent blocks");
+        assert!(slots[2].image.is_none(), "a path outside wheels/ is never opened");
+        let (t, _) = to_fixture_type(&fixture).unwrap();
+        assert_eq!(t.gobo_images, vec![img.clone()], "slot 2 is gobo 1; the image list stops at the first slot without a picture");
+    }
+
+    #[test]
     fn parse_complete_fixture_with_16bit_wheels_and_virtual_channel() {
         let fixture = parse_description(SAMPLE_MOVING_SPOT_XML).unwrap();
 
@@ -633,15 +717,18 @@ mod tests {
         assert_eq!(
             fixture.wheels[0].slots,
             vec![
-                WheelSlot { name: "Open".into(), color_xyy: Some([0.3127, 0.3290, 100.0]) },
-                WheelSlot { name: "Red".into(), color_xyy: Some([0.6400, 0.3300, 21.26]) },
-                WheelSlot { name: "Blue".into(), color_xyy: Some([0.1500, 0.0600, 7.22]) },
+                WheelSlot { name: "Open".into(), color_xyy: Some([0.3127, 0.3290, 100.0]), media_file: None, image: None },
+                WheelSlot { name: "Red".into(), color_xyy: Some([0.6400, 0.3300, 21.26]), media_file: None, image: None },
+                WheelSlot { name: "Blue".into(), color_xyy: Some([0.1500, 0.0600, 7.22]), media_file: None, image: None },
             ]
         );
         assert_eq!(fixture.wheels[1].name, "GoboWheel1");
         assert_eq!(
             fixture.wheels[1].slots,
-            vec![WheelSlot { name: "Open".into(), color_xyy: None }, WheelSlot { name: "Dots".into(), color_xyy: None }]
+            vec![
+                WheelSlot { name: "Open".into(), color_xyy: None, media_file: None, image: None },
+                WheelSlot { name: "Dots".into(), color_xyy: None, media_file: None, image: None }
+            ]
         );
 
         assert_eq!(fixture.modes.len(), 1);

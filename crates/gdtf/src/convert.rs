@@ -95,10 +95,13 @@ pub fn to_fixture_type(g: &GdtfFixture) -> Result<(FixtureType, Vec<String>), St
             ignored.into_iter().collect::<Vec<_>>().join(", ")
         ));
     }
+    let gobo_images = gobo_images(g);
     if has("Gobo1") {
-        warnings.push(
-            "Gobos: se usa el número de gobo de cada rango, con los gobos genéricos de GNOM3D (las imágenes del GDTF no se usan)".into(),
-        );
+        warnings.push(if gobo_images.is_empty() {
+            "Gobos: el GDTF no trae imágenes de gobo legibles; se usan los gobos genéricos de GNOM3D".to_string()
+        } else {
+            format!("Gobos: {} imágenes de la rueda del GDTF (64 × 64, en escala de grises)", gobo_images.len())
+        });
     }
     if !estimated.is_empty() {
         warnings.push(format!("Estimado a partir del tipo genérico: {}", estimated.join(", ")));
@@ -123,7 +126,19 @@ pub fn to_fixture_type(g: &GdtfFixture) -> Result<(FixtureType, Vec<String>), St
         color,
         modes,
         beam_profile: None,
+        gobo_images,
     };
+    let mut t = t;
+    let max = t.max_gobo();
+    for c in t.modes.iter_mut().flat_map(|m| m.channels.iter_mut()) {
+        if let Attribute::GoboTable { ranges } = &mut c.attribute {
+            for r in ranges {
+                if let RangeEffect::Gobo { index, .. } = &mut r.effect {
+                    *index = (*index).min(max);
+                }
+            }
+        }
+    }
     t.validate()?;
     Ok((t, warnings))
 }
@@ -196,9 +211,25 @@ fn shutter_effect(f: &ChannelFunction, set: Option<&str>, _: Option<usize>) -> R
     }
 }
 
+/// Images of the wheel the `Gobo1` channel uses, for slots 2, 3… (slot 1 is open), stopping at
+/// the first slot without a readable picture so gobo index n keeps meaning image n - 1.
+fn gobo_images(g: &GdtfFixture) -> Vec<Vec<u8>> {
+    let wheel = g
+        .modes
+        .iter()
+        .flat_map(|m| &m.channels)
+        .filter(|c| c.attribute == "Gobo1")
+        .flat_map(|c| &c.functions)
+        .find_map(|f| f.wheel.as_deref())
+        .and_then(|name| g.wheels.iter().find(|w| w.name == name));
+    let Some(wheel) = wheel else { return Vec::new() };
+    wheel.slots.iter().skip(1).map_while(|s| s.image.clone()).take(fixtures::MAX_GOBO_IMAGES).collect()
+}
+
 fn gobo_effect(f: &ChannelFunction, _: Option<&str>, slot: Option<usize>) -> RangeEffect {
     // Slot 1 is the open position on GDTF gobo wheels; higher slots map onto GNOM3D's generic gobos.
-    let index = slot.map_or(0, |i| i.saturating_sub(1).min(fixtures::GOBO_COUNT as usize) as u8);
+    // Indices past the type's images are clamped to `FixtureType::max_gobo` in `to_fixture_type`.
+    let index = slot.map_or(0, |i| i.saturating_sub(1).min(fixtures::MAX_GOBO_IMAGES) as u8);
     let (from_rpm, to_rpm) = if f.attribute.contains("Spin") && slot.is_some() {
         (rpm(f.physical_from, fixtures::MAX_GOBO_RPM), rpm(f.physical_to, fixtures::MAX_GOBO_RPM))
     } else {
@@ -677,7 +708,7 @@ mod tests {
         assert!(t.supports(&Attribute::Shutter) && t.supports(&Attribute::Gobo) && t.supports(&Attribute::GoboRotation));
         assert!(t.supports(&Attribute::Prism));
         assert!(!warnings.iter().any(|w| w.contains("Shutter1") || w.contains("Prism1")), "{warnings:?}");
-        assert!(warnings.iter().any(|w| w.contains("imágenes del GDTF")));
+        assert!(warnings.iter().any(|w| w.contains("gobos genéricos")));
 
         fixtures::register(t.clone()).unwrap();
         let mut scene = gnom3d_core::Scene::default();

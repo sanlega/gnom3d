@@ -30,6 +30,11 @@ struct Light {
 @group(0) @binding(3) var shadow_sampler: sampler_comparison;
 @group(0) @binding(4) var<storage, read> shadow_mats: array<mat4x4<f32>>;
 @group(0) @binding(5) var<storage, read> profiles: array<f32>;
+@group(0) @binding(6) var gobo_images: texture_2d_array<f32>;
+@group(0) @binding(7) var gobo_sampler: sampler;
+
+// `cone.y` at or above this is a gobo image layer; keep in sync with GOBO_IMAGE_ID in the renderer.
+const GOBO_IMAGE_ID: u32 = 16u;
 
 // Keep in sync with gnom3d_core::fixtures::PROFILE_SAMPLES and photometry::CUTOFF_TO_BEAM.
 const PROFILE_SAMPLES: u32 = 64u;
@@ -98,6 +103,12 @@ fn gobo_mask(light: Light, l: vec3<f32>) -> f32 {
     let q = r * vec2<f32>(cos(theta), sin(theta));
     let w = light.cone.w;
     var m = 1.0;
+    if id >= GOBO_IMAGE_ID {
+        // The image spans the beam edge (r = 1); its top row points along v.
+        let uv = vec2<f32>(0.5 + 0.5 * q.x, 0.5 - 0.5 * q.y);
+        m = textureSampleLevel(gobo_images, gobo_sampler, uv, i32(id - GOBO_IMAGE_ID), 0.0).r;
+        return m * (1.0 - smoothstep(1.0 - w, 1.0 + w, r));
+    }
     switch id {
         case 1u: {
             let slot = PI / 4.0;

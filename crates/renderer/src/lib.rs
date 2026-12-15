@@ -87,6 +87,11 @@ impl Quality {
 
 /// Fraction of each strobe period the light is on (estimate for an LED strobe flash).
 const STROBE_DUTY: f32 = 0.25;
+/// Gobo image layers in the GPU texture array, shared by every fixture type in the scene.
+const MAX_GOBO_LAYERS: u32 = 32;
+const GOBO_SIZE: u32 = gnom3d_core::fixtures::GOBO_IMAGE_SIZE as u32;
+/// `cone.y` at or above this selects gobo image layer `cone.y - GOBO_IMAGE_ID`; keep in sync with common.wgsl.
+const GOBO_IMAGE_ID: u32 = 16;
 /// Angle between the beam axis and each prism facet's copy (estimate for a 3-facet prism).
 const PRISM_SPREAD_RAD: f32 = 0.105;
 
@@ -251,6 +256,11 @@ pub struct Renderer {
     profiles: Vec<f32>,
     profiles_buf: wgpu::Buffer,
     profiles_cap: usize,
+    /// Gobo images of the fixture types in use, one layer each (`GOBO_SIZE`², R8).
+    gobo_tex: wgpu::Texture,
+    gobo_view: wgpu::TextureView,
+    /// Address of each type's `gobo_images` uploaded, in layer order (types are `'static`).
+    gobo_keys: Vec<usize>,
     group0_layout: wgpu::BindGroupLayout,
     group0: wgpu::BindGroup,
     depth_layout: wgpu::BindGroupLayout,
@@ -367,6 +377,22 @@ impl Renderer {
                         has_dynamic_offset: false,
                         min_binding_size: None,
                     },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 6,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 7,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
             ],
@@ -640,6 +666,18 @@ impl Renderer {
         let lights_buf = Self::storage(&device, lights_cap);
         let profiles_cap = 4;
         let profiles_buf = Self::profile_buffer(&device, profiles_cap);
+        let gobo_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("gobo images"),
+            size: wgpu::Extent3d { width: GOBO_SIZE, height: GOBO_SIZE, depth_or_array_layers: MAX_GOBO_LAYERS },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let gobo_view = gobo_tex
+            .create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
         let group0 = Self::make_group0(
             &device,
             &group0_layout,
@@ -649,6 +687,7 @@ impl Renderer {
             &shadow_sampler,
             &shadow_mats_buf,
             &profiles_buf,
+            (&gobo_view, &linear_sampler),
         );
         let instance_cap = 1024;
         let instance_buf = Self::instance_buffer(&device, instance_cap);
@@ -681,6 +720,9 @@ impl Renderer {
             profiles: Vec::new(),
             profiles_buf,
             profiles_cap,
+            gobo_tex,
+            gobo_view,
+            gobo_keys: Vec::new(),
             group0_layout,
             group0,
             depth_layout,
@@ -738,6 +780,7 @@ impl Renderer {
         shadow_sampler: &wgpu::Sampler,
         shadow_mats: &wgpu::Buffer,
         profiles: &wgpu::Buffer,
+        (gobo_view, gobo_sampler): (&wgpu::TextureView, &wgpu::Sampler),
     ) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("group0"),
@@ -749,6 +792,8 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(shadow_sampler) },
                 wgpu::BindGroupEntry { binding: 4, resource: shadow_mats.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 5, resource: profiles.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(gobo_view) },
+                wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::Sampler(gobo_sampler) },
             ],
         })
     }
@@ -763,6 +808,7 @@ impl Renderer {
             &self.shadow_sampler,
             &self.shadow_mats_buf,
             &self.profiles_buf,
+            (&self.gobo_view, &self.linear_sampler),
         );
     }
 
@@ -1011,6 +1057,23 @@ impl Renderer {
         self.lights.clear();
         self.profiles.clear();
         let mut profile_ids: Vec<*const f32> = Vec::new();
+        // Image gobos: give each fixture type's images consecutive layers, in order of first use.
+        let mut gobo_types: Vec<&'static [Vec<u8>]> = Vec::new();
+        let mut gobo_layer = |images: &'static [Vec<u8>], gobo: u8| -> Option<u32> {
+            let i = (gobo as usize).checked_sub(1).filter(|&i| i < images.len())?;
+            let base = match gobo_types.iter().position(|t| t.as_ptr() == images.as_ptr()) {
+                Some(k) => gobo_types[..k].iter().map(|t| t.len()).sum::<usize>(),
+                None => {
+                    let used: usize = gobo_types.iter().map(|t| t.len()).sum();
+                    if used + images.len() > MAX_GOBO_LAYERS as usize {
+                        return None; // full: this type falls back to the generic gobos
+                    }
+                    gobo_types.push(images);
+                    used
+                }
+            };
+            Some((base + i) as u32)
+        };
         let t = opts.time_s;
         let turns = |rpm: f32| (t * rpm / 60.0).fract() * std::f32::consts::TAU;
         for e in photometry::emitters(scene) {
@@ -1020,7 +1083,11 @@ impl Renderer {
             }
             let peak = photometry::luminance(e.intensity);
             let cutoff = (e.beam_half_rad * CUTOFF_TO_BEAM).min(85f32.to_radians());
-            let cone = [e.beam_half_rad, o.gobo as f32, turns(o.gobo_rpm), 0.03 + 0.3 * o.frost];
+            let gobo = match gobo_layer(e.gobo_images, o.gobo) {
+                Some(layer) => (GOBO_IMAGE_ID + layer) as f32,
+                None => o.gobo.min(gnom3d_core::fixtures::GOBO_COUNT) as f32,
+            };
+            let cone = [e.beam_half_rad, gobo, turns(o.gobo_rpm), 0.03 + 0.3 * o.frost];
             // 0 = analytic beam, n = measured profile n - 1.
             let profile = match e.profile.filter(|p| p.len() == PROFILE_SAMPLES) {
                 None => 0.0,
@@ -1055,6 +1122,23 @@ impl Renderer {
             }
         }
         self.beam_lights = self.lights.len() as u32;
+        let keys: Vec<usize> = gobo_types.iter().map(|t| t.as_ptr() as usize).collect();
+        if keys != self.gobo_keys {
+            for (layer, img) in gobo_types.iter().flat_map(|t| t.iter()).enumerate() {
+                self.queue.write_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &self.gobo_tex,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d { x: 0, y: 0, z: layer as u32 },
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    img,
+                    wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(GOBO_SIZE), rows_per_image: Some(GOBO_SIZE) },
+                    wgpu::Extent3d { width: GOBO_SIZE, height: GOBO_SIZE, depth_or_array_layers: 1 },
+                );
+            }
+            self.gobo_keys = keys;
+        }
         if let Some(p) = opts.work_light {
             // ~940 lux on the floor 8 m below: bright enough to work, below show levels.
             let (half, cd) = (45f32.to_radians(), 60_000.0);
@@ -1552,6 +1636,49 @@ mod tests {
         let (bars, _) = r.capture(&scene, &cam, &opts).unwrap();
         let (lo, hi) = (mean_luma(&bars), mean_luma(&open));
         assert!(lo < hi - 0.5 && lo > 0.2, "a gobo blocks part of the beam, not all of it: {lo} vs {hi}");
+    }
+
+    #[test]
+    fn gobo_images_mask_the_beam() {
+        let mut r = match Renderer::headless() {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("SKIPPED: {e}");
+                return;
+            }
+        };
+        let mut scene = gnom3d_core::templates::concert(12);
+        let spot = scene
+            .objects
+            .iter()
+            .filter_map(|o| o.fixture())
+            .map(|f| f.type_id.clone())
+            .find(|id| gnom3d_core::fixtures::find(id).is_some_and(|t| t.supports(&gnom3d_core::fixtures::Attribute::Gobo)))
+            .expect("the concert rig has a gobo fixture");
+        let mut t = gnom3d_core::fixtures::find(&spot).unwrap().clone();
+        t.id = "test.image-gobos".into();
+        let n = gnom3d_core::fixtures::GOBO_IMAGE_SIZE;
+        // Gobo 1: fully open image; gobo 2: only the left quarter lets light through.
+        t.gobo_images = vec![vec![255; n * n], (0..n * n).map(|i| if i % n < n / 4 { 255 } else { 0 }).collect()];
+        gnom3d_core::fixtures::register(t).unwrap();
+        let cam = Camera::default();
+        let opts = RenderOptions { width: 160, height: 90, ambient_lux: 0.0, ..Default::default() };
+        let mut shot = |gobo: u8| {
+            for o in &mut scene.objects {
+                if let gnom3d_core::ObjectKind::Fixture(f) = &mut o.kind
+                    && (f.type_id == spot || f.type_id == "test.image-gobos")
+                {
+                    f.type_id = "test.image-gobos".into();
+                    f.state.gobo = gobo;
+                }
+            }
+            mean_luma(&r.capture(&scene, &cam, &opts).unwrap().0)
+        };
+        let (open, image_open, quarter) = (shot(0), shot(1), shot(2));
+        // Like any gobo, an all-white image still crops the soft outer edge of the beam.
+        assert!(image_open <= open && image_open > open * 0.9, "an all-white image is nearly an open beam: {image_open} vs {open}");
+        assert!(quarter < image_open - 0.5 && quarter > 0.2, "the image blocks part of the beam: {quarter} vs {image_open}");
+        assert_eq!(r.gobo_keys.len(), 1, "one fixture type, uploaded once");
     }
 
     #[test]

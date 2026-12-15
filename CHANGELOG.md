@@ -2,6 +2,8 @@
 
 ## Sin publicar
 
+- Gobos de imagen: al importar un GDTF se leen las imágenes de su rueda de gobos (`wheels/*.png`) y se
+  proyectan en superficies y en el haze (64 × 64, escala de grises; hasta 16 por tipo y 32 por escena).
 - Haze local: el objeto «Haze local» (`haze_volume`) añade densidad de haze en una caja con bordes
   suaves, sumada al haze general; se ven hasta 8 a la vez. En el visor se dibuja su contorno.
 - Público: el objeto «Público» (`audience`) llena un área con gente de pie de alturas y ropa

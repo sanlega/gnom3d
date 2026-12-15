@@ -2452,9 +2452,15 @@ impl App {
                     }
                     if t.supports(&Attribute::Gobo) {
                         theme::prop(ui, "Gobo", |ui| {
-                            egui::ComboBox::from_id_salt("gobo").selected_text(library::GOBOS[s.gobo as usize]).show_ui(ui, |ui| {
-                                for (i, name) in library::GOBOS.iter().enumerate() {
-                                    changed |= ui.selectable_value(&mut s.gobo, i as u8, *name).changed();
+                            // Image gobos from the fixture's GDTF replace the generic ones with the same number.
+                            let name = |i: u8| match i {
+                                0 => "Abierto".to_string(),
+                                i if (i as usize) <= t.gobo_images.len() => format!("Gobo {i} (imagen)"),
+                                i => library::GOBOS.get(i as usize).unwrap_or(&"?").to_string(),
+                            };
+                            egui::ComboBox::from_id_salt("gobo").selected_text(name(s.gobo)).show_ui(ui, |ui| {
+                                for i in 0..=t.max_gobo() {
+                                    changed |= ui.selectable_value(&mut s.gobo, i, name(i)).changed();
                                 }
                             })
                         });

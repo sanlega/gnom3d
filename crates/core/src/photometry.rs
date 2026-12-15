@@ -91,6 +91,9 @@ pub struct Emitter {
     /// Measured beam shape of the fixture type, if any.
     #[serde(skip)]
     pub profile: Option<&'static [f32]>,
+    /// Gobo images of the fixture type (see `FixtureType::gobo_images`).
+    #[serde(skip)]
+    pub gobo_images: &'static [Vec<u8>],
 }
 
 /// What shapes the beam beyond its cone; the renderer draws these, the lux maths ignores them.
@@ -177,6 +180,7 @@ pub fn emitters(scene: &Scene) -> Vec<Emitter> {
                     beam_half_rad,
                     optics,
                     profile,
+                    gobo_images: &t.gobo_images,
                 });
             }
             continue;
@@ -195,6 +199,7 @@ pub fn emitters(scene: &Scene) -> Vec<Emitter> {
             beam_half_rad,
             optics,
             profile,
+            gobo_images: &t.gobo_images,
         });
     }
     out

@@ -1350,6 +1350,7 @@ name = "gnom3d-gdtf"
 version = "0.4.0"
 dependencies = [
  "gnom3d-core",
+ "image",
  "roxmltree",
  "serde",
  "zip",

@@ -261,14 +261,30 @@ pub struct FixtureType {
     /// frost and iris scale it like the analytic beam. `None`: analytic Gaussian beam.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub beam_profile: Option<Vec<f32>>,
+    /// Gobo wheel images: `GOBO_IMAGE_SIZE`² bytes each, row-major, 0 blocks and 255 lets light
+    /// through. Gobo index n shows image n - 1; indices past the images use the generic gobos.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gobo_images: Vec<Vec<u8>>,
 }
 
 pub const PROFILE_SAMPLES: usize = 64;
+/// Side of a gobo image in pixels.
+pub const GOBO_IMAGE_SIZE: usize = 64;
+/// Gobo images one fixture type can carry.
+pub const MAX_GOBO_IMAGES: usize = 16;
 
 impl FixtureType {
+    /// Highest gobo index: the generic gobos, or more when the type carries more images.
+    pub fn max_gobo(&self) -> u8 {
+        GOBO_COUNT.max(self.gobo_images.len().min(MAX_GOBO_IMAGES) as u8)
+    }
+
     /// Imported types are untrusted data: refuse anything the simulation cannot use safely.
     pub fn validate(&self) -> Result<(), String> {
         let bad = |what: &str| Err(format!("'{}': {what}", self.id));
+        if self.gobo_images.len() > MAX_GOBO_IMAGES || self.gobo_images.iter().any(|g| g.len() != GOBO_IMAGE_SIZE * GOBO_IMAGE_SIZE) {
+            return bad(&format!("at most {MAX_GOBO_IMAGES} gobo images of {GOBO_IMAGE_SIZE}×{GOBO_IMAGE_SIZE} pixels"));
+        }
         if self.id.trim().is_empty() || self.id.len() > 200 {
             return Err("fixture type id must be 1..200 characters".into());
         }
@@ -310,7 +326,7 @@ impl FixtureType {
                             e.speeds().iter().all(|v| (0.0..=MAX_STROBE_HZ).contains(v))
                         }
                         (Attribute::GoboTable { .. }, RangeEffect::Gobo { index, .. }) => {
-                            *index <= GOBO_COUNT && e.speeds().iter().all(|v| (-MAX_GOBO_RPM..=MAX_GOBO_RPM).contains(v))
+                            *index <= self.max_gobo() && e.speeds().iter().all(|v| (-MAX_GOBO_RPM..=MAX_GOBO_RPM).contains(v))
                         }
                         (Attribute::PrismTable { .. }, RangeEffect::PrismOut) => true,
                         (Attribute::PrismTable { .. }, RangeEffect::PrismIn { .. }) => {
@@ -429,7 +445,7 @@ impl FixtureType {
         s.strobe_hz = if has(&Attribute::Shutter) { finite_or(s.strobe_hz, 0.0).clamp(0.0, MAX_STROBE_HZ) } else { 0.0 };
         s.iris = if has(&Attribute::Iris) { finite_or(s.iris, 0.0).clamp(0.0, 1.0) } else { 0.0 };
         s.frost = if has(&Attribute::Frost) { finite_or(s.frost, 0.0).clamp(0.0, 1.0) } else { 0.0 };
-        s.gobo = if has(&Attribute::Gobo) { s.gobo.min(GOBO_COUNT) } else { 0 };
+        s.gobo = if has(&Attribute::Gobo) { s.gobo.min(self.max_gobo()) } else { 0 };
         s.gobo_rpm = if has(&Attribute::GoboRotation) { finite_or(s.gobo_rpm, 0.0).clamp(-MAX_GOBO_RPM, MAX_GOBO_RPM) } else { 0.0 };
         s.prism &= has(&Attribute::Prism);
         s.prism_rpm = if s.prism { finite_or(s.prism_rpm, 0.0).clamp(0.0, MAX_PRISM_RPM) } else { 0.0 };
@@ -579,6 +595,7 @@ fn build_library() -> Vec<FixtureType> {
             color: ColorSystem::Rgbw,
             modes: vec![moving_rgbw(true), extended("Extended 16ch", moving_rgbw(true), &[Iris, Frost, Gobo, GoboRotation, Prism])],
             beam_profile: None,
+            gobo_images: Vec::new(),
         },
         FixtureType {
             id: "generic.beam".into(),
@@ -599,6 +616,7 @@ fn build_library() -> Vec<FixtureType> {
             color: ColorSystem::Rgb,
             modes: vec![beam_std.clone(), extended("Extended 12ch", beam_std, &[Gobo, GoboRotation, Prism])],
             beam_profile: None,
+            gobo_images: Vec::new(),
         },
         FixtureType {
             id: "generic.wash".into(),
@@ -619,6 +637,7 @@ fn build_library() -> Vec<FixtureType> {
             color: ColorSystem::Rgbw,
             modes: vec![moving_rgbw(true), extended("Extended 12ch", moving_rgbw(true), &[Frost])],
             beam_profile: None,
+            gobo_images: Vec::new(),
         },
         FixtureType {
             id: "generic.par64".into(),
@@ -639,6 +658,7 @@ fn build_library() -> Vec<FixtureType> {
             color: ColorSystem::FixedCct { kelvin: 3200.0 },
             modes: vec![DmxMode { name: "Dimmer 1ch".into(), channels: vec![ch(Dimmer)] }],
             beam_profile: None,
+            gobo_images: Vec::new(),
         },
         FixtureType {
             id: "generic.ledpar".into(),
@@ -662,6 +682,7 @@ fn build_library() -> Vec<FixtureType> {
                 channels: vec![ch(Dimmer), ch(Red), ch(Green), ch(Blue), ch(White), ch(Shutter)],
             }],
             beam_profile: None,
+            gobo_images: Vec::new(),
         },
         FixtureType {
             id: "generic.ledbar".into(),
@@ -686,6 +707,7 @@ fn build_library() -> Vec<FixtureType> {
                 DmxMode { name: "Pixel 12xRGB+Dim 37ch".into(), channels: pixel_channels(12, false, true) },
             ],
             beam_profile: None,
+            gobo_images: Vec::new(),
         },
         FixtureType {
             id: "generic.pixelbar".into(),
@@ -710,6 +732,7 @@ fn build_library() -> Vec<FixtureType> {
                 DmxMode { name: "Single-cell 5ch".into(), channels: vec![ch(Dimmer), ch(Red), ch(Green), ch(Blue), ch(White)] },
             ],
             beam_profile: None,
+            gobo_images: Vec::new(),
         },
         FixtureType {
             id: "generic.cmy_spot".into(),
@@ -730,6 +753,7 @@ fn build_library() -> Vec<FixtureType> {
             color: ColorSystem::Cmy,
             modes: vec![cmy_std.clone(), extended("Extended 16ch", cmy_std, &[Iris, Frost, Gobo, GoboRotation, Prism])],
             beam_profile: None,
+            gobo_images: Vec::new(),
         },
         FixtureType {
             id: "generic.wheel_spot".into(),
@@ -750,6 +774,7 @@ fn build_library() -> Vec<FixtureType> {
             color: ColorSystem::ColorWheel,
             modes: vec![wheel_std.clone(), extended("Extended 13ch", wheel_std, &[Iris, Frost, Gobo, GoboRotation, Prism])],
             beam_profile: None,
+            gobo_images: Vec::new(),
         },
     ]
 }
@@ -809,6 +834,23 @@ mod tests {
         ok_bar.id = "custom.pixel_ok".into();
         ok_bar.modes = vec![DmxMode { name: "last".into(), channels: vec![ch(Attribute::CellRed { cell: 7 })] }];
         assert!(ok_bar.validate().is_ok());
+    }
+
+    #[test]
+    fn gobo_images_are_bounded_and_extend_the_gobo_range() {
+        let mut t = find("generic.spot").unwrap().clone();
+        t.id = "custom.gobo_images".into();
+        let img = vec![255u8; GOBO_IMAGE_SIZE * GOBO_IMAGE_SIZE];
+        t.gobo_images = vec![img.clone(); 8];
+        assert!(t.validate().is_ok());
+        assert_eq!(t.max_gobo(), 8, "more images than generic gobos raise the range");
+        let mut s = crate::FixtureState { gobo: 200, ..Default::default() };
+        t.clamp_state(&mut s);
+        assert_eq!(s.gobo, 8);
+        t.gobo_images.push(vec![0; 10]);
+        assert!(t.validate().is_err(), "wrong image size");
+        t.gobo_images = vec![img; MAX_GOBO_IMAGES + 1];
+        assert!(t.validate().is_err(), "too many images");
     }
 
     #[test]
