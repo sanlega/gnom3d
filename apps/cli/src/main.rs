@@ -17,7 +17,7 @@ USAGE:
   gnom3d-cli render <file.g3d> <out.png> [--width W] [--height H] [--quality Q]
                     [--eye x,y,z] [--target x,y,z] [--exposure E]
   gnom3d-cli bench [--fixtures 100,500] [--frames N] [--width W] [--height H] [--quality Q]
-  gnom3d-cli artnet-test <file.g3d> [--target 127.0.0.1:6454] [--seconds S]
+  gnom3d-cli artnet-test <file.g3d> [--sacn] [--target 127.0.0.1:6454|5568] [--seconds S]
 
 Quality: ultra_low | low | medium | high | ultra";
 
@@ -187,16 +187,18 @@ fn bench(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// Virtual DMX source: animates every patched fixture of a project and sends it as Art-Net.
+/// Virtual DMX source: animates every patched fixture of a project and sends it as Art-Net
+/// (or sACN with --sacn, unicast to --target).
 fn artnet_test(args: &[String]) -> Result<(), String> {
     let mut scene = project::load(Path::new(positional(args, 1)?))?.scene;
-    let target = flag(args, "--target").unwrap_or("127.0.0.1:6454");
+    let sacn = args.iter().any(|a| a == "--sacn");
+    let target = flag(args, "--target").unwrap_or(if sacn { "127.0.0.1:5568" } else { "127.0.0.1:6454" });
     let seconds: f32 = num(args, "--seconds", 30.0)?;
     let socket = std::net::UdpSocket::bind("0.0.0.0:0").map_err(|e| e.to_string())?;
     if target.starts_with("255.") || target.ends_with(".255:6454") {
         socket.set_broadcast(true).map_err(|e| e.to_string())?;
     }
-    println!("sending Art-Net to {target} for {seconds} s (Ctrl+C to stop)");
+    println!("sending {} to {target} for {seconds} s (Ctrl+C to stop)", if sacn { "sACN" } else { "Art-Net" });
     let start = Instant::now();
     let mut seq = 1u8;
     while start.elapsed().as_secs_f32() < seconds {
@@ -212,7 +214,12 @@ fn artnet_test(args: &[String]) -> Result<(), String> {
             }
         }
         for (u, data) in dmx::encode(&scene) {
-            socket.send_to(&gnom3d_artnet::encode(u - 1, seq, &data), target).map_err(|e| e.to_string())?;
+            let packet = if sacn {
+                gnom3d_artnet::sacn::encode(u, 100, seq, "gnom3d-cli", false, &data)
+            } else {
+                gnom3d_artnet::encode(u - 1, seq, &data)
+            };
+            socket.send_to(&packet, target).map_err(|e| e.to_string())?;
         }
         seq = seq.wrapping_add(1).max(1);
         std::thread::sleep(Duration::from_millis(25)); // ~40 Hz, typical DMX refresh

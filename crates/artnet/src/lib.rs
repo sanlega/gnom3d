@@ -1,10 +1,14 @@
-//! Art-Net (Art-Net 4, ArtDmx only). Receiving is passive and safe; it feeds the digital twin.
-//! Sending exists only for the virtual test device and defaults to loopback.
+//! DMX input over the network: Art-Net 4 (ArtDmx) and sACN (ANSI E1.31). Receiving is passive and
+//! safe; it feeds the digital twin. Sending exists only for the virtual test device (loopback default).
 //!
-//! Art-Net port-address `n` (0-based, 15 bit) maps to GNOM3D universe `n + 1`.
+//! Universes: Art-Net port-address `n` (0-based, 15 bit) is GNOM3D universe `n + 1`; sACN universe
+//! `n` (1..=63999) is GNOM3D universe `n`. Both protocols write one shared [`InputState`].
 
-use gnom3d_core::dmx::{Universe, Universes};
-use std::net::{SocketAddr, UdpSocket};
+pub mod sacn;
+
+use gnom3d_core::dmx::Universes;
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -12,6 +16,10 @@ use std::time::{Duration, Instant};
 pub const PORT: u16 = 6454;
 const ID: &[u8; 8] = b"Art-Net\0";
 const OP_DMX: u16 = 0x5000;
+/// E1.31 network data loss timeout: a source silent this long no longer owns its universe.
+pub const SOURCE_TIMEOUT: Duration = Duration::from_millis(2500);
+/// Priority given to Art-Net data when arbitrating against sACN (sACN's default priority).
+pub const ARTNET_PRIORITY: u8 = 100;
 
 #[derive(Debug, PartialEq)]
 pub struct ArtDmx {
@@ -44,12 +52,52 @@ pub fn encode(port_address: u16, sequence: u8, data: &[u8]) -> Vec<u8> {
     p
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Protocol {
+    ArtNet,
+    Sacn,
+}
+
+impl Protocol {
+    pub fn name(self) -> &'static str {
+        match self {
+            Protocol::ArtNet => "Art-Net",
+            Protocol::Sacn => "sACN",
+        }
+    }
+
+    pub fn port(self) -> u16 {
+        match self {
+            Protocol::ArtNet => PORT,
+            Protocol::Sacn => sacn::PORT,
+        }
+    }
+}
+
+/// Who is driving one universe right now.
+#[derive(Debug, Clone)]
+pub struct UniverseSource {
+    pub protocol: Protocol,
+    pub from: SocketAddr,
+    /// sACN source name; empty for Art-Net.
+    pub name: String,
+    pub priority: u8,
+    pub last: Instant,
+    pub packets: u64,
+}
+
+impl UniverseSource {
+    pub fn is_live(&self) -> bool {
+        self.last.elapsed() < SOURCE_TIMEOUT
+    }
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct InputState {
     pub universes: Universes,
+    pub sources: BTreeMap<u16, UniverseSource>,
     pub packets: u64,
     pub last_packet: Option<Instant>,
-    pub last_source: Option<SocketAddr>,
 }
 
 impl InputState {
@@ -57,42 +105,96 @@ impl InputState {
     pub fn is_live(&self) -> bool {
         self.last_packet.is_some_and(|t| t.elapsed() < Duration::from_secs(3))
     }
+
+    /// Apply one received DMX frame. The highest priority live source owns a universe; among equal
+    /// priorities the newest packet wins.
+    /// shortcut: no HTP/LTP merge of equal-priority sources; add it when two desks must share a universe.
+    pub fn accept(&mut self, universe: u16, data: &[u8], src: UniverseSource) -> bool {
+        if let Some(cur) = self.sources.get(&universe)
+            && cur.is_live()
+            && src.priority < cur.priority
+        {
+            return false;
+        }
+        let uni = self.universes.entry(universe).or_insert([0; 512]);
+        let n = data.len().min(512);
+        uni[..n].copy_from_slice(&data[..n]);
+        let packets = self.sources.get(&universe).filter(|c| c.from == src.from).map_or(0, |c| c.packets) + 1;
+        self.last_packet = Some(src.last);
+        self.sources.insert(universe, UniverseSource { packets, ..src });
+        self.packets += 1;
+        true
+    }
+
+    /// A source said it stopped (sACN stream terminated): it no longer owns the universe.
+    fn release(&mut self, universe: u16, from: SocketAddr) {
+        if self.sources.get(&universe).is_some_and(|c| c.from == from) {
+            self.sources.remove(&universe);
+        }
+    }
 }
 
-/// Background UDP listener. Dropping it stops the thread.
+/// Background UDP listener for one protocol. Dropping it stops the thread.
 pub struct Receiver {
-    pub state: Arc<Mutex<InputState>>,
-    stop: Arc<AtomicBool>,
+    pub protocol: Protocol,
     pub local_addr: SocketAddr,
+    socket: UdpSocket,
+    joined: Mutex<BTreeSet<u16>>,
+    stop: Arc<AtomicBool>,
 }
 
 impl Receiver {
-    /// Bind and start listening (e.g. "0.0.0.0:6454"). Multiple sources: last packet wins.
-    pub fn start(bind: &str) -> std::io::Result<Self> {
+    /// Bind (e.g. "0.0.0.0:6454") and write every accepted frame into `state`.
+    pub fn start(protocol: Protocol, bind: &str, state: Arc<Mutex<InputState>>) -> std::io::Result<Self> {
         let socket = UdpSocket::bind(bind)?;
         socket.set_read_timeout(Some(Duration::from_millis(200)))?;
         let local_addr = socket.local_addr()?;
-        let state = Arc::new(Mutex::new(InputState::default()));
+        let rx = socket.try_clone()?;
         let stop = Arc::new(AtomicBool::new(false));
-        let (st, sp) = (state.clone(), stop.clone());
-        std::thread::Builder::new().name("artnet-rx".into()).spawn(move || {
-            let mut buf = [0u8; 1024];
+        let sp = stop.clone();
+        std::thread::Builder::new().name(format!("{}-rx", protocol.name())).spawn(move || {
+            let mut buf = [0u8; 1500];
             while !sp.load(Ordering::Relaxed) {
-                let Ok((n, from)) = socket.recv_from(&mut buf) else { continue };
-                let Some(p) = parse(&buf[..n]) else { continue };
-                let mut s = st.lock().expect("artnet state poisoned");
-                let uni: &mut Universe = s.universes.entry(p.port_address + 1).or_insert([0; 512]);
-                uni[..p.data.len()].copy_from_slice(&p.data);
-                s.packets += 1;
-                s.last_packet = Some(Instant::now());
-                s.last_source = Some(from);
+                let Ok((n, from)) = rx.recv_from(&mut buf) else { continue };
+                let p = &buf[..n];
+                let mut s = state.lock().expect("dmx input state poisoned");
+                let now = Instant::now();
+                match protocol {
+                    Protocol::ArtNet => {
+                        if let Some(d) = parse(p) {
+                            let src =
+                                UniverseSource { protocol, from, name: String::new(), priority: ARTNET_PRIORITY, last: now, packets: 0 };
+                            s.accept(d.port_address + 1, &d.data, src);
+                        }
+                    }
+                    Protocol::Sacn => match sacn::parse(p) {
+                        Some(d) if d.terminated => s.release(d.universe, from),
+                        Some(d) if !d.preview => {
+                            let src = UniverseSource { protocol, from, name: d.source_name, priority: d.priority, last: now, packets: 0 };
+                            s.accept(d.universe, &d.data, src);
+                        }
+                        _ => {}
+                    },
+                }
             }
         })?;
-        Ok(Self { state, stop, local_addr })
+        Ok(Self { protocol, local_addr, socket, joined: Mutex::new(BTreeSet::new()), stop })
     }
 
-    pub fn snapshot(&self) -> InputState {
-        self.state.lock().expect("artnet state poisoned").clone()
+    /// sACN arrives by multicast, one group per universe: join the groups of these universes.
+    /// No-op for Art-Net (broadcast/unicast). Returns the first join error, if any.
+    /// shortcut: joins on the default interface only; add an interface picker for multi-NIC show networks.
+    pub fn join(&self, universes: impl IntoIterator<Item = u16>) -> Result<(), String> {
+        if self.protocol != Protocol::Sacn {
+            return Ok(());
+        }
+        let mut joined = self.joined.lock().expect("joined poisoned");
+        for u in universes {
+            if (1..=sacn::MAX_UNIVERSE).contains(&u) && joined.insert(u) {
+                self.socket.join_multicast_v4(&sacn::multicast_group(u), &Ipv4Addr::UNSPECIFIED).map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -106,6 +208,14 @@ impl Drop for Receiver {
 mod tests {
     use super::*;
 
+    fn wait_for(state: &Arc<Mutex<InputState>>, packets: u64) -> InputState {
+        let t = Instant::now();
+        while state.lock().unwrap().packets < packets && t.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        state.lock().unwrap().clone()
+    }
+
     #[test]
     fn encode_parse_roundtrip() {
         let data: Vec<u8> = (0..512).map(|i| (i % 256) as u8).collect();
@@ -117,16 +227,55 @@ mod tests {
 
     #[test]
     fn receiver_gets_loopback_packets() {
-        let rx = Receiver::start("127.0.0.1:0").unwrap();
+        let state = Arc::new(Mutex::new(InputState::default()));
+        let rx = Receiver::start(Protocol::ArtNet, "127.0.0.1:0", state.clone()).unwrap();
         let tx = UdpSocket::bind("127.0.0.1:0").unwrap();
         tx.send_to(&encode(0, 1, &[255; 512]), rx.local_addr).unwrap();
-        let t = Instant::now();
-        while rx.snapshot().packets == 0 && t.elapsed() < Duration::from_secs(2) {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        let s = rx.snapshot();
+        let s = wait_for(&state, 1);
         assert_eq!(s.packets, 1);
         assert_eq!(s.universes[&1][511], 255, "Art-Net universe 0 is GNOM3D universe 1");
         assert!(s.is_live());
+    }
+
+    #[test]
+    fn sacn_receiver_gets_unicast_and_honours_termination() {
+        let state = Arc::new(Mutex::new(InputState::default()));
+        let rx = Receiver::start(Protocol::Sacn, "127.0.0.1:0", state.clone()).unwrap();
+        let tx = UdpSocket::bind("127.0.0.1:0").unwrap();
+        tx.send_to(&sacn::encode(7, 100, 1, "desk", false, &[0, 128, 255]), rx.local_addr).unwrap();
+        let s = wait_for(&state, 1);
+        assert_eq!(s.universes[&7][..3], [0, 128, 255], "sACN universe 7 is GNOM3D universe 7");
+        assert_eq!(s.sources[&7].name, "desk");
+        assert_eq!(s.sources[&7].protocol, Protocol::Sacn);
+        tx.send_to(&sacn::encode(7, 100, 2, "desk", true, &[0; 3]), rx.local_addr).unwrap();
+        let t = Instant::now();
+        while state.lock().unwrap().sources.contains_key(&7) && t.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let s = state.lock().unwrap().clone();
+        assert!(!s.sources.contains_key(&7), "terminated stream releases the universe");
+        assert_eq!(s.universes[&7][1], 128, "levels hold after the source stops");
+    }
+
+    #[test]
+    fn higher_priority_source_owns_the_universe() {
+        let mut s = InputState::default();
+        let src = |port: u16, priority: u8| UniverseSource {
+            protocol: Protocol::Sacn,
+            from: SocketAddr::from(([10, 0, 0, 1], port)),
+            name: String::new(),
+            priority,
+            last: Instant::now(),
+            packets: 0,
+        };
+        assert!(s.accept(1, &[10], src(1, 150)));
+        assert!(!s.accept(1, &[20], src(2, 100)), "lower priority is ignored while the owner is live");
+        assert_eq!(s.universes[&1][0], 10);
+        assert!(s.accept(1, &[30], src(3, 150)), "equal priority: newest wins");
+        assert_eq!(s.universes[&1][0], 30);
+        let mut stale = src(3, 150);
+        stale.last = Instant::now() - SOURCE_TIMEOUT * 2;
+        s.sources.insert(1, stale);
+        assert!(s.accept(1, &[40], src(2, 100)), "a silent owner times out");
     }
 }

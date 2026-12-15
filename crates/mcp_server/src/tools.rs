@@ -309,25 +309,6 @@ const TOOLS: &[Tool] = &[
         },
     },
     Tool {
-        name: "cue_record",
-        description: "Record the current state of fixtures (given ids, or all fixtures) as a cue appended to the cue list, or replacing cue 'index' (1-based). Cues are simulation looks; nothing is sent to real devices.",
-        read_only: false,
-        destructive: false,
-        schema: || {
-            obj(
-                json!({ "name": {"type": "string"}, "fade_s": {"type": "number", "minimum": 0, "maximum": 600}, "ids": ids(), "index": {"type": "integer", "minimum": 1} }),
-                &["name"],
-            )
-        },
-    },
-    Tool {
-        name: "cue_go",
-        description: "Recall cue 'index' (1-based): its fixtures jump to the recorded look (the desktop crossfades with the cue's fade; here the end state applies at once). One undo step.",
-        read_only: false,
-        destructive: false,
-        schema: || obj(json!({ "index": {"type": "integer", "minimum": 1} }), &["index"]),
-    },
-    Tool {
         name: "scene_array",
         description: "Copy objects into an array of 'count' items (original included). Copy k is turned k*rotate_deg about the vertical axis through 'center', then moved k*offset. Circular: rotate_deg = 360/count. Copies of fixtures are unpatched.",
         read_only: false,
@@ -747,28 +728,6 @@ fn run(s: &mut Server, name: &str, a: &Value) -> ToolResult {
                 op => return Err(format!("unknown op '{op}'")),
             };
             exec(s, Command::Batch { commands })
-        }
-        "cue_record" => {
-            let scene = &s.session.doc.scene;
-            let ids: Vec<ObjectId> = opt(a, "ids")?.unwrap_or_default();
-            let c = gnom3d_core::cue::record(scene, &req::<String>(a, "name")?, opt(a, "fade_s")?.unwrap_or(3.0), &ids);
-            if c.states.is_empty() {
-                return Err("no fixtures to record".into());
-            }
-            let mut cues = scene.cues.clone();
-            match opt::<usize>(a, "index")? {
-                Some(i) if (1..=cues.len()).contains(&i) => cues[i - 1] = c,
-                Some(i) => return Err(format!("cue {i} does not exist ({} cues)", cues.len())),
-                None => cues.push(c),
-            }
-            exec(s, Command::SetCues { cues })
-        }
-        "cue_go" => {
-            let i: usize = req(a, "index")?;
-            let scene = &s.session.doc.scene;
-            let c =
-                i.checked_sub(1).and_then(|k| scene.cues.get(k)).ok_or(format!("cue {i} does not exist ({} cues)", scene.cues.len()))?;
-            exec(s, gnom3d_core::cue::fade_commands(scene, &[], c, 1.0))
         }
         "scene_array" => {
             let ids: Vec<ObjectId> = req(a, "ids")?;

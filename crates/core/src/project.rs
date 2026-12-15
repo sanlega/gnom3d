@@ -66,4 +66,13 @@ mod tests {
         assert!(load(&path).unwrap_err().contains("newer"));
         std::fs::remove_dir_all(dir).ok();
     }
+
+    #[test]
+    fn projects_saved_with_cues_still_load() {
+        // 0.3.0 development builds stored a cue list; GNOM3D is now a visualiser and ignores it.
+        let mut v = serde_json::to_value(ProjectFile::new("Old", crate::templates::concert(2))).unwrap();
+        v["scene"]["cues"] = serde_json::json!([{ "name": "Cue 1", "fade_s": 3.0, "states": [] }]);
+        let p: ProjectFile = serde_json::from_value(v).unwrap();
+        assert_eq!(p.name, "Old");
+    }
 }

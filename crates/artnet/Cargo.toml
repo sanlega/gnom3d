@@ -1,6 +1,6 @@
 [package]
 name = "gnom3d-artnet"
-description = "Art-Net 4 ArtDmx receive (digital twin input) and a loopback test sender"
+description = "DMX over the network: Art-Net 4 and sACN (E1.31) receive for the digital twin, plus a loopback test sender"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

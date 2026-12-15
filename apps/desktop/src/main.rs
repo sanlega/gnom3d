@@ -7,10 +7,10 @@ mod theme;
 use eframe::egui::{self, Color32, Key, KeyboardShortcut, Modifiers, RichText, Sense};
 use eframe::egui_wgpu;
 use glam::{EulerRot, Quat, Vec2, Vec3};
+use gnom3d_artnet::{InputState, Protocol, Receiver};
 use gnom3d_core::arrange::{self, Axis};
 use gnom3d_core::camera::Camera;
 use gnom3d_core::command::Command;
-use gnom3d_core::cue;
 use gnom3d_core::dmx::{self, DmxAddress};
 use gnom3d_core::fixtures;
 use gnom3d_core::motion::MotionSim;
@@ -21,6 +21,7 @@ use gnom3d_renderer::{FrameStats, Quality, RenderOptions, Renderer};
 use orbit::{Orbit, View};
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use theme::{ACCENT, WARN};
@@ -45,7 +46,7 @@ fn main() -> eframe::Result {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
     Design,
-    Lighting,
+    Live,
     Patch,
     Ai,
 }
@@ -111,7 +112,7 @@ enum Tool {
 
 const HELP: &str = "Clic: seleccionar (Ctrl+clic: añadir o quitar) · arrastrar en vacío: selección por área\n\
 Arrastrar un objeto: moverlo (Mayús: altura, Ctrl: rejilla de 25 cm; los truss se unen por los extremos)\n\
-W mover · E rotar · M medir · F encuadrar · L biblioteca · Espacio GO · 1-4 espacios de trabajo\n\
+W mover · E rotar · M medir · F encuadrar · L biblioteca · 1-4 espacios de trabajo\n\
 Clic derecho: menú del objeto · arrastrar con botón derecho: orbitar · central o Mayús+derecho: desplazar · rueda: zoom";
 
 const AXES: [(Vec3, Color32); 3] =
@@ -122,17 +123,46 @@ fn autosave_path() -> PathBuf {
     std::env::temp_dir().join("gnom3d-autosave.g3d")
 }
 
-/// A cue being recalled: fixtures crossfade from `from` (their states at GO) over the cue's fade.
-struct CueFade {
-    cue: usize,
-    from: Vec<(ObjectId, FixtureState)>,
-    start: std::time::Instant,
+/// Network DMX input: Art-Net and sACN listen from launch (receive only) into one shared state.
+struct Input {
+    state: Arc<Mutex<InputState>>,
+    artnet: Option<Result<Receiver, String>>,
+    sacn: Option<Result<Receiver, String>>,
+}
+
+impl Input {
+    fn listen(p: Protocol, state: &Arc<Mutex<InputState>>) -> Result<Receiver, String> {
+        Receiver::start(p, &format!("0.0.0.0:{}", p.port()), state.clone())
+            .map_err(|e| format!("No se puede escuchar en UDP {} (¿otra aplicación lo usa?): {e}", p.port()))
+    }
+
+    fn new() -> Self {
+        let state = Arc::default();
+        Self { artnet: Some(Self::listen(Protocol::ArtNet, &state)), sacn: Some(Self::listen(Protocol::Sacn, &state)), state }
+    }
+
+    fn slot(&mut self, p: Protocol) -> &mut Option<Result<Receiver, String>> {
+        match p {
+            Protocol::ArtNet => &mut self.artnet,
+            Protocol::Sacn => &mut self.sacn,
+        }
+    }
+
+    fn set(&mut self, p: Protocol, on: bool) {
+        let state = self.state.clone();
+        *self.slot(p) = on.then(|| Self::listen(p, &state));
+    }
+
+    fn snapshot(&self) -> InputState {
+        self.state.lock().expect("dmx input state poisoned").clone()
+    }
+
+    fn listening(&self) -> bool {
+        [&self.artnet, &self.sacn].iter().any(|r| matches!(r, Some(Ok(_))))
+    }
 }
 
 struct App {
-    cue_fade: Option<CueFade>,
-    next_cue: usize,
-    record_fade: f32,
     mcp: Server,
     http: Option<http::HttpServer>,
     http_error: Option<String>,
@@ -166,8 +196,7 @@ struct App {
     frame: u32,
     stats: FrameStats,
     frame_ms: f32,
-    artnet: Option<gnom3d_artnet::Receiver>,
-    artnet_error: Option<String>,
+    input: Input,
     status: String,
     drag: Option<Drag>,
     library_filter: String,
@@ -220,9 +249,6 @@ impl App {
             work_light: true,
             units: Units::M,
             explorer_filter: String::new(),
-            cue_fade: None,
-            next_cue: 0,
-            record_fade: 3.0,
             mode: Mode::Design,
             selection: Vec::new(),
             tool: Tool::Move,
@@ -240,8 +266,7 @@ impl App {
             frame: 0,
             stats: FrameStats::default(),
             frame_ms: 0.0,
-            artnet: None,
-            artnet_error: None,
+            input: Input::new(),
             status,
             drag: None,
             library_filter: String::new(),
@@ -805,7 +830,7 @@ impl App {
             quality: self.quality,
             exposure: self.exposure,
             work_light: self.work_light.then(|| self.work_light_position()),
-            grid: self.mode != Mode::Lighting || self.work_light,
+            grid: self.mode != Mode::Live || self.work_light,
             selected: self.selection.clone(),
             frame: self.frame,
             ..Default::default()
@@ -844,10 +869,7 @@ impl App {
             if pressed(sc(Modifiers::COMMAND, Key::A)) {
                 self.select_all();
             }
-            if pressed(sc(Modifiers::NONE, Key::Space)) {
-                self.go(self.next_cue);
-            }
-            for (k, m) in [(Key::Num1, Mode::Design), (Key::Num2, Mode::Lighting), (Key::Num3, Mode::Patch), (Key::Num4, Mode::Ai)] {
+            for (k, m) in [(Key::Num1, Mode::Design), (Key::Num2, Mode::Live), (Key::Num3, Mode::Patch), (Key::Num4, Mode::Ai)] {
                 if pressed(sc(Modifiers::NONE, k)) {
                     self.set_mode(m);
                 }
@@ -878,7 +900,7 @@ impl App {
     fn set_mode(&mut self, m: Mode) {
         self.mode = m;
         // Lighting work happens in the dark; every other workspace keeps the work light on.
-        self.work_light = m != Mode::Lighting;
+        self.work_light = m != Mode::Live;
     }
 
     fn top_bar(&mut self, ui: &mut egui::Ui) {
@@ -957,7 +979,7 @@ impl App {
             let mut m = self.mode;
             let spaces = [
                 (Mode::Design, "Diseño", "1 · Montar el recinto y el rig"),
-                (Mode::Lighting, "Luces", "2 · Apuntar, colorear y grabar cues"),
+                (Mode::Live, "En vivo", "2 · Ver lo que manda tu consola por Art-Net o sACN"),
                 (Mode::Patch, "Patch", "3 · Direcciones DMX y monitor"),
                 (Mode::Ai, "Agentes", "4 · Servidor MCP para agentes de IA"),
             ];
@@ -966,7 +988,7 @@ impl App {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 theme::badge(ui, "SIMULACIÓN", theme::INFO)
-                    .on_hover_text("GNOM3D no envía nada a equipos reales. La entrada Art-Net solo escucha.");
+                    .on_hover_text("GNOM3D no envía nada a equipos reales. Art-Net y sACN solo escuchan.");
                 let name = &self.mcp.session.name;
                 let text = if self.mcp.session.is_dirty() { format!("{name} · sin guardar") } else { name.clone() };
                 ui.label(RichText::new(text).color(theme::MUTED));
@@ -986,13 +1008,23 @@ impl App {
                 if let Some(h) = &self.http {
                     theme::badge(ui, "MCP", theme::SUCCESS).on_hover_text(format!("Servidor MCP en http://{}/mcp", h.addr));
                 }
-                if let Some(rx) = &self.artnet {
-                    let st = rx.snapshot();
-                    if st.is_live() {
-                        theme::badge(ui, "ART-NET IN", theme::SUCCESS).on_hover_text(format!("{} paquetes recibidos", st.packets));
-                    } else {
-                        theme::badge(ui, "ART-NET: SIN SEÑAL", WARN);
+                let st = self.input.snapshot();
+                for p in [Protocol::Sacn, Protocol::ArtNet] {
+                    let live = st.sources.values().filter(|s| s.protocol == p && s.is_live()).count();
+                    match self.input.slot(p) {
+                        Some(Err(e)) => {
+                            theme::badge(ui, &format!("{}: ERROR", p.name().to_uppercase()), theme::DANGER).on_hover_text(e.as_str());
+                        }
+                        Some(Ok(_)) if live > 0 => {
+                            theme::badge(ui, &format!("{} IN", p.name().to_uppercase()), theme::SUCCESS)
+                                .on_hover_text(format!("{live} universos en vivo"));
+                        }
+                        _ => {}
                     }
+                }
+                if self.input.listening() && !st.is_live() {
+                    ui.label(RichText::new("Sin señal DMX").small().color(theme::FAINT))
+                        .on_hover_text("Escuchando Art-Net (UDP 6454) y sACN (UDP 5568). Nada recibido en los últimos 3 s.");
                 }
             });
         });
@@ -1387,181 +1419,71 @@ impl App {
         }
     }
 
-    /// Start recalling cue `i` (fades from the current states).
-    fn go(&mut self, i: usize) {
-        let Some(c) = self.scene().cues.get(i) else { return };
-        let ids: Vec<_> = c.states.iter().map(|(id, _)| *id).collect();
-        let from = cue::record(self.scene(), "", 0.0, &ids).states;
-        self.mcp.session.doc.end_gesture();
-        self.cue_fade = Some(CueFade { cue: i, from, start: std::time::Instant::now() });
-        self.next_cue = (i + 1) % self.scene().cues.len();
-    }
-
-    /// Advance a running fade one frame. The whole fade is one undo step.
-    fn tick_fade(&mut self, ctx: &egui::Context) {
-        let Some(f) = &self.cue_fade else { return };
-        let Some(c) = self.scene().cues.get(f.cue) else {
-            self.cue_fade = None;
-            return;
-        };
-        let t = if c.fade_s > 0.0 { f.start.elapsed().as_secs_f32() / c.fade_s } else { 1.0 };
-        let cmd = cue::fade_commands(self.scene(), &f.from, c, t);
-        self.exec_gesture("cue-fade".into(), cmd);
-        if t >= 1.0 {
-            self.cue_fade = None;
-            self.mcp.session.doc.end_gesture();
-        } else {
-            ctx.request_repaint();
-        }
-    }
-
-    fn cues_panel(&mut self, ui: &mut egui::Ui) {
-        theme::section(ui, "Cues", true, |ui| {
-            let (ids, all) = self.fixture_targets();
-            let next = self.next_cue;
-            if !self.scene().cues.is_empty() {
-                let label = format!("GO  ·  cue {}   (Espacio)", next + 1);
-                if theme::primary_wide(ui, &label).clicked() {
-                    self.go(next);
-                }
-            }
-            if let Some(f) = &self.cue_fade {
-                let fade = self.scene().cues.get(f.cue).map_or(1.0, |c| c.fade_s.max(1e-3));
-                ui.add(egui::ProgressBar::new(f.start.elapsed().as_secs_f32() / fade).text(format!("Fundido a la cue {}", f.cue + 1)));
-            }
-            ui.horizontal(|ui| {
-                let what = if all { "de todos los focos".to_owned() } else { format!("de los {} focos seleccionados", ids.len()) };
-                if ui.button("Grabar").on_hover_text(format!("Guarda el estado actual {what} como cue nueva")).clicked() {
-                    let mut cues = self.scene().cues.clone();
-                    let name = format!("Cue {}", cues.len() + 1);
-                    cues.push(cue::record(self.scene(), &name, self.record_fade, if all { &[] } else { &ids }));
-                    self.exec(Command::SetCues { cues });
-                }
-                ui.label(RichText::new("fundido").color(theme::MUTED));
-                ui.add(egui::DragValue::new(&mut self.record_fade).range(0.0..=cue::MAX_FADE_S).speed(0.1).suffix(" s"));
-            });
-            let mut cues = self.scene().cues.clone();
-            let mut edit = None;
-            let mut go = None;
-            egui::Grid::new("cues").num_columns(4).spacing([6.0, 4.0]).show(ui, |ui| {
-                for (i, c) in cues.iter_mut().enumerate() {
-                    let num = RichText::new(format!("{:>2}", i + 1)).monospace();
-                    ui.label(if i == next { num.color(ACCENT).strong() } else { num.color(theme::MUTED) });
-                    let name = ui.add(egui::TextEdit::singleline(&mut c.name).desired_width(110.0));
-                    let fade = ui.add(egui::DragValue::new(&mut c.fade_s).range(0.0..=cue::MAX_FADE_S).speed(0.1).suffix(" s"));
-                    if name.lost_focus() || fade.drag_stopped() || (fade.changed() && !fade.dragged()) {
-                        edit = Some(None);
-                    }
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        if ui.small_button("GO").clicked() {
-                            go = Some(i);
-                        }
-                        if ui.small_button("Actualizar").on_hover_text("Vuelve a grabar sus focos con el estado actual").clicked() {
-                            let ids: Vec<_> = c.states.iter().map(|(id, _)| *id).collect();
-                            c.states = cue::record(self.scene(), "", 0.0, &ids).states;
-                            edit = Some(None);
-                        }
-                        if ui.add(egui::Button::new(RichText::new("Borrar").small().color(theme::DANGER)).small()).clicked() {
-                            edit = Some(Some(i));
+    fn live_panel(&mut self, ui: &mut egui::Ui) {
+        theme::title(ui, "En vivo", Some("GNOM3D dibuja lo que manda tu consola por la red. Solo escucha: nunca envía."));
+        theme::section(ui, "Entradas", true, |ui| {
+            theme::props(ui, "inputs", |ui| {
+                for p in [Protocol::ArtNet, Protocol::Sacn] {
+                    theme::prop(ui, p.name(), |ui| {
+                        let mut on = self.input.slot(p).is_some();
+                        if theme::toggle(ui, &mut on, &format!("UDP {}", p.port())).clicked() {
+                            self.input.set(p, on);
                         }
                     });
+                }
+            });
+            for p in [Protocol::ArtNet, Protocol::Sacn] {
+                if let Some(Err(e)) = self.input.slot(p) {
+                    theme::warn(ui, e);
+                }
+            }
+            theme::hint(
+                ui,
+                "sACN: multicast de los universos que usa el rig, o unicast a este equipo. Si llegan los dos, manda la prioridad más alta (Art-Net cuenta como 100).",
+            );
+        });
+        let snap = self.input.snapshot();
+        let rig: std::collections::BTreeSet<u16> = self.scene().fixtures().filter_map(|(_, f)| f.patch.map(|p| p.universe)).collect();
+        let universes: std::collections::BTreeSet<u16> = rig.iter().copied().chain(snap.sources.keys().copied()).collect();
+        theme::section(ui, "Universos", true, |ui| {
+            if universes.is_empty() {
+                theme::empty(ui, "Nada patcheado", "Patchea los focos (espacio Patch) y envía DMX a esos universos.");
+                return;
+            }
+            egui::Grid::new("live-universes").striped(true).num_columns(4).spacing([12.0, 4.0]).show(ui, |ui| {
+                for h in ["UNIV.", "ORIGEN", "PRIO.", "ESTADO"] {
+                    ui.label(RichText::new(h).size(11.0).strong().color(theme::MUTED));
+                }
+                ui.end_row();
+                for u in universes {
+                    ui.label(RichText::new(u.to_string()).monospace());
+                    match snap.sources.get(&u) {
+                        Some(src) => {
+                            let who = if src.name.is_empty() { src.from.ip().to_string() } else { src.name.clone() };
+                            ui.label(format!("{} · {who}", src.protocol.name()))
+                                .on_hover_text(format!("{} · {} paquetes", src.from, src.packets));
+                            ui.label(RichText::new(src.priority.to_string()).monospace().color(theme::MUTED));
+                            if src.is_live() {
+                                ui.label(RichText::new("en vivo").color(theme::SUCCESS));
+                            } else {
+                                ui.label(RichText::new("parado").color(theme::FAINT));
+                            }
+                        }
+                        None => {
+                            ui.label(RichText::new("—").color(theme::FAINT));
+                            ui.label("");
+                            ui.label(RichText::new("sin datos").color(WARN));
+                        }
+                    }
+                    if !rig.contains(&u) {
+                        ui.label(RichText::new("ningún foco").color(theme::FAINT));
+                    }
                     ui.end_row();
                 }
             });
-            if let Some(delete) = edit {
-                if let Some(i) = delete {
-                    cues.remove(i);
-                    self.next_cue = self.next_cue.min(cues.len().saturating_sub(1));
-                }
-                self.exec(Command::SetCues { cues });
+            if snap.sources.is_empty() {
+                theme::hint(ui, "Para probar sin consola: gnom3d-cli artnet-test show.g3d (añade --sacn para sACN).");
             }
-            if let Some(i) = go {
-                self.go(i);
-            }
-            if self.scene().cues.is_empty() {
-                theme::hint(ui, "Prepara un look y pulsa Grabar. GO (o Espacio) recupera las cues en orden con su fundido.");
-            }
-        });
-    }
-
-    fn lighting_panel(&mut self, ui: &mut egui::Ui) {
-        let (ids, all) = self.fixture_targets();
-        let subtitle = if all {
-            format!("Todos los focos ({}). Selecciona algunos para acotar.", ids.len())
-        } else {
-            format!("{} focos seleccionados", ids.len())
-        };
-        theme::title(ui, "Luces", Some(&subtitle));
-        let Some(first) = ids.first().and_then(|&id| self.scene().get(id)?.fixture()).map(|f| f.state) else {
-            theme::empty(ui, "Aún no hay focos", "Abre la biblioteca (L) y cuelga algunos en un truss.");
-            return;
-        };
-        ui.horizontal_wrapped(|ui| {
-            if ui.button("A tope").clicked() {
-                self.set_fixtures(&ids, None, |s| (s.dimmer, s.shutter_open) = (1.0, true));
-            }
-            if ui.button("Apagar").clicked() {
-                self.set_fixtures(&ids, None, |s| s.dimmer = 0.0);
-            }
-            if ui.button("Centrar pan/tilt").clicked() {
-                self.set_fixtures(&ids, None, |s| (s.pan_deg, s.tilt_deg) = (0.0, 0.0));
-            }
-            if all && ui.button("Seleccionarlos").clicked() {
-                self.selection = ids.clone();
-            }
-        });
-        let mut st = first;
-        theme::section(ui, "Intensidad", true, |ui| {
-            theme::props(ui, "master-int", |ui| {
-                theme::prop(ui, "Intensidad", |ui| {
-                    if ui.add(theme::percent(&mut st.dimmer)).changed() {
-                        self.set_fixtures(&ids, Some("master-dimmer"), |s| s.dimmer = st.dimmer);
-                    }
-                });
-                theme::prop(ui, "Zoom", |ui| {
-                    if ui
-                        .add(egui::Slider::new(&mut st.zoom_deg, 2.0..=60.0).suffix("°"))
-                        .on_hover_text("Limitado al rango de cada foco")
-                        .changed()
-                    {
-                        self.set_fixtures(&ids, Some("master-zoom"), |s| s.zoom_deg = st.zoom_deg);
-                    }
-                });
-                theme::prop(ui, "Obturador", |ui| {
-                    if ui.checkbox(&mut st.shutter_open, "Abierto").changed() {
-                        self.set_fixtures(&ids, None, |s| s.shutter_open = st.shutter_open);
-                    }
-                });
-            });
-        });
-        theme::section(ui, "Posición", true, |ui| {
-            theme::props(ui, "master-pos", |ui| {
-                theme::prop(ui, "Pan", |ui| {
-                    if ui.add(egui::Slider::new(&mut st.pan_deg, -270.0..=270.0).suffix("°")).changed() {
-                        self.set_fixtures(&ids, Some("master-pan"), |s| s.pan_deg = st.pan_deg);
-                    }
-                });
-                theme::prop(ui, "Tilt", |ui| {
-                    if ui.add(egui::Slider::new(&mut st.tilt_deg, -135.0..=135.0).suffix("°")).changed() {
-                        self.set_fixtures(&ids, Some("master-tilt"), |s| s.tilt_deg = st.tilt_deg);
-                    }
-                });
-            });
-        });
-        theme::section(ui, "Color", true, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                for (name, value, chip) in theme::LIGHT_PRESETS {
-                    if theme::swatch(ui, chip, name).clicked() {
-                        self.set_fixtures(&ids, None, |s| s.color = value);
-                    }
-                }
-                ui.add_space(6.0);
-                if ui.color_edit_button_rgb(&mut st.color).on_hover_text("Color libre").changed() {
-                    self.set_fixtures(&ids, Some("master-color"), |s| s.color = st.color);
-                }
-            });
         });
     }
 
@@ -1604,7 +1526,18 @@ impl App {
                     });
                 }
                 if !matches!(t.color, fixtures::ColorSystem::FixedCct { .. }) {
-                    theme::prop(ui, "Color", |ui| changed |= ui.color_edit_button_rgb(&mut s.color).changed());
+                    theme::prop(ui, "Color", |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            for (name, value, chip) in theme::LIGHT_PRESETS {
+                                if theme::swatch(ui, chip, name).clicked() {
+                                    s.color = value;
+                                    changed = true;
+                                }
+                            }
+                            changed |= ui.color_edit_button_rgb(&mut s.color).on_hover_text("Color libre").changed();
+                        });
+                    });
                 }
                 theme::prop(ui, "Obturador", |ui| changed |= ui.checkbox(&mut s.shutter_open, "Abierto").changed());
             });
@@ -1715,24 +1648,6 @@ impl App {
                         commands: plan.into_iter().map(|(id, p)| Command::SetPatch { id, patch: Some(p) }).collect(),
                     });
                 }
-                ui.separator();
-                let mut on = self.artnet.is_some();
-                if theme::toggle(ui, &mut on, "Entrada Art-Net (UDP 6454)")
-                    .on_hover_text("Recibe DMX de una consola o de DMX-GNOME. Solo escucha: nunca envía.")
-                    .clicked()
-                    && self.artnet.take().is_none()
-                {
-                    match gnom3d_artnet::Receiver::start(&format!("0.0.0.0:{}", gnom3d_artnet::PORT)) {
-                        Ok(r) => {
-                            self.artnet = Some(r);
-                            self.artnet_error = None;
-                        }
-                        Err(e) => self.artnet_error = Some(format!("No se puede escuchar en UDP {}: {e}", gnom3d_artnet::PORT)),
-                    }
-                }
-                if let Some(e) = &self.artnet_error {
-                    theme::warn(ui, e);
-                }
             });
         });
         let issues = dmx::find_conflicts(self.scene());
@@ -1773,12 +1688,13 @@ impl App {
                 ui.label(RichText::new("MONITOR DMX").size(11.0).strong().color(theme::MUTED));
                 ui.label(RichText::new("universo").color(theme::MUTED));
                 ui.add(egui::DragValue::new(&mut self.monitor_universe).range(1..=63999));
-                let live = self.artnet.as_ref().is_some_and(|r| r.snapshot().is_live());
-                theme::hint(ui, if live { "desde la entrada Art-Net" } else { "calculado del estado de los focos" });
+                let live = self.input.snapshot().is_live();
+                theme::hint(ui, if live { "lo que llega por la red" } else { "calculado del estado de los focos" });
             });
-            let values = match self.artnet.as_ref().map(|r| r.snapshot()).filter(|s| s.is_live()) {
-                Some(s) => s.universes.get(&self.monitor_universe).copied(),
-                None => dmx::encode(self.scene()).get(&self.monitor_universe).copied(),
+            let snap = self.input.snapshot();
+            let values = match snap.is_live() {
+                true => snap.universes.get(&self.monitor_universe).copied(),
+                false => dmx::encode(self.scene()).get(&self.monitor_universe).copied(),
             }
             .unwrap_or([0; 512]);
             let sel = self
@@ -2107,12 +2023,15 @@ impl App {
         self.last_frame = Instant::now();
         let mut view_scene = self.scene().clone();
         let mut live = false;
-        if let Some(rx) = &self.artnet {
-            let st = rx.snapshot();
-            if st.is_live() {
-                dmx::decode_into(&mut view_scene, &st.universes);
-                live = true;
-            }
+        if let Some(Ok(rx)) = &self.input.sacn
+            && let Err(e) = rx.join(self.scene().fixtures().filter_map(|(_, f)| f.patch.map(|p| p.universe)))
+        {
+            self.status = format!("Aviso: sACN no puede unirse al multicast: {e}");
+        }
+        let st = self.input.snapshot();
+        if st.is_live() {
+            dmx::decode_into(&mut view_scene, &st.universes);
+            live = true;
         }
         let moving = self.motion.step(&mut view_scene, dt);
         let opts = RenderOptions { width: w, height: h, ..self.render_options() };
@@ -2120,8 +2039,11 @@ impl App {
         self.stats = self.renderer.render(&view_scene, &cam, &opts);
         self.frame_ms = self.frame_ms * 0.9 + t0.elapsed().as_secs_f32() * 1000.0 * 0.1;
         self.frame = self.frame.wrapping_add(1);
-        if moving || live || self.artnet.is_some() {
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
+        if moving || live {
+            ui.ctx().request_repaint_after(Duration::from_millis(16));
+        } else if self.input.listening() {
+            // Idle but listening: wake up often enough to notice a console starting to send.
+            ui.ctx().request_repaint_after(Duration::from_millis(250));
         }
 
         let view = self.renderer.output_view().expect("rendered").clone();
@@ -2391,7 +2313,6 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.shortcuts(&ctx);
-        self.tick_fade(&ctx);
         if ctx.input(|i| i.viewport().close_requested()) {
             if self.mcp.session.is_dirty() && !self.allow_close {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -2412,9 +2333,8 @@ impl eframe::App for App {
         egui::Panel::right("inspector").resizable(true).default_size(340.0).show(ui, |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match self.mode {
                 Mode::Ai => self.ai_panel(ui),
-                Mode::Lighting => {
-                    self.lighting_panel(ui);
-                    self.cues_panel(ui);
+                Mode::Live => {
+                    self.live_panel(ui);
                     self.atmosphere_section(ui);
                 }
                 Mode::Design | Mode::Patch => self.inspector(ui),
@@ -2429,7 +2349,7 @@ impl eframe::App for App {
         self.recovery_window(&ctx);
 
         // Slider/text edits coalesce into one undo step until the interaction ends.
-        if !ctx.egui_is_using_pointer() && ctx.memory(|m| m.focused().is_none()) && self.drag.is_none() && self.cue_fade.is_none() {
+        if !ctx.egui_is_using_pointer() && ctx.memory(|m| m.focused().is_none()) && self.drag.is_none() {
             self.mcp.session.doc.end_gesture();
         }
     }

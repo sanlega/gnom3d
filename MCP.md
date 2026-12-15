@@ -35,7 +35,6 @@ Nombres `area_accion` (los clientes rechazan puntos). Todas devuelven `structure
 | render.capture_view | `render_capture_view` (devuelve imagen PNG; cámara por parámetros o `camera_id`) |
 | camera.create | `camera_create` (cámara persistente en la escena) |
 | scene.align / distribute / create_array | `scene_arrange` (align, distribute), `scene_array` (lineal o circular) |
-| lighting.create_look / show cues | `cue_record` (todas o `ids`, nueva o reemplaza `index`), `cue_go` (aplica el estado final; el fundido es del escritorio) |
 | import de modelos | `scene_import_model` (`.glb` dentro de la raíz; geometría embebida y validada) |
 
 **No implementadas todavía** (ver ROADMAP.md): project.list/snapshot/restore/export/get_statistics,

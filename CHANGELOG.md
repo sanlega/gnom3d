@@ -2,6 +2,16 @@
 
 ## 0.3.0 — 2026-12-15 — usabilidad y editor (Fase 2, parte 1)
 
+- GNOM3D es un visualizador: el DMX llega de fuera. Entrada sACN (E1.31) junto a Art-Net, las dos
+  escuchando desde el arranque (solo reciben). sACN por unicast o multicast (se une a los grupos de
+  los universos patcheados), respeta Stream_Terminated e ignora datos de preview. Si dos fuentes
+  mandan al mismo universo gana la de mayor prioridad (Art-Net = 100); una fuente que calla 2,5 s
+  deja de mandar. Nuevo espacio «En vivo» (tecla 2) con entradas y estado por universo; insignias
+  SACN IN / ART-NET IN en la barra de estado. `gnom3d-cli artnet-test --sacn` emite sACN.
+- Fuera la programación tipo consola: sin cues, GO ni panel Luces (y sin `cue_record`/`cue_go` en
+  MCP: 34 herramientas). Los proyectos guardados con cues siguen abriendo. El ajuste manual de focos
+  sigue en el inspector, ahora con muestras de color.
+
 - Interfaz rehecha con el sistema visual de DMX-GNOME (`theme.rs` + guía STYLE.md): fondo casi
   negro, grises neutros y naranja solo para lo activo; toda la interfaz en español. Barra superior
   con menús, espacios de trabajo (1–4), nombre del proyecto e insignia SIMULACIÓN; inspector por
@@ -13,8 +23,6 @@
 - Biblioteca (tecla L): ventana con miniaturas 3D reales de cada foco, estructura y modelo importado,
   vista previa 3D giratoria con el haz en niebla, especificaciones y una acción principal: «Añadir a
   la escena» o «Colgar en <truss>», que rellena el siguiente hueco libre de 60 cm del truss.
-- Programación: lista de cues (Grabar, GO con fundido de pan/tilt/dimmer/color/zoom, Space = GO
-  siguiente, Actualizar, Borrar). Se guarda en el proyecto. MCP: `cue_record`, `cue_go`.
 - Visor: luz de sala de 12 lux con contorno suave y fondo gris azulado oscuro; truss, escenario y
   cuerpos de focos se leen sin lavar los haces.
 - Explorador de escena agrupado por tipo (plegable, con contador, «Seleccionar los N» y búsqueda).

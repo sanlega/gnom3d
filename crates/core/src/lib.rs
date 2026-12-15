@@ -5,7 +5,6 @@
 pub mod arrange;
 pub mod camera;
 pub mod command;
-pub mod cue;
 pub mod dmx;
 pub mod fixtures;
 pub mod geometry;

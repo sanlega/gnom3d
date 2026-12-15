@@ -3,7 +3,8 @@
 # GNOM3D
 
 Diseño, visualización y simulación de espectáculos en 3D, nativo en Rust. Parte del ecosistema
-DMX-GNOME. Funciona 100 % en local; la IA (vía MCP) es opcional.
+DMX-GNOME. Es un visualizador: el DMX llega de fuera (consola, DMX-GNOME) por Art-Net o sACN; GNOM3D
+no es una consola. Funciona 100 % en local; la IA (vía MCP) es opcional.
 
 > Estado: **Fase 1 cerrada** (primera sección vertical). Ver [FEATURES.md](FEATURES.md) para saber qué está
 > implementado y verificado, y [ROADMAP.md](ROADMAP.md) para lo que falta.
@@ -12,15 +13,16 @@ DMX-GNOME. Funciona 100 % en local; la IA (vía MCP) es opcional.
 
 - Editor 3D nativo (`gnom3d`): escenarios, truss, escaleras, gradas, paredes, luminarias, modelos
   GLB y cámaras; selección múltiple y por rectángulo, gizmos mover/rotar, medición, alinear,
-  distribuir, arrays lineales y circulares, panel de iluminación multi-aparato, edición numérica en m/cm/mm/ft/in,
+  distribuir, arrays lineales y circulares, ajuste manual de focos (también en grupo), edición numérica en m/cm/mm/ft/in,
   deshacer/rehacer, autoguardado con recuperación, vistas Persp/Top/Front/Side, perfiles gráficos.
 - Motor GNOM3D Engine (wgpu): forward HDR, haces volumétricos (single scattering, Beer-Lambert,
   Henyey-Greenstein) por intersección analítica rayo-cono, tone mapping ACES.
 - Fotometría: candelas derivadas del flujo (lm) conservando lúmenes al hacer zoom, ley del inverso
   del cuadrado, cálculo de lux. Datos de aparatos **estimados** y etiquetados como tal.
 - Patch DMX: universos, auto-patch, detección de solapes, monitor DMX, mapeo DMX ↔ atributos
-  (16 bit pan/tilt). Entrada Art-Net (gemelo digital) y dispositivo virtual de prueba.
-- Servidor MCP (`gnom3d-mcp`, stdio y HTTP) con 36 herramientas, recursos `gnom3d://`,
+  (16 bit pan/tilt). Entrada Art-Net y sACN (E1.31, multicast y unicast, prioridades) activa al
+  arrancar, espacio «En vivo» con el estado de cada universo y dispositivo virtual de prueba.
+- Servidor MCP (`gnom3d-mcp`, stdio y HTTP) con 34 herramientas, recursos `gnom3d://`,
   transacciones y captura de imagen. Integrado también en la app de escritorio.
 - Proyectos `.g3d` (JSON versionado, guardado atómico con `.bak`).
 
@@ -32,7 +34,7 @@ cargo run --release -p gnom3d -- show.g3d --mcp-http 127.0.0.1:7431
 cargo run --release -p gnom3d-cli -- new show.g3d --fixtures 24
 cargo run --release -p gnom3d-cli -- render show.g3d view.png --quality high
 cargo run --release -p gnom3d-cli -- bench --fixtures 100,500,1000
-cargo run --release -p gnom3d-cli -- artnet-test show.g3d     # envía Art-Net a 127.0.0.1
+cargo run --release -p gnom3d-cli -- artnet-test show.g3d     # envía Art-Net a 127.0.0.1 (--sacn: sACN)
 cargo run --release -p gnom3d-mcp -- --root .                 # servidor MCP por stdio
 ```
 
@@ -45,6 +47,6 @@ Documentación: [ARCHITECTURE.md](ARCHITECTURE.md) · [MCP.md](MCP.md) · [PERFO
 ## Seguridad
 
 La aplicación arranca en simulación aislada: **ningún componente transmite DMX a equipos reales**.
-Art-Net solo se recibe. El emisor de pruebas de la CLI apunta a loopback por defecto. El servidor
+Art-Net y sACN solo se reciben (escuchan en UDP 6454 y 5568 desde el arranque). El emisor de pruebas de la CLI apunta a loopback por defecto. El servidor
 MCP restringe rutas a una carpeta raíz, exige `confirm:true` para borrar, y por HTTP solo escucha en
 loopback salvo que se configure un token.
