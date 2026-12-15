@@ -38,12 +38,12 @@ fn empty() -> Value {
 const TOOLS: &[Tool] = &[
     Tool {
         name: "project_create",
-        description: "Create a new project in memory (template 'empty', 'concert' or 'theatre'). Requires confirm:true if the open project has unsaved changes.",
+        description: "Create a new project in memory (template 'empty', 'concert', 'theatre', 'club', 'arena' or 'outdoor'). Requires confirm:true if the open project has unsaved changes.",
         read_only: false,
         destructive: true,
         schema: || {
             obj(
-                json!({ "name": {"type": "string"}, "template": {"enum": ["empty", "concert", "theatre"]}, "moving_heads": {"type": "integer", "minimum": 0, "maximum": 5000}, "confirm": {"type": "boolean"} }),
+                json!({ "name": {"type": "string"}, "template": {"enum": ["empty", "concert", "theatre", "club", "arena", "outdoor"]}, "moving_heads": {"type": "integer", "minimum": 0, "maximum": 5000}, "confirm": {"type": "boolean"} }),
                 &["name"],
             )
         },
@@ -440,6 +440,9 @@ fn run(s: &mut Server, name: &str, a: &Value) -> ToolResult {
                 "empty" => templates::empty(),
                 "concert" => templates::concert(opt(a, "moving_heads")?.unwrap_or(24usize).min(5000)),
                 "theatre" => templates::theatre(),
+                "club" => templates::club(),
+                "arena" => templates::arena(),
+                "outdoor" => templates::outdoor(),
                 t => return Err(format!("unknown template '{t}'")),
             };
             s.session = Session::new(req::<String>(a, "name")?, scene);

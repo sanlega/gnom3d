@@ -5,6 +5,10 @@
 - Entrada DMX: varias fuentes en el mismo universo se mezclan HTP (por defecto) o LTP, siempre dentro
   de la prioridad más alta; como mucho 8 fuentes por universo. Al perder la señal se mantiene el
   último look, igual que un nodo DMX-GNOME; «Soltar el último look» vuelve al estado del show.
+- Plantillas de club, pabellón y exterior (menú Archivo, `gnom3d-cli new --template`, MCP), con
+  ground support: torres de truss con cabecera y torres laterales con washes.
+- Registro de tipos de foco en tiempo de ejecución: los tipos importados viajan dentro del `.g3d`
+  (comando `SetFixtureType`, con deshacer) y se validan como datos no confiables.
 
 ## 0.4.0 — 2026-12-15 — óptica (Fase 3, parte 1)
 

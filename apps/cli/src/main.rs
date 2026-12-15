@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 const USAGE: &str = "gnom3d-cli — GNOM3D command line
 
 USAGE:
-  gnom3d-cli new <file.g3d> [--template empty|concert] [--fixtures N] [--name NAME]
+  gnom3d-cli new <file.g3d> [--template empty|concert|theatre|club|arena|outdoor] [--fixtures N] [--name NAME]
   gnom3d-cli info <file.g3d>
   gnom3d-cli validate <file.g3d>
   gnom3d-cli render <file.g3d> <out.png> [--width W] [--height H] [--quality Q]
@@ -59,6 +59,10 @@ fn run(args: &[String]) -> Result<(), String> {
             let scene = match flag(args, "--template").unwrap_or("concert") {
                 "empty" => templates::empty(),
                 "concert" => templates::concert(num(args, "--fixtures", 24)?),
+                "theatre" => templates::theatre(),
+                "club" => templates::club(),
+                "arena" => templates::arena(),
+                "outdoor" => templates::outdoor(),
                 t => return Err(format!("unknown template '{t}'")),
             };
             let name = flag(args, "--name").unwrap_or("Untitled show");

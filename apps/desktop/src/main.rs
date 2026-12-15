@@ -921,6 +921,15 @@ impl App {
                 if ui.button("Nuevo desde plantilla de teatro").clicked() {
                     self.request(Pending::New(templates::theatre));
                 }
+                if ui.button("Nuevo desde plantilla de club").clicked() {
+                    self.request(Pending::New(templates::club));
+                }
+                if ui.button("Nuevo desde plantilla de pabellón").clicked() {
+                    self.request(Pending::New(templates::arena));
+                }
+                if ui.button("Nuevo desde plantilla de exterior").clicked() {
+                    self.request(Pending::New(templates::outdoor));
+                }
                 ui.separator();
                 if ui.button("Abrir…   Ctrl+O").clicked() {
                     self.request(Pending::Open);
