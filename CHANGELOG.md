@@ -2,6 +2,12 @@
 
 ## Sin publicar
 
+- Color sustractivo y ruedas de color: nuevos atributos `Cyan`, `Magenta`, `Yellow`, `Cto` (mezcla
+  lineal hacia blanco cálido ~3200 K) y `ColorWheel` (ranuras discretas validadas por rango DMX y
+  color sRGB lineal, sin colores partidos ni giro continuo). Dos nuevos tipos genéricos estimados en
+  la biblioteca: `CMY Moving Spot (600 W class)` (CMY + CTO) y `Discharge Moving Spot, Colour Wheel
+  (250 W class)` (rueda de 8 ranuras). El importador GDTF mapea `ColorSub_C`/`M`/`Y`, `CTO` y
+  `Color1` convirtiendo CIE xyY de cada ranura a sRGB lineal.
 - Entrada DMX: varias fuentes en el mismo universo se mezclan HTP (por defecto) o LTP, siempre dentro
   de la prioridad más alta; como mucho 8 fuentes por universo. Al perder la señal se mantiene el
   último look, igual que un nodo DMX-GNOME; «Soltar el último look» vuelve al estado del show.

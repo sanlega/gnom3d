@@ -125,13 +125,15 @@ Pulsa `L`, el botón **Añadir desde la biblioteca** en el panel izquierdo o **V
 
 - Arriba tienes el campo **Buscar focos, estructuras, modelos…**, los filtros **Todo**, **Cabezas móviles**, **PAR y barras**, **Estructuras** y **Modelos**, y los botones **Importar GDTF…** e **Importar GLB…**.
 - A la izquierda aparecen las tarjetas con miniatura 3D. Al elegir una tarjeta, la columna derecha muestra una vista previa 3D giratoria (arrastra para girar, rueda para zoom, doble clic para reiniciar) y su ficha técnica (**Fabricante**, **Tipo**, **Potencia**, **Flujo**, **Haz**, **Pan / tilt**, **Velocidad**, **Color**, **Peso**, **Modos DMX** y **Datos**).
-- La biblioteca integrada incluye seis tipos genéricos con valores marcados como **Estimados** (no corresponden a un modelo real de fabricante):
+- La biblioteca integrada incluye ocho tipos genéricos con valores marcados como **Estimados** (no corresponden a un modelo real de fabricante):
   - `LED Moving Spot (400 W class)`
   - `Discharge Moving Beam (300 W class)`
   - `LED Moving Wash (19x15 W class)`
   - `PAR 64 (1000 W tungsten, CP62)`
   - `LED PAR RGBW (7x10 W class)`
   - `LED Batten RGB 1 m (single cell)`
+  - `CMY Moving Spot (600 W class)` (mezcla sustractiva CMY + CTO)
+  - `Discharge Moving Spot, Colour Wheel (250 W class)` (rueda de color de 8 ranuras)
 
 En el panel izquierdo, debajo de **Añadir desde la biblioteca**, también tienes botones directos para insertar **Escenario**, **Truss**, **Bloque**, **Pared**, **Escalera**, **Gradas**, **Cámara** (crea una cámara fija desde el punto de vista actual) y **GLB…**.
 
@@ -278,6 +280,8 @@ Los tipos genéricos arrancan en modo `Standard`, que no incluye canales de ópt
 | `PAR 64 (1000 W tungsten, CP62)` | `Dimmer 1ch` (Dimmer) | — |
 | `LED PAR RGBW (7x10 W class)` | `Standard 6ch` (Dimmer, R, G, B, W, Shutter) | — |
 | `LED Batten RGB 1 m (single cell)` | `Standard 4ch` (Dimmer, R, G, B) | — |
+| `CMY Moving Spot (600 W class)` | `Standard 11ch` (Pan 16b, Tilt 16b, Dimmer, Shutter, C, M, Y, CTO, Zoom) | `Extended 16ch` (+ Iris, Frost, Gobo, GoboRotation, Prism) |
+| `Discharge Moving Spot, Colour Wheel (250 W class)` | `Standard 8ch` (Pan 16b, Tilt 16b, Dimmer, Shutter, ColorWheel, Zoom) | `Extended 13ch` (+ Iris, Frost, Gobo, GoboRotation, Prism) |
 
 ### Convención de canales DMX de los tipos genéricos
 
@@ -299,6 +303,9 @@ Esta convención es propia de GNOM3D para sus tipos genéricos (`crates/core/src
 | Prisma (`Prism`) | `0–63` | Fuera |
 | | `64–127` | Dentro, parado |
 | | `128–255` | Dentro y girando (`0` a `30 rpm`) |
+| CMY (`Cyan`, `Magenta`, `Yellow`) | `0` → `255` | Mezcla sustractiva: `0` blanco (abierto) → `255` quita su componente complementario (`1 − v`) |
+| CTO (`Cto`) | `0` → `255` | `0` blanco de lámpara → `255` tinte cálido (~3200 K) |
+| Rueda de color genérica (`ColorWheel`) | Franjas de 32 (`0–31` … `224–255`) | Blanco, Rojo, Verde, Azul, Ámbar, Cian, Magenta, Amarillo (ranura discreta, sin colores partidos ni giro) |
 
 ---
 
@@ -322,13 +329,14 @@ Los tipos importados se guardan embebidos dentro del proyecto `.g3d` para que el
 
 **Se simula:**
 
-- Canales con mapeo lineal (en 8 o 16 bits cuando los dos primeros offsets son adyacentes): `Pan`, `Tilt`, `Dimmer`, color aditivo RGB/RGBW (`ColorAdd_R`/`ColorRGB_Red`, `ColorAdd_G`/`ColorRGB_Green`, `ColorAdd_B`/`ColorRGB_Blue`, `ColorAdd_W`), `Zoom` y `Frost1`.
-- Si el aparato no tiene mezcla aditiva RGB(W), usa blanco fijo con la `ColorTemperature` del primer `<Beam>` (o `3200 K` por defecto).
+- Canales con mapeo lineal (en 8 o 16 bits cuando los dos primeros offsets son adyacentes): `Pan`, `Tilt`, `Dimmer`, color aditivo RGB/RGBW (`ColorAdd_R`/`ColorRGB_Red`, `ColorAdd_G`/`ColorRGB_Green`, `ColorAdd_B`/`ColorRGB_Blue`, `ColorAdd_W`), color sustractivo CMY (`ColorSub_C`, `ColorSub_M`, `ColorSub_Y`), `CTO`, `Zoom` y `Frost1`.
+- Rueda de color discreta (`Color1`): lee las ranuras de `<Wheels>` (convirtiendo `Color` en CIE xyY a sRGB lineal) y sus rangos `DMXFrom` en `<ChannelSet>`; no simula colores partidos ni giro continuo.
+- Si el aparato no tiene color RGB(W), CMY, CTO ni rueda de color válida, usa blanco fijo con la `ColorTemperature` del primer `<Beam>` (o `3200 K` por defecto).
 - Datos físicos y de catálogo: fabricante, modelo, peso, potencia, flujo luminoso, ángulo de haz (y rango físico de pan, tilt y zoom leído de sus funciones), y los modos DMX (hasta 64 modos y 1024 canales por modo; `description.xml` hasta 16 MiB).
 
 **No se simula todavía:**
 
-- Atributos que dependen de tablas de funciones específicas de cada fabricante: obturador/estrobo (`Shutter*`), gobos (`Gobo*`), prisma (`Prism*`), iris (`Iris`), CMY/CTO, ruedas de color, macros, canales virtuales (`Offset="None"`), etc.
+- Atributos que dependen de tablas de funciones específicas de cada fabricante: obturador/estrobo (`Shutter*`), gobos (`Gobo*`), prisma (`Prism*`), iris (`Iris`), macros, canales virtuales (`Offset="None"`), o canales `Color1` sin rueda/ranuras válidas.
 - **Estos canales no desplazan el patch:** conservan su posición dentro del footprint del modo DMX para que las direcciones coincidan con la consola, y GNOM3D avisa de qué atributos no se simulan al importar (también figuran en las notas de la ficha del foco).
 - No se importan las mallas 3D (`<Models>`) ni los espectros ni las imágenes de ruedas del GDTF: el cuerpo 3D y las velocidades de pan/tilt se toman del tipo genérico más parecido (spot, beam, wash, barra LED o PAR). Si el GDTF omite flujo, potencia, peso o ángulo de haz, se rellenan con estimaciones del tipo genérico y el aparato queda etiquetado como **Estimados**; si el GDTF aporta esos datos, queda como **Fabricante**.
 
@@ -552,7 +560,7 @@ Si `gnom3d-cli artnet-test` funciona en el mismo ordenador pero los paquetes des
 
 Según `FEATURES.md` y `ROADMAP.md`, estas capacidades aún no están disponibles o son parciales en esta versión:
 
-- **Óptica y color:** CMY/CTO, rueda de color, gobos de imagen (atlas vía GDTF), aparatos multipíxel (la barra LED genérica se simula como una sola fuente) y niebla de densidad variable o volúmenes locales.
+- **Óptica y color:** colores partidos o giro continuo en ruedas de color, gobos de imagen (atlas vía GDTF), aparatos multipíxel (la barra LED genérica se simula como una sola fuente) y niebla de densidad variable o volúmenes locales.
 - **Focos GDTF:** aún no se simulan obturador, gobos ni prisma por tablas de funciones ni se exporta GDTF.
 - **Fotometría y render:** el haz medido IES/LDT usa el perfil axial medio (sin asimetrías horizontales); el sombreado de superficies es Lambert + Blinn-Phong sin IBL ni texturas en `.glb`; solo las primeras 48 luces en orden de escena proyectan sombras y ocluyen haces en la niebla; el cálculo de lux es directo sin oclusión; sin light culling clustered.
 - **Intercambio y 3D:** MVR no lee ni escribe geometría 3D (los trusses importan con 4 m y escenarios/bloques como cubos de 1 m); en modelos 3D solo se importa `.glb` (sin OBJ, FBX ni STEP).
