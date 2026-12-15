@@ -2,6 +2,9 @@
 
 ## Sin publicar
 
+- MVR con medidas: al exportar, cada truss, escenario, bloque, escalera y pantalla lleva una caja
+  `.glb` con su tamaño (`<Geometry3D>`); al importar, el truss toma su longitud y los objetos su
+  tamaño, en vez de 4 m y 1 m fijos.
 - Exportar GDTF: `gnom3d-cli export-gdtf <tipo> <archivo.gdtf> [--project show.g3d]` y la
   herramienta MCP `fixture_type_export_gdtf` escriben un GDTF 1.2 con modos, canales, tablas de
   funciones, ruedas y datos del haz. Al importar GDTF también se leen `Iris` y `Gobo1Rotate` lineal.

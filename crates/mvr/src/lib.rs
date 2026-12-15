@@ -115,6 +115,8 @@ pub struct MvrScene {
     pub trusses: Vec<MvrTruss>,
     pub scene_objects: Vec<MvrSceneObject>,
     pub gdtf_files: Vec<EmbeddedGdtf>,
+    /// Embedded `.glb` models referenced by `<Geometry3D fileName>` (only their bounds are used).
+    pub models: Vec<EmbeddedGdtf>,
 }
 
 /// An embedded `.gdtf` archive found inside an `.mvr` ZIP container.
@@ -142,6 +144,8 @@ pub struct MvrTruss {
     pub uuid: String,
     pub name: String,
     pub transform: Transform,
+    /// First `<Geometries><Geometry3D fileName>`, if any.
+    pub geometry: Option<String>,
 }
 
 /// A `<SceneObject>` parsed from MVR, with transform already converted to GNOM3D coordinates.
@@ -150,6 +154,8 @@ pub struct MvrSceneObject {
     pub uuid: String,
     pub name: String,
     pub transform: Transform,
+    /// First `<Geometries><Geometry3D fileName>`, if any.
+    pub geometry: Option<String>,
 }
 
 /// Exports a GNOM3D [`Scene`] to an `.mvr` ZIP archive containing `GeneralSceneDescription.xml`
@@ -173,6 +179,20 @@ pub fn export_mvr(scene: &Scene, name: &str) -> Result<Vec<u8>, String> {
     xml.push_str("        <ChildList>\n");
 
     let worlds = scene.world_transforms();
+    // `(file name, GLB)` boxes carrying the real size of trusses and scene objects.
+    let mut models: Vec<(String, Vec<u8>)> = Vec::new();
+    // Same-sized objects share one file (millimetre names), keeping the archive small.
+    let mut geometry = |_uuid: &str, bounds: Option<(Vec3, Vec3)>| match bounds {
+        Some((min, max)) => {
+            let mm = |v: Vec3| format!("{}_{}_{}", (v.x * 1000.0).round(), (v.y * 1000.0).round(), (v.z * 1000.0).round());
+            let file = format!("gnom3d_box_{}__{}.glb", mm(min), mm(max)).replace('-', "m");
+            if !models.iter().any(|(f, _)| *f == file) {
+                models.push((file.clone(), gnom3d_core::model::box_glb(min, max)));
+            }
+            format!("            <Geometries><Geometry3D fileName=\"{file}\"/></Geometries>\n")
+        }
+        None => String::new(),
+    };
     for (idx, obj) in scene.objects.iter().enumerate() {
         let world = worlds.get(&obj.id).copied().unwrap_or(obj.transform);
         match &obj.kind {
@@ -202,12 +222,14 @@ pub fn export_mvr(scene: &Scene, name: &str) -> Result<Vec<u8>, String> {
                 let _ = writeln!(xml, "            <FixtureID>{fixture_id}</FixtureID>");
                 xml.push_str("          </Fixture>\n");
             }
-            ObjectKind::Truss { .. } => {
+            ObjectKind::Truss { length } => {
                 let uuid = object_uuid(obj.id.0, idx);
                 let mat = gnom3d_to_mvr_matrix(&world).map_err(|e| format!("truss '{}': {e}", obj.name))?;
                 let mat_str = format_mvr_matrix(&mat);
                 let _ = writeln!(xml, "          <Truss name=\"{}\" uuid=\"{uuid}\">", escape_xml_attr(&obj.name));
                 let _ = writeln!(xml, "            <Matrix>{mat_str}</Matrix>");
+                // ~290 mm square section, as the generic truss is drawn.
+                xml.push_str(&geometry(&uuid, Some((Vec3::new(-length / 2.0, -0.145, -0.145), Vec3::new(length / 2.0, 0.145, 0.145)))));
                 xml.push_str("          </Truss>\n");
             }
             ObjectKind::Stage { .. }
@@ -220,6 +242,21 @@ pub fn export_mvr(scene: &Scene, name: &str) -> Result<Vec<u8>, String> {
                 let mat_str = format_mvr_matrix(&mat);
                 let _ = writeln!(xml, "          <SceneObject name=\"{}\" uuid=\"{uuid}\">", escape_xml_attr(&obj.name));
                 let _ = writeln!(xml, "            <Matrix>{mat_str}</Matrix>");
+                let bounds = match &obj.kind {
+                    ObjectKind::Stage { width, depth, height } => {
+                        Some((Vec3::new(-width / 2.0, 0.0, -depth / 2.0), Vec3::new(width / 2.0, *height, depth / 2.0)))
+                    }
+                    ObjectKind::Block { size, .. } => Some((-*size / 2.0, *size / 2.0)),
+                    ObjectKind::Steps { width, count, step_depth, step_height } => {
+                        let n = *count as f32;
+                        Some((Vec3::new(-width / 2.0, 0.0, -n * step_depth), Vec3::new(width / 2.0, n * step_height, 0.0)))
+                    }
+                    ObjectKind::LedScreen { width, height, .. } => {
+                        Some((Vec3::new(-width / 2.0, -height / 2.0, -0.1), Vec3::new(width / 2.0, height / 2.0, 0.0)))
+                    }
+                    _ => None,
+                };
+                xml.push_str(&geometry(&uuid, bounds));
                 xml.push_str("          </SceneObject>\n");
             }
             ObjectKind::Camera { .. } => {}
@@ -238,6 +275,10 @@ pub fn export_mvr(scene: &Scene, name: &str) -> Result<Vec<u8>, String> {
         let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
         writer.start_file(ROOT_XML_NAME, options).map_err(|e| format!("failed to start {ROOT_XML_NAME} in MVR archive: {e}"))?;
         writer.write_all(xml.as_bytes()).map_err(|e| format!("failed to write {ROOT_XML_NAME} to MVR archive: {e}"))?;
+        for (file, bytes) in &models {
+            writer.start_file(file.as_str(), options).map_err(|e| format!("failed to start {file} in MVR archive: {e}"))?;
+            writer.write_all(bytes).map_err(|e| format!("failed to write {file} to MVR archive: {e}"))?;
+        }
         writer.finish().map_err(|e| format!("failed to finalize MVR zip archive: {e}"))?;
     }
     Ok(cursor.into_inner())
@@ -255,6 +296,7 @@ pub fn import_mvr(bytes: &[u8]) -> Result<MvrScene, String> {
 
     let mut xml_bytes: Option<Vec<u8>> = None;
     let mut gdtf_files: Vec<EmbeddedGdtf> = Vec::new();
+    let mut models: Vec<EmbeddedGdtf> = Vec::new();
     let mut seen_gdtf_names: HashSet<String> = HashSet::new();
     let mut total_embedded_bytes: usize = 0;
 
@@ -281,6 +323,11 @@ pub fn import_mvr(bytes: &[u8]) -> Result<MvrScene, String> {
             total_embedded_bytes =
                 total_embedded_bytes.checked_add(data.len()).ok_or_else(|| "embedded GDTF total size overflow".to_string())?;
             gdtf_files.push(EmbeddedGdtf { name: entry_name, bytes: data });
+        } else if entry_name.to_ascii_lowercase().ends_with(".glb") {
+            let remaining = MAX_TOTAL_EMBEDDED_BYTES.saturating_sub(total_embedded_bytes);
+            let data = read_bounded(entry, MAX_GDTF_ENTRY_BYTES.min(remaining), &entry_name)?;
+            total_embedded_bytes += data.len();
+            models.push(EmbeddedGdtf { name: entry_name, bytes: data });
         }
     }
 
@@ -289,6 +336,7 @@ pub fn import_mvr(bytes: &[u8]) -> Result<MvrScene, String> {
 
     let mut scene = parse_general_scene_description(xml)?;
     scene.gdtf_files = gdtf_files;
+    scene.models = models;
     Ok(scene)
 }
 
@@ -316,6 +364,7 @@ pub fn parse_general_scene_description(xml: &str) -> Result<MvrScene, String> {
         trusses: Vec::new(),
         scene_objects: Vec::new(),
         gdtf_files: Vec::new(),
+        models: Vec::new(),
     };
 
     let Some(layers_node) = find_child(scene_node, "Layers") else {
@@ -382,6 +431,16 @@ pub fn import_commands(bytes: &[u8]) -> Result<(Vec<Command>, Vec<String>), Stri
 pub fn to_commands(mvr: &MvrScene, type_for: impl Fn(&str) -> Option<String>) -> (Vec<Command>, Vec<String>) {
     let mut commands = Vec::new();
     let mut warnings = Vec::new();
+    // Bounds of a referenced embedded GLB; `.3ds` and missing files fall back to the defaults.
+    // shortcut: bounds are read in GNOM3D's local axes (Y up), as GNOM3D writes them; a third-party
+    // model authored Z-up would swap a block's height and depth (truss length on X is unaffected).
+    let bounds = |file: &Option<String>| {
+        let file = file.as_deref()?;
+        let m = mvr.models.iter().find(|m| m.name == file || m.name.rsplit('/').next() == Some(file))?;
+        let mesh = gnom3d_core::model::load_glb(&m.bytes).ok()?;
+        let size = mesh.max - mesh.min;
+        (size.is_finite() && size.min_element() >= 0.0 && size.max_element() > 0.01).then_some((mesh.min, mesh.max))
+    };
 
     for (idx, obj) in mvr.scene_objects.iter().enumerate() {
         let name = fallback_name(&obj.name, "SceneObject", idx);
@@ -389,8 +448,17 @@ pub fn to_commands(mvr: &MvrScene, type_for: impl Fn(&str) -> Option<String>) ->
             warnings.push(format!("skipped scene object '{name}': non-finite transform"));
             continue;
         }
+        // A block is centred on its origin: move it to the centre of the model's bounds.
+        let (transform, size) = match bounds(&obj.geometry) {
+            Some((min, max)) => {
+                let mut t = obj.transform;
+                t.position += t.rotation() * ((min + max) / 2.0);
+                (t, max - min)
+            }
+            None => (obj.transform, Vec3::ONE),
+        };
         commands.push(Command::Insert {
-            object: SceneObject::new(name, obj.transform, ObjectKind::Block { size: Vec3::ONE, color: DEFAULT_SCENE_OBJECT_COLOR }),
+            object: SceneObject::new(name, transform, ObjectKind::Block { size, color: DEFAULT_SCENE_OBJECT_COLOR }),
             index: None,
         });
     }
@@ -402,7 +470,12 @@ pub fn to_commands(mvr: &MvrScene, type_for: impl Fn(&str) -> Option<String>) ->
             continue;
         }
         commands.push(Command::Insert {
-            object: SceneObject::new(name, truss.transform, ObjectKind::Truss { length: DEFAULT_TRUSS_LENGTH_M }),
+            // A truss runs along local X: its model's X extent is its length.
+            object: SceneObject::new(
+                name,
+                truss.transform,
+                ObjectKind::Truss { length: bounds(&truss.geometry).map_or(DEFAULT_TRUSS_LENGTH_M, |(min, max)| max.x - min.x) },
+            ),
             index: None,
         });
     }
@@ -502,7 +575,7 @@ fn parse_child_list(
 
                 let uuid = attr_str(node, "uuid").to_string();
                 let name = attr_str(node, "name").to_string();
-                out.trusses.push(MvrTruss { uuid, name, transform });
+                out.trusses.push(MvrTruss { uuid, name, transform, geometry: geometry_file(node) });
 
                 if let Some(nested) = find_child(node, "ChildList") {
                     parse_child_list(nested, world, depth + 1, element_count, out)?;
@@ -516,7 +589,7 @@ fn parse_child_list(
 
                 let uuid = attr_str(node, "uuid").to_string();
                 let name = attr_str(node, "name").to_string();
-                out.scene_objects.push(MvrSceneObject { uuid, name, transform });
+                out.scene_objects.push(MvrSceneObject { uuid, name, transform, geometry: geometry_file(node) });
 
                 if let Some(nested) = find_child(node, "ChildList") {
                     parse_child_list(nested, world, depth + 1, element_count, out)?;
@@ -638,6 +711,11 @@ fn resolve_mode_name(scene: &Scene, fixture: &Fixture) -> String {
 
 fn fallback_name(raw: &str, prefix: &str, idx: usize) -> String {
     if raw.trim().is_empty() { format!("{prefix} {}", idx + 1) } else { raw.to_string() }
+}
+
+fn geometry_file(node: Node<'_, '_>) -> Option<String> {
+    let g = find_child(node, "Geometries")?.children().find(|n| n.is_element() && n.has_tag_name("Geometry3D"))?;
+    g.attribute("fileName").filter(|f| !f.is_empty()).map(str::to_string)
 }
 
 fn find_child<'a, 'input>(parent: Node<'a, 'input>, tag: &str) -> Option<Node<'a, 'input>> {
@@ -782,6 +860,45 @@ mod tests {
         }
         let hex_ok = bytes.iter().enumerate().all(|(i, &b)| matches!(i, 8 | 13 | 18 | 23) || b.is_ascii_hexdigit());
         hex_ok && bytes[14] == b'4' && matches!(bytes[19], b'8' | b'9' | b'a' | b'b' | b'A' | b'B')
+    }
+
+    #[test]
+    fn truss_and_scene_object_sizes_survive_the_round_trip() {
+        let mut scene = Scene::default();
+        let mut add = |name: &str, t: Transform, kind: ObjectKind| {
+            let mut o = SceneObject::new(name, t, kind);
+            o.id = scene.alloc_id();
+            scene.objects.push(o);
+        };
+        let turned = Transform { position: Vec3::new(1.0, 6.0, -2.0), rotation_deg: Vec3::new(0.0, 90.0, 0.0) };
+        add("Long truss", turned, ObjectKind::Truss { length: 10.0 });
+        add("Deck", Transform::at(Vec3::new(0.0, 0.0, -1.0)), ObjectKind::Stage { width: 8.0, depth: 6.0, height: 1.2 });
+        add("Riser", Transform::at(Vec3::new(3.0, 0.5, 0.0)), ObjectKind::Block { size: Vec3::new(2.0, 1.0, 1.5), color: [0.5; 3] });
+        add("Short truss", Transform::at(Vec3::new(0.0, 4.0, 0.0)), ObjectKind::Truss { length: 3.0 });
+        add("Same size", Transform::at(Vec3::new(0.0, 5.0, 0.0)), ObjectKind::Truss { length: 3.0 });
+
+        let bytes = export_mvr(&scene, "Sizes").unwrap();
+        let parsed = import_mvr(&bytes).unwrap();
+        assert_eq!(parsed.models.len(), 4, "same-sized objects share one model file");
+        let (commands, warnings) = import_commands(&bytes).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let objects: Vec<SceneObject> =
+            commands.into_iter().filter_map(|c| if let Command::Insert { object, .. } = c { Some(object) } else { None }).collect();
+        let get = |n: &str| objects.iter().find(|o| o.name == n).unwrap();
+        assert!(matches!(get("Long truss").kind, ObjectKind::Truss { length } if (length - 10.0).abs() < 1e-3));
+        assert!(matches!(get("Short truss").kind, ObjectKind::Truss { length } if (length - 3.0).abs() < 1e-3));
+        assert!((get("Long truss").transform.position - turned.position).length() < 1e-3);
+        // The deck comes back as a block of its size, centred half its height above the floor.
+        let deck = get("Deck");
+        assert!(
+            matches!(deck.kind, ObjectKind::Block { size, .. } if (size - Vec3::new(8.0, 1.2, 6.0)).length() < 1e-3),
+            "{:?}",
+            deck.kind
+        );
+        assert!((deck.transform.position - Vec3::new(0.0, 0.6, -1.0)).length() < 1e-3, "{:?}", deck.transform);
+        let riser = get("Riser");
+        assert!(matches!(riser.kind, ObjectKind::Block { size, .. } if (size - Vec3::new(2.0, 1.0, 1.5)).length() < 1e-3));
+        assert!((riser.transform.position - Vec3::new(3.0, 0.5, 0.0)).length() < 1e-3);
     }
 
     #[test]

@@ -123,6 +123,45 @@ pub fn import_commands(scene: &Scene, name: &str, bytes: &[u8], transform: Trans
     Ok(cmds)
 }
 
+/// A GLB holding one axis-aligned box from `min` to `max` (metres, Y up): how MVR export carries
+/// the real size of stages, blocks and trusses.
+pub fn box_glb(min: Vec3, max: Vec3) -> Vec<u8> {
+    let mut bin = Vec::new();
+    for i in 0..8u32 {
+        let p = [if i & 1 == 0 { min.x } else { max.x }, if i & 2 == 0 { min.y } else { max.y }, if i & 4 == 0 { min.z } else { max.z }];
+        for v in p {
+            bin.extend(v.to_le_bytes());
+        }
+    }
+    // Two triangles per face; corner index bits are x=1, y=2, z=4.
+    let faces = [[0u16, 4, 6, 2], [1, 3, 7, 5], [0, 1, 5, 4], [2, 6, 7, 3], [0, 2, 3, 1], [4, 5, 7, 6]];
+    for [a, b, c, d] in faces {
+        for i in [a, b, c, a, c, d] {
+            bin.extend(i.to_le_bytes());
+        }
+    }
+    let json = format!(
+        r#"{{"asset":{{"version":"2.0","generator":"GNOM3D"}},"scene":0,"scenes":[{{"nodes":[0]}}],"nodes":[{{"mesh":0}}],"meshes":[{{"primitives":[{{"attributes":{{"POSITION":0}},"indices":1}}]}}],"accessors":[{{"bufferView":0,"componentType":5126,"count":8,"type":"VEC3","min":[{},{},{}],"max":[{},{},{}]}},{{"bufferView":1,"componentType":5123,"count":36,"type":"SCALAR"}}],"bufferViews":[{{"buffer":0,"byteOffset":0,"byteLength":96}},{{"buffer":0,"byteOffset":96,"byteLength":72}}],"buffers":[{{"byteLength":168}}]}}"#,
+        min.x, min.y, min.z, max.x, max.y, max.z
+    );
+    let mut j = json.into_bytes();
+    while !j.len().is_multiple_of(4) {
+        j.push(b' ');
+    }
+    let total = 12 + 8 + j.len() + 8 + bin.len();
+    let mut out = Vec::new();
+    out.extend(b"glTF");
+    out.extend(2u32.to_le_bytes());
+    out.extend((total as u32).to_le_bytes());
+    out.extend((j.len() as u32).to_le_bytes());
+    out.extend(b"JSON");
+    out.extend(j);
+    out.extend((bin.len() as u32).to_le_bytes());
+    out.extend(b"BIN\0");
+    out.extend(bin);
+    out
+}
+
 /// Minimal valid GLB: one triangle, node translated by +2 on X.
 #[doc(hidden)]
 pub fn sample_triangle_glb() -> Vec<u8> {
@@ -163,6 +202,13 @@ mod tests {
         assert_eq!(m.min, Vec3::new(2.0, 0.0, 0.0));
         assert_eq!(m.max, Vec3::new(3.0, 1.0, 0.0));
         assert!(Vec3::from(m.normals[0]).abs_diff_eq(Vec3::Z, 1e-6));
+    }
+
+    #[test]
+    fn box_glb_loads_back_with_its_bounds() {
+        let m = load_glb(&box_glb(Vec3::new(-4.0, 0.0, -0.15), Vec3::new(4.0, 0.3, 0.15))).unwrap();
+        assert_eq!((m.min, m.max), (Vec3::new(-4.0, 0.0, -0.15), Vec3::new(4.0, 0.3, 0.15)));
+        assert_eq!(m.triangles(), 12);
     }
 
     #[test]
