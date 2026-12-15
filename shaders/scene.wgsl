@@ -70,6 +70,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 
     // Hemispherical work light (lux) so geometry stays readable without show lighting.
     var radiance = albedo / PI * g.params.x * (0.6 + 0.4 * n.y);
+    // Faint rim from the same house light so silhouettes (truss, fixture bodies) read against the dark.
+    if kind != 3u {
+        radiance += vec3<f32>(g.params.x / PI * 0.15 * pow(1.0 - max(dot(n, v), 0.0), 3.0));
+    }
     for (var i = 0u; i < g.counts.x; i++) {
         let light = lights[i];
         let to_light = light.pos.xyz - in.world;

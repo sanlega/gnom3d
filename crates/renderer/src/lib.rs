@@ -112,7 +112,7 @@ impl Default for RenderOptions {
             height: 720,
             quality: Quality::Medium,
             exposure: 0.02,
-            ambient_lux: 3.0,
+            ambient_lux: 12.0,
             work_light: None,
             grid: true,
             bloom: 0.05,
@@ -880,7 +880,7 @@ impl Renderer {
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color { r: 0.004, g: 0.004, b: 0.005, a: 1.0 }),
+                        load: wgpu::LoadOp::Clear(wgpu::Color { r: 0.06, g: 0.065, b: 0.08, a: 1.0 }),
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -1035,7 +1035,7 @@ mod tests {
         };
         let mut scene = gnom3d_core::templates::concert(12);
         let cam = Camera::default();
-        let opts = RenderOptions { width: 320, height: 180, ..Default::default() };
+        let opts = RenderOptions { width: 320, height: 180, ambient_lux: 0.0, ..Default::default() };
         let (img, stats) = r.capture(&scene, &cam, &opts).unwrap();
         assert_eq!((img.width(), img.height()), (320, 180));
         assert_eq!(stats.active_lights, 20);
@@ -1065,7 +1065,7 @@ mod tests {
         };
         let mut scene = gnom3d_core::templates::concert(12);
         scene.atmosphere.density = 0.03;
-        let opts = RenderOptions { width: 160, height: 90, ..Default::default() };
+        let opts = RenderOptions { width: 160, height: 90, ambient_lux: 0.0, ..Default::default() };
         let target = glam::Vec3::new(0.0, 3.0, 0.0);
         // Front view (looking along -Z) from 30 m and from 500 m: an orthographic image must not change.
         let shot = |r: &mut Renderer, scene: &Scene, dist: f32| {
@@ -1082,8 +1082,9 @@ mod tests {
             ortho_height: Some(0.5),
         };
         let below = mean_luma(&r.capture(&scene, &under, &opts).unwrap().0);
-        assert!(below < 0.5, "beams must stop at the floor: {below}");
         scene.atmosphere.density = 0.0;
+        let background = mean_luma(&r.capture(&scene, &under, &opts).unwrap().0);
+        assert!(below - background < 0.5, "beams must stop at the floor: {below} vs {background}");
         let clear = shot(&mut r, &scene, 500.0);
         assert!(far > clear + 1.0, "haze must add scattered light in orthographic views: {far} vs {clear}");
     }

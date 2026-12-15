@@ -129,6 +129,7 @@ struct App {
     exposure: f32,
     work_light: bool,
     units: Units,
+    explorer_filter: String,
     mode: Mode,
     /// Selected objects; the last one is the primary (inspector, gizmo pivot).
     selection: Vec<ObjectId>,
@@ -191,6 +192,7 @@ impl App {
             exposure: 0.02,
             work_light: true,
             units: Units::M,
+            explorer_filter: String::new(),
             mode: Mode::Design,
             selection: Vec::new(),
             tool: Tool::Move,
@@ -483,7 +485,6 @@ impl App {
         RenderOptions {
             quality: self.quality,
             exposure: self.exposure,
-            ambient_lux: 2.0,
             work_light: self.work_light.then(|| self.work_light_position()),
             grid: self.mode != Mode::Lighting || self.work_light,
             selected: self.selection.clone(),
@@ -601,11 +602,14 @@ impl App {
                 }
             });
             ui.add(egui::Slider::new(&mut self.exposure, 0.001..=0.2).logarithmic(true).text("Exposure"));
-            egui::ComboBox::from_id_salt("units").selected_text(self.units.suffix().trim()).width(50.0).show_ui(ui, |ui| {
-                for u in Units::ALL {
-                    ui.selectable_value(&mut self.units, u, u.suffix().trim());
-                }
-            });
+            egui::ComboBox::from_id_salt("units").selected_text(format!("Units: {}", self.units.suffix().trim())).width(80.0).show_ui(
+                ui,
+                |ui| {
+                    for u in Units::ALL {
+                        ui.selectable_value(&mut self.units, u, u.suffix().trim());
+                    }
+                },
+            );
         });
     }
 
@@ -643,29 +647,56 @@ impl App {
 
     fn explorer(&mut self, ui: &mut egui::Ui) {
         ui.heading("Scene");
+        ui.add(egui::TextEdit::singleline(&mut self.explorer_filter).hint_text("Search…").desired_width(f32::INFINITY));
         let mut select = None;
+        let mut select_group = None;
         let mut toggle = None;
         let additive = ui.input(|i| i.modifiers.command);
-        let rows: Vec<_> = self.scene().objects.iter().map(|o| (o.id, o.name.clone(), o.kind.label(), o.visible, o.locked)).collect();
+        let filter = self.explorer_filter.to_lowercase();
+        // Rows grouped by kind, groups in order of first appearance.
+        let mut groups = Vec::<(&str, Vec<_>)>::new();
+        for o in &self.scene().objects {
+            if !filter.is_empty() && !o.name.to_lowercase().contains(&filter) && !o.kind.label().contains(&filter) {
+                continue;
+            }
+            let row = (o.id, o.name.clone(), o.visible, o.locked);
+            match groups.iter_mut().find(|(l, _)| *l == o.kind.label()) {
+                Some((_, rows)) => rows.push(row),
+                None => groups.push((o.kind.label(), vec![row])),
+            }
+        }
         egui::ScrollArea::vertical().id_salt("explorer").max_height(ui.available_height() * 0.5).show(ui, |ui| {
-            for (id, name, label, mut visible, locked) in rows {
-                ui.horizontal(|ui| {
-                    if ui.checkbox(&mut visible, "").on_hover_text("Visible").changed() {
-                        toggle = Some((id, visible));
-                    }
-                    let lock = if locked { " (locked)" } else { "" };
-                    let row = ui.selectable_label(self.selection.contains(&id), format!("{name}{lock}"));
-                    if row.clicked() {
-                        select = Some(id);
-                    }
-                    if row.secondary_clicked() && !self.selection.contains(&id) {
-                        self.select(Some(id));
-                    }
-                    row.context_menu(|ui| self.object_menu(ui));
-                    ui.label(RichText::new(label).weak().small());
-                });
+            for (label, rows) in groups {
+                egui::CollapsingHeader::new(format!("{label} ({})", rows.len()))
+                    .id_salt(label)
+                    .default_open(rows.len() <= 8)
+                    .open(if filter.is_empty() { None } else { Some(true) })
+                    .show(ui, |ui| {
+                        if rows.len() > 1 && ui.small_button(format!("Select all {}", rows.len())).clicked() {
+                            select_group = Some(rows.iter().map(|r| r.0).collect::<Vec<_>>());
+                        }
+                        for (id, name, mut visible, locked) in rows {
+                            ui.horizontal(|ui| {
+                                if ui.checkbox(&mut visible, "").on_hover_text("Visible").changed() {
+                                    toggle = Some((id, visible));
+                                }
+                                let lock = if locked { " (locked)" } else { "" };
+                                let row = ui.selectable_label(self.selection.contains(&id), format!("{name}{lock}"));
+                                if row.clicked() {
+                                    select = Some(id);
+                                }
+                                if row.secondary_clicked() && !self.selection.contains(&id) {
+                                    self.select(Some(id));
+                                }
+                                row.context_menu(|ui| self.object_menu(ui));
+                            });
+                        }
+                    });
             }
         });
+        if let Some(ids) = select_group {
+            self.selection = ids;
+        }
         match select {
             Some(id) if additive => self.toggle_selected(id),
             Some(id) => self.select(Some(id)),

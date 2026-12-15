@@ -2,6 +2,9 @@
 
 ## 0.3.0 — 2026-12-15 — usabilidad y editor (Fase 2, parte 1)
 
+- Visor: luz de sala de 12 lux con contorno suave y fondo gris azulado oscuro; truss, escenario y
+  cuerpos de focos se leen sin lavar los haces.
+- Explorador de escena agrupado por tipo (plegable, con contador, «Select all» y búsqueda).
 - Bloom: las lentes brillantes generan un halo suave (cadena de mips HDR con ponderación Karis para
   que un emisor muy intenso no vele la imagen).
 - Luz de trabajo: ahora es un downlight blanco real sobre el escenario (caída física, sin brillo en
