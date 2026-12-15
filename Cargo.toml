@@ -12,6 +12,7 @@ rust-version = "1.90"
 gnom3d-core = { path = "crates/core" }
 gnom3d-renderer = { path = "crates/renderer" }
 gnom3d-artnet = { path = "crates/artnet" }
+gnom3d-gdtf = { path = "crates/gdtf" }
 gnom3d-mcp = { path = "crates/mcp_server" }
 eframe = { version = "0.38", default-features = false, features = ["wgpu", "default_fonts", "accesskit"] }
 glam = { version = "0.34", features = ["serde", "bytemuck"] }

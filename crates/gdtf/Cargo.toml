@@ -1,0 +1,11 @@
+[package]
+name = "gnom3d-gdtf"
+description = "GDTF (DIN SPEC 15800, 1.1/1.2) fixture file parser"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+roxmltree = "0.21"
+serde = { workspace = true }
+zip = { version = "9", default-features = false, features = ["deflate"] }
