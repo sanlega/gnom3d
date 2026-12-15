@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.0 — 2026-12-15 — cierre de la Fase 1
+
+- Importación GLB (`gnom3d_core::model`): jerarquía de nodos con transformaciones horneadas,
+  normales generadas si faltan, validación de índices y tamaño (2 M triángulos máx.), malla
+  embebida en el `.g3d` y deduplicada por contenido. Dibujada instanciada por asset.
+- Cámaras como objetos de escena; «mirar por la cámara» en el escritorio.
+- Escritorio: selección múltiple (Ctrl+clic) y por rectángulo, gizmos mover (W) y rotar (E)
+  sobre toda la selección con snap (Ctrl), File → Import GLB, autoguardado cada 60 s con
+  recuperación al arrancar.
+- MCP: `scene_import_model`, `camera_create`, `render_capture_view` con `camera_id` (32 herramientas).
+
 ## 0.1.0 — 2026-12-15 — primera sección vertical
 
 - Núcleo `gnom3d-core`: escena con ids estables, Command Bus con inversos (undo/redo, lotes

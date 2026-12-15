@@ -5,20 +5,21 @@
 Diseño, visualización y simulación de espectáculos en 3D, nativo en Rust. Parte del ecosistema
 DMX-GNOME. Funciona 100 % en local; la IA (vía MCP) es opcional.
 
-> Estado: **Fase 1, primera sección vertical**. Ver [FEATURES.md](FEATURES.md) para saber qué está
+> Estado: **Fase 1 cerrada** (primera sección vertical). Ver [FEATURES.md](FEATURES.md) para saber qué está
 > implementado y verificado, y [ROADMAP.md](ROADMAP.md) para lo que falta.
 
 ## Qué hace hoy
 
-- Editor 3D nativo (`gnom3d`): escenarios, truss y luminarias; selección, arrastre, edición numérica
-  en m/cm/mm/ft/in, deshacer/rehacer, vistas Persp/Top/Front/Side, perfiles gráficos.
+- Editor 3D nativo (`gnom3d`): escenarios, truss, luminarias, modelos GLB y cámaras; selección
+  múltiple y por rectángulo, gizmos mover/rotar, edición numérica en m/cm/mm/ft/in,
+  deshacer/rehacer, autoguardado con recuperación, vistas Persp/Top/Front/Side, perfiles gráficos.
 - Motor GNOM3D Engine (wgpu): forward HDR, haces volumétricos (single scattering, Beer-Lambert,
   Henyey-Greenstein) por intersección analítica rayo-cono, tone mapping ACES.
 - Fotometría: candelas derivadas del flujo (lm) conservando lúmenes al hacer zoom, ley del inverso
   del cuadrado, cálculo de lux. Datos de aparatos **estimados** y etiquetados como tal.
 - Patch DMX: universos, auto-patch, detección de solapes, monitor DMX, mapeo DMX ↔ atributos
   (16 bit pan/tilt). Entrada Art-Net (gemelo digital) y dispositivo virtual de prueba.
-- Servidor MCP (`gnom3d-mcp`, stdio y HTTP) con 30 herramientas, recursos `gnom3d://`,
+- Servidor MCP (`gnom3d-mcp`, stdio y HTTP) con 32 herramientas, recursos `gnom3d://`,
   transacciones y captura de imagen. Integrado también en la app de escritorio.
 - Proyectos `.g3d` (JSON versionado, guardado atómico con `.bak`).
 
