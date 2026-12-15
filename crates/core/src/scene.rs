@@ -1,5 +1,9 @@
 use glam::{EulerRot, Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use crate::model::ModelMesh;
 
 use crate::dmx::DmxAddress;
 
@@ -95,6 +99,15 @@ pub enum ObjectKind {
         color: [f32; 3],
     },
     Fixture(Fixture),
+    /// Imported mesh (see `model`), referencing an embedded asset of the scene.
+    Model {
+        asset: String,
+        color: [f32; 3],
+    },
+    /// Viewpoint. Looks along local -Z (glTF convention), Y up.
+    Camera {
+        fov_y_deg: f32,
+    },
 }
 
 impl ObjectKind {
@@ -104,6 +117,8 @@ impl ObjectKind {
             ObjectKind::Truss { .. } => "truss",
             ObjectKind::Block { .. } => "block",
             ObjectKind::Fixture(_) => "fixture",
+            ObjectKind::Model { .. } => "model",
+            ObjectKind::Camera { .. } => "camera",
         }
     }
 }
@@ -161,6 +176,9 @@ pub struct Scene {
     /// Next id to hand out; always greater than any id in `objects`.
     #[serde(default)]
     pub next_id: u64,
+    /// Embedded meshes, shared by `ObjectKind::Model` objects. `Arc`: cloning a scene is cheap.
+    #[serde(default)]
+    pub assets: BTreeMap<String, Arc<ModelMesh>>,
 }
 
 impl Scene {

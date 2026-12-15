@@ -12,6 +12,8 @@ use crate::scene::{ObjectId, ObjectKind, Scene, SceneObject};
 pub enum Primitive {
     Cube,
     Cylinder,
+    /// Bounding box of an imported model; the renderer draws the model's own mesh instead.
+    Model,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,8 +76,8 @@ pub fn fixture_beam(obj: &SceneObject) -> Option<Beam> {
     Some(Beam { origin: frame.transform_point3(Vec3::Y * (front + 0.005)), direction: frame.transform_vector3(Vec3::Y).normalize() })
 }
 
-/// Append the world-space parts of `obj`.
-pub fn parts(obj: &SceneObject, out: &mut Vec<Part>) {
+/// Append the world-space parts of `obj` (`scene` supplies model assets).
+pub fn parts(scene: &Scene, obj: &SceneObject, out: &mut Vec<Part>) {
     let m = obj.transform.matrix();
     let mut push = |primitive, matrix, color, surface, emission| out.push(Part { primitive, matrix, color, surface, emission });
     match &obj.kind {
@@ -84,6 +86,20 @@ pub fn parts(obj: &SceneObject, out: &mut Vec<Part>) {
         }
         ObjectKind::Block { size, color } => {
             push(Primitive::Cube, m * box_at(Vec3::ZERO, *size), Vec3::from(*color), Surface::Matte, 0.0);
+        }
+        ObjectKind::Model { asset, color } => {
+            if let Some(a) = scene.assets.get(asset) {
+                let size = (a.max - a.min).max(Vec3::splat(1e-3));
+                push(Primitive::Model, m * box_at((a.min + a.max) / 2.0, size), Vec3::from(*color), Surface::Matte, 0.0);
+            }
+        }
+        ObjectKind::Camera { .. } => {
+            let body = Vec3::new(0.12, 0.14, 0.22);
+            push(Primitive::Cube, m * box_at(Vec3::Z * 0.16, body), Vec3::new(0.15, 0.15, 0.17), Surface::Metal, 0.0);
+            let lens = Mat4::from_translation(Vec3::Z * 0.02)
+                * Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2)
+                * Mat4::from_scale(Vec3::new(0.08, 0.08, 0.08));
+            push(Primitive::Cylinder, m * lens, Vec3::new(0.1, 0.5, 0.9), Surface::Metal, 0.0);
         }
         ObjectKind::Truss { length } => {
             let (l, h) = (*length, 0.125); // chord centres at ±125 mm, 48 mm tube
@@ -171,7 +187,7 @@ pub fn pick(scene: &Scene, origin: Vec3, dir: Vec3) -> Option<(ObjectId, f32)> {
     let mut buf = Vec::new();
     for o in scene.objects.iter().filter(|o| o.visible) {
         buf.clear();
-        parts(o, &mut buf);
+        parts(scene, o, &mut buf);
         for p in &buf {
             if let Some(t) = ray_unit_box(p.matrix, origin, dir)
                 && best.is_none_or(|(_, b)| t < b)
@@ -181,6 +197,34 @@ pub fn pick(scene: &Scene, origin: Vec3, dir: Vec3) -> Option<(ObjectId, f32)> {
         }
     }
     best
+}
+
+/// Parameter `s` of the point on the line `axis_o + s·axis_d` closest to the ray. Used by the
+/// translate gizmo. None when the ray is (nearly) parallel to the axis.
+pub fn closest_on_axis(ray_o: Vec3, ray_d: Vec3, axis_o: Vec3, axis_d: Vec3) -> Option<f32> {
+    let w = axis_o - ray_o;
+    let (a, b, c) = (axis_d.dot(axis_d), axis_d.dot(ray_d), ray_d.dot(ray_d));
+    let (d, e) = (axis_d.dot(w), ray_d.dot(w));
+    let denom = a * c - b * b;
+    (denom.abs() > 1e-6).then(|| (b * e - c * d) / denom)
+}
+
+/// Visible, unlocked objects whose origin projects inside the NDC rectangle (box selection).
+pub fn select_in_rect(scene: &Scene, view_proj: Mat4, min: glam::Vec2, max: glam::Vec2) -> Vec<ObjectId> {
+    scene
+        .objects
+        .iter()
+        .filter(|o| o.visible && !o.locked)
+        .filter(|o| {
+            let c = view_proj * o.transform.position.extend(1.0);
+            if c.w <= 0.0 {
+                return false;
+            }
+            let p = c.truncate() / c.w;
+            p.x >= min.x && p.x <= max.x && p.y >= min.y && p.y <= max.y && (0.0..=1.0).contains(&p.z)
+        })
+        .map(|o| o.id)
+        .collect()
 }
 
 /// Ray vs the unit box transformed by `m` (cylinders are approximated by their box).
@@ -237,6 +281,27 @@ mod tests {
         let mut hung = spot(0.0, 0.0);
         hung.transform.rotation_deg.x = 180.0;
         assert!(fixture_beam(&hung).unwrap().direction.abs_diff_eq(-Vec3::Y, 1e-5));
+    }
+
+    #[test]
+    fn axis_drag_and_box_selection() {
+        // Ray from (5, 2, 10) straight down -Z crosses the X axis line nearest at x = 5.
+        let s = closest_on_axis(Vec3::new(5.0, 2.0, 10.0), -Vec3::Z, Vec3::ZERO, Vec3::X).unwrap();
+        assert!((s - 5.0).abs() < 1e-5);
+        assert!(closest_on_axis(Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::X).is_none());
+
+        let mut scene = Scene::default();
+        for (i, x) in [(1u64, -2.0f32), (2, 0.0), (3, 6.0)] {
+            let mut o =
+                SceneObject::new("b", Transform::at(Vec3::new(x, 0.0, 0.0)), ObjectKind::Block { size: Vec3::ONE, color: [1.0; 3] });
+            o.id = ObjectId(i);
+            scene.objects.push(o);
+        }
+        scene.objects[0].locked = true;
+        let cam = crate::camera::Camera { eye: Vec3::new(0.0, 0.0, 10.0), target: Vec3::ZERO, ..Default::default() };
+        let vp = cam.view_proj(1.0);
+        let got = select_in_rect(&scene, vp, glam::Vec2::splat(-0.5), glam::Vec2::splat(0.5));
+        assert_eq!(got, vec![ObjectId(2)], "locked and out-of-rect objects are excluded");
     }
 
     #[test]

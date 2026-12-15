@@ -7,6 +7,7 @@ pub mod command;
 pub mod dmx;
 pub mod fixtures;
 pub mod geometry;
+pub mod model;
 pub mod motion;
 pub mod photometry;
 pub mod project;

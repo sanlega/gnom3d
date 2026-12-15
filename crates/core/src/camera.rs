@@ -25,6 +25,21 @@ impl Default for Camera {
 }
 
 impl Camera {
+    /// Camera of a scene camera object (looks along its local -Z).
+    pub fn from_object(o: &crate::SceneObject) -> Option<Camera> {
+        let crate::ObjectKind::Camera { fov_y_deg } = o.kind else { return None };
+        let forward = o.transform.rotation() * Vec3::NEG_Z;
+        Some(Camera { eye: o.transform.position, target: o.transform.position + forward * 10.0, fov_y_deg, ortho_height: None })
+    }
+
+    /// Transform that places a camera object at `eye` looking at `target` (yaw, pitch, no roll).
+    pub fn object_transform(&self) -> crate::Transform {
+        let d = (self.target - self.eye).normalize_or(Vec3::NEG_Z);
+        let pitch = d.y.clamp(-1.0, 1.0).asin().to_degrees();
+        let yaw = (-d.x).atan2(-d.z).to_degrees();
+        crate::Transform { position: self.eye, rotation_deg: Vec3::new(pitch, yaw, 0.0) }
+    }
+
     pub fn view(&self) -> Mat4 {
         let dir = (self.target - self.eye).normalize_or(Vec3::NEG_Z);
         let up = if dir.y.abs() > 0.999 { Vec3::NEG_Z } else { Vec3::Y };
@@ -64,6 +79,16 @@ mod tests {
             let c = Camera { ortho_height: ortho, ..Default::default() };
             let (_, d) = c.ray(Vec2::ZERO, 16.0 / 9.0);
             assert!(d.abs_diff_eq((c.target - c.eye).normalize(), 1e-4));
+        }
+    }
+
+    #[test]
+    fn camera_object_roundtrip() {
+        for target in [Vec3::new(3.0, 1.0, -4.0), Vec3::new(-2.0, 8.0, 5.0), Vec3::new(0.0, 0.0, 30.0)] {
+            let c = Camera { eye: Vec3::new(1.0, 2.0, 3.0), target, fov_y_deg: 40.0, ortho_height: None };
+            let o = crate::SceneObject::new("cam", c.object_transform(), crate::ObjectKind::Camera { fov_y_deg: 40.0 });
+            let back = Camera::from_object(&o).unwrap();
+            assert!((back.target - back.eye).normalize().abs_diff_eq((target - c.eye).normalize(), 1e-5));
         }
     }
 }

@@ -2,6 +2,9 @@
 //! `Document::execute`, so every change is validated, undoable and reported the same way.
 
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+
+use crate::model::ModelMesh;
 
 use crate::dmx::DmxAddress;
 use crate::fixtures;
@@ -51,6 +54,15 @@ pub enum Command {
     SetAtmosphere {
         atmosphere: Atmosphere,
     },
+    /// Embed a model mesh under `id` (see `model::import_commands`).
+    AddAsset {
+        id: String,
+        mesh: Arc<ModelMesh>,
+    },
+    /// Remove an embedded mesh that no object references.
+    RemoveAsset {
+        id: String,
+    },
     /// Atomic: either every command applies or none does.
     Batch {
         commands: Vec<Command>,
@@ -92,7 +104,7 @@ fn find_mut(scene: &mut Scene, id: ObjectId) -> Result<&mut SceneObject, Command
     scene.get_mut(id).ok_or_else(|| CommandError(format!("object {id} not found")))
 }
 
-fn validate_kind(kind: &mut ObjectKind) -> Result<Vec<String>, CommandError> {
+fn validate_kind(scene: &Scene, kind: &mut ObjectKind) -> Result<Vec<String>, CommandError> {
     let pos = |v: f32, what: &str| {
         if v.is_finite() && v > 0.0 && v < 10_000.0 { Ok(()) } else { err(format!("{what} must be > 0 m and < 10 km, got {v}")) }
     };
@@ -125,6 +137,16 @@ fn validate_kind(kind: &mut ObjectKind) -> Result<Vec<String>, CommandError> {
                 p.validate()?;
             }
         }
+        ObjectKind::Model { asset, .. } => {
+            if !scene.assets.contains_key(asset) {
+                return err(format!("model asset '{asset}' does not exist"));
+            }
+        }
+        ObjectKind::Camera { fov_y_deg } => {
+            if !(fov_y_deg.is_finite() && (1.0..=170.0).contains(fov_y_deg)) {
+                return err("camera fov_y_deg must be within 1..170");
+            }
+        }
     }
     Ok(warnings)
 }
@@ -137,7 +159,7 @@ pub fn apply(scene: &mut Scene, cmd: Command) -> Result<(Command, Outcome), Comm
             if !object.transform.is_finite() {
                 return err("transform contains non-finite values");
             }
-            let warnings = validate_kind(&mut object.kind)?;
+            let warnings = validate_kind(scene, &mut object.kind)?;
             if object.id.0 == 0 {
                 object.id = scene.alloc_id();
             } else if scene.get(object.id).is_some() {
@@ -169,7 +191,7 @@ pub fn apply(scene: &mut Scene, cmd: Command) -> Result<(Command, Outcome), Comm
             (Command::SetTransform { id, transform: old }, one(id))
         }
         Command::SetKind { id, mut kind } => {
-            let warnings = validate_kind(&mut kind)?;
+            let warnings = validate_kind(scene, &mut kind)?;
             let o = find_mut(scene, id)?;
             let old = std::mem::replace(&mut o.kind, kind);
             (Command::SetKind { id, kind: old }, Outcome { affected: vec![id], warnings })
@@ -211,6 +233,20 @@ pub fn apply(scene: &mut Scene, cmd: Command) -> Result<(Command, Outcome), Comm
             }
             let old = std::mem::replace(&mut scene.atmosphere, atmosphere);
             (Command::SetAtmosphere { atmosphere: old }, Outcome::default())
+        }
+        Command::AddAsset { id, mesh } => {
+            if scene.assets.contains_key(&id) {
+                return err(format!("asset '{id}' already exists"));
+            }
+            scene.assets.insert(id.clone(), mesh);
+            (Command::RemoveAsset { id }, Outcome::default())
+        }
+        Command::RemoveAsset { id } => {
+            if scene.objects.iter().any(|o| matches!(&o.kind, ObjectKind::Model { asset, .. } if *asset == id)) {
+                return err(format!("asset '{id}' is still used"));
+            }
+            let Some(mesh) = scene.assets.remove(&id) else { return err(format!("asset '{id}' not found")) };
+            (Command::AddAsset { id, mesh }, Outcome::default())
         }
         Command::Batch { commands } => {
             let mut inverses = Vec::with_capacity(commands.len());
