@@ -1,0 +1,62 @@
+# MCP — gnom3d-mcp
+
+Servidor Model Context Protocol del núcleo GNOM3D. Versiones negociadas: 2025-11-25, 2025-06-18,
+2025-03-26, 2024-11-05 (si el cliente pide otra, se responde la más reciente).
+
+## Ejecutar
+
+| Modo | Comando |
+|---|---|
+| stdio, headless | `gnom3d-mcp --root <carpeta> [--project show.g3d] [--read-only]` |
+| HTTP, headless | `gnom3d-mcp --root <carpeta> --http 127.0.0.1:7431 [--token T]` |
+| HTTP dentro de la app (edita lo que ves) | `gnom3d --mcp-http 127.0.0.1:7431` o modo **AI / MCP** → *Start HTTP server* |
+
+Endpoint HTTP: `POST /mcp` (JSON-RPC, respuesta `application/json`; notificaciones → 202).
+
+## Herramientas (30)
+
+Nombres `area_accion` (los clientes rechazan puntos). Todas devuelven `structuredContent` con
+`status`, `affected`, `warnings`, `undo_available`, `transaction` cuando modifican.
+
+| Enunciado | Implementado |
+|---|---|
+| project.create / open / save / get_info / validate | `project_create`, `project_open`, `project_save`, `project_get_info`, `project_validate` |
+| scene.list_objects / get_object / create_object / update_object | `scene_list_objects` (paginado, filtros), `scene_get_object`, `scene_create_object`, `scene_update_object` |
+| scene.delete_object | `scene_delete_objects` (requiere `confirm:true`) |
+| scene.duplicate_object / create_array | `scene_duplicate_object` (count + offset = array lineal) |
+| scene.batch_execute / undo / redo | `scene_batch_execute` (atómico), `scene_undo`, `scene_redo` |
+| transacciones | `transaction_begin`, `transaction_diff`, `transaction_commit`, `transaction_rollback` |
+| venue.create_stage / create_truss | `venue_create_stage`, `venue_create_truss` |
+| fixture.search_library / get_specifications / add | `fixture_search_library`, `fixture_get_specifications`, `fixture_add` (count, spacing, hung) |
+| fixture.set_attributes / lighting.set_color / set_intensity | `fixture_set_attributes` (ids o `all`) |
+| fixture.auto_patch / get_dmx_state | `fixture_auto_patch`, `fixture_set_patch`, `fixture_get_dmx_state` |
+| lighting.calculate_illuminance | `lighting_calculate_illuminance` (lux, min/max/media, uniformidad) |
+| atmosphere.set_density / configure_haze | `atmosphere_set` |
+| render.capture_view / camera.* | `render_capture_view` (devuelve imagen PNG; cámara por parámetros) |
+
+**No implementadas todavía** (ver ROADMAP.md): project.list/snapshot/restore/export/get_statistics,
+scene.group/align/distribute/find/get_bounds, venue.* (paredes, gradas, escaleras, import de planos,
+colisiones), fixture.import_gdtf/replace/create_group, lighting.create_look/analyse_coverage/heatmap,
+atmosphere volúmenes locales y airflow, audio.*, video.*, show.*, camera.* como objetos persistentes,
+render.export_video/set_quality global, rider.*, report.*.
+
+## Recursos
+
+`gnom3d://project/current`, `gnom3d://scene/objects`, `gnom3d://fixtures/library`,
+`gnom3d://dmx/universes`, `gnom3d://reports/validation`, `gnom3d://system/capabilities`.
+
+## Prompts
+
+`design_stage(width, depth, moving_heads)`: flujo guiado con transacción y verificación visual.
+
+## Seguridad
+
+- Rutas: solo dentro de `--root` (se canonicaliza el directorio; `..` fuera de la raíz se rechaza);
+  proyectos solo `.g3d`, imágenes solo `.png`.
+- `--read-only` rechaza toda herramienta sin `readOnlyHint`.
+- Destructivas: `scene_delete_objects` exige `confirm:true`; `project_create/open` exigen `confirm:true`
+  si hay cambios sin guardar. Todo es deshacible.
+- HTTP: valida `Origin` (solo localhost), loopback por defecto; fuera de loopback exige `--token`.
+- No existe ninguna herramienta que ejecute comandos del sistema ni que emita DMX a equipos reales.
+- El texto de ficheros importados es dato, nunca instrucción (declarado en `instructions`).
+- Registro de operaciones en memoria (`Server::log`), visible en el modo AI de la app.

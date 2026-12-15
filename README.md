@@ -1,5 +1,48 @@
 <img src="assets/icon.svg" width="64" height="64" alt="">
 
-# Gnom3D
+# GNOM3D
 
-Created in [T3 Code](https://t3.codes).
+Diseño, visualización y simulación de espectáculos en 3D, nativo en Rust. Parte del ecosistema
+DMX-GNOME. Funciona 100 % en local; la IA (vía MCP) es opcional.
+
+> Estado: **Fase 1, primera sección vertical**. Ver [FEATURES.md](FEATURES.md) para saber qué está
+> implementado y verificado, y [ROADMAP.md](ROADMAP.md) para lo que falta.
+
+## Qué hace hoy
+
+- Editor 3D nativo (`gnom3d`): escenarios, truss y luminarias; selección, arrastre, edición numérica
+  en m/cm/mm/ft/in, deshacer/rehacer, vistas Persp/Top/Front/Side, perfiles gráficos.
+- Motor GNOM3D Engine (wgpu): forward HDR, haces volumétricos (single scattering, Beer-Lambert,
+  Henyey-Greenstein) por intersección analítica rayo-cono, tone mapping ACES.
+- Fotometría: candelas derivadas del flujo (lm) conservando lúmenes al hacer zoom, ley del inverso
+  del cuadrado, cálculo de lux. Datos de aparatos **estimados** y etiquetados como tal.
+- Patch DMX: universos, auto-patch, detección de solapes, monitor DMX, mapeo DMX ↔ atributos
+  (16 bit pan/tilt). Entrada Art-Net (gemelo digital) y dispositivo virtual de prueba.
+- Servidor MCP (`gnom3d-mcp`, stdio y HTTP) con 30 herramientas, recursos `gnom3d://`,
+  transacciones y captura de imagen. Integrado también en la app de escritorio.
+- Proyectos `.g3d` (JSON versionado, guardado atómico con `.bak`).
+
+## Inicio rápido
+
+```sh
+cargo run --release -p gnom3d                      # app de escritorio (abre una plantilla de concierto)
+cargo run --release -p gnom3d -- show.g3d --mcp-http 127.0.0.1:7431
+cargo run --release -p gnom3d-cli -- new show.g3d --fixtures 24
+cargo run --release -p gnom3d-cli -- render show.g3d view.png --quality high
+cargo run --release -p gnom3d-cli -- bench --fixtures 100,500,1000
+cargo run --release -p gnom3d-cli -- artnet-test show.g3d     # envía Art-Net a 127.0.0.1
+cargo run --release -p gnom3d-mcp -- --root .                 # servidor MCP por stdio
+```
+
+Conectar Claude Code a la app abierta: `claude mcp add --transport http gnom3d http://127.0.0.1:7431/mcp`
+(o por stdio: `claude mcp add gnom3d -- <ruta>/gnom3d-mcp --root <carpeta>`).
+
+Documentación: [ARCHITECTURE.md](ARCHITECTURE.md) · [MCP.md](MCP.md) · [PERFORMANCE.md](PERFORMANCE.md) ·
+[ASSETS_LICENSES.md](ASSETS_LICENSES.md) · [docs/adr](docs/adr) · [CHANGELOG.md](CHANGELOG.md)
+
+## Seguridad
+
+La aplicación arranca en simulación aislada: **ningún componente transmite DMX a equipos reales**.
+Art-Net solo se recibe. El emisor de pruebas de la CLI apunta a loopback por defecto. El servidor
+MCP restringe rutas a una carpeta raíz, exige `confirm:true` para borrar, y por HTTP solo escucha en
+loopback salvo que se configure un token.
