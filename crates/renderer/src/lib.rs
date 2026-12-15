@@ -566,7 +566,7 @@ impl Renderer {
             viewport: [w as f32, h as f32, 1.0 / w as f32, 1.0 / h as f32],
             atmos: [scene.atmosphere.density, scene.atmosphere.anisotropy, 1.0, 0.0],
             params: [opts.ambient_lux, opts.exposure, opts.quality.volume_samples() as f32, opts.frame as f32],
-            counts: [self.lights.len() as u32, opts.grid as u32, self.beam_lights, 0],
+            counts: [self.lights.len() as u32, opts.grid as u32, self.beam_lights, camera.ortho_height.is_some() as u32],
         };
         self.queue.write_buffer(&self.globals_buf, 0, bytemuck::bytes_of(&globals));
 
@@ -746,6 +746,40 @@ mod tests {
         let (dark, s) = r.capture(&scene, &cam, &opts).unwrap();
         assert_eq!(s.active_lights, 0);
         assert!(mean_luma(&dark) < clear, "blackout must be darker");
+    }
+
+    #[test]
+    fn orthographic_views_see_haze_wherever_the_eye_is() {
+        let mut r = match Renderer::headless() {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("SKIPPED: {e}");
+                return;
+            }
+        };
+        let mut scene = gnom3d_core::templates::concert(12);
+        scene.atmosphere.density = 0.03;
+        let opts = RenderOptions { width: 160, height: 90, ..Default::default() };
+        let target = glam::Vec3::new(0.0, 3.0, 0.0);
+        // Front view (looking along -Z) from 30 m and from 500 m: an orthographic image must not change.
+        let shot = |r: &mut Renderer, scene: &Scene, dist: f32| {
+            let cam = Camera { eye: target + glam::Vec3::Z * dist, target, fov_y_deg: 45.0, ortho_height: Some(20.0) };
+            mean_luma(&r.capture(scene, &cam, &opts).unwrap().0)
+        };
+        let (near, far) = (shot(&mut r, &scene, 30.0), shot(&mut r, &scene, 500.0));
+        assert!((near - far).abs() < 1.0, "orthographic image depends on eye distance: {near} vs {far}");
+        // Looking up from below the floor, every beam is above the ground: nothing scatters below it.
+        let under = Camera {
+            eye: glam::Vec3::new(0.0, -0.5, 30.0),
+            target: glam::Vec3::new(0.0, -0.5, 0.0),
+            fov_y_deg: 45.0,
+            ortho_height: Some(0.5),
+        };
+        let below = mean_luma(&r.capture(&scene, &under, &opts).unwrap().0);
+        assert!(below < 0.5, "beams must stop at the floor: {below}");
+        scene.atmosphere.density = 0.0;
+        let clear = shot(&mut r, &scene, 500.0);
+        assert!(far > clear + 1.0, "haze must add scattered light in orthographic views: {far} vs {clear}");
     }
 
     #[test]

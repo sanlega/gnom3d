@@ -29,10 +29,28 @@ fn fs_volume(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let ndc = vec2<f32>(frag.x * g.viewport.z * 2.0 - 1.0, 1.0 - frag.y * g.viewport.w * 2.0);
     let o = unproject(vec3<f32>(ndc, 0.0));
     let seg = unproject(vec3<f32>(ndc, depth)) - o;
-    let tmax = min(length(seg), 300.0);
+    // Orthographic: the eye is at an arbitrary distance, so integrate the whole ray and skip
+    // view-path extinction; perspective: cap the sky at 300 m.
+    let ortho = g.counts.w == 1u;
+    let tmax = select(min(length(seg), 300.0), length(seg), ortho);
+    let view_sigma = select(sigma, 0.0, ortho);
     let d = normalize(seg);
     let samples = max(u32(g.params.z), 1u);
     let jitter = ign(frag.xy + vec2<f32>(f32(u32(g.params.w) % 64u) * 5.588238));
+
+    // Light does not pass through the floor (y = 0): keep only the part of the ray above it.
+    var ground0 = 0.0;
+    var ground1 = tmax;
+    if abs(d.y) > 1e-6 {
+        let tg = -o.y / d.y;
+        if d.y < 0.0 {
+            ground1 = min(ground1, tg);
+        } else {
+            ground0 = max(ground0, tg);
+        }
+    } else if o.y < 0.0 {
+        ground1 = -1.0;
+    }
 
     var acc = vec3<f32>(0.0);
     for (var i = 0u; i < g.counts.z; i++) {
@@ -78,8 +96,8 @@ fn fs_volume(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
             }
         }
         let tc = dot(p - o, d);
-        t0 = max(t0, max(0.0, tc - light.pos.w));
-        t1 = min(t1, min(tmax, tc + light.pos.w));
+        t0 = max(t0, max(ground0, tc - light.pos.w));
+        t1 = min(t1, min(ground1, tc + light.pos.w));
         if t1 <= t0 {
             continue;
         }
@@ -92,7 +110,7 @@ fn fs_volume(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
             let dist = sqrt(dist2);
             let l = v / dist;
             sum += profile(dot(l, a), light.cone.x) / dist2 * henyey_greenstein(dot(l, -d), g.atmos.y)
-                * exp(-sigma * (t + dist));
+                * exp(-view_sigma * t - sigma * dist);
         }
         acc += light.color.rgb * (sum * dt);
     }

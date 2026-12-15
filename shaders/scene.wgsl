@@ -45,7 +45,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let to_cam = g.cam_pos.xyz - in.world;
     let dist = length(to_cam);
     let v = to_cam / dist;
-    let fog = exp(-g.atmos.x * dist);
+    // An orthographic view has no viewer distance: no extinction along the view path.
+    let fog = select(exp(-g.atmos.x * dist), 1.0, g.counts.w == 1u);
 
     if kind == 2u {
         return vec4<f32>(in.color.rgb * in.color.a * fog, 1.0);
