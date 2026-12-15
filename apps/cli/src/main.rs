@@ -18,6 +18,7 @@ USAGE:
                     [--eye x,y,z] [--target x,y,z] [--exposure E]
   gnom3d-cli bench [--fixtures 100,500] [--frames N] [--width W] [--height H] [--quality Q]
   gnom3d-cli artnet-test <file.g3d> [--sacn] [--target 127.0.0.1:6454|5568] [--seconds S]
+  gnom3d-cli report <file.g3d> <out_dir>
 
 Quality: ultra_low | low | medium | high | ultra";
 
@@ -128,6 +129,7 @@ fn run(args: &[String]) -> Result<(), String> {
         }
         Some("bench") => bench(args),
         Some("artnet-test") => artnet_test(args),
+        Some("report") => report(args),
         _ => Err(USAGE.into()),
     }
 }
@@ -227,6 +229,24 @@ fn artnet_test(args: &[String]) -> Result<(), String> {
         }
         seq = seq.wrapping_add(1).max(1);
         std::thread::sleep(Duration::from_millis(25)); // ~40 Hz, typical DMX refresh
+    }
+    Ok(())
+}
+
+/// Generate technical rider (Markdown), DMX patch (CSV) and top-view plot (SVG) into `out_dir`.
+fn report(args: &[String]) -> Result<(), String> {
+    let p = project::load(Path::new(positional(args, 1)?))?;
+    let out_dir = Path::new(positional(args, 2)?);
+    std::fs::create_dir_all(out_dir).map_err(|e| format!("cannot create {}: {e}", out_dir.display()))?;
+    let files = [
+        ("rider.md", gnom3d_reports::rider_markdown(&p.name, &p.scene)),
+        ("patch.csv", gnom3d_reports::patch_csv(&p.scene)),
+        ("plot.svg", gnom3d_reports::plot_svg(&p.scene)),
+    ];
+    for (name, content) in files {
+        let path = out_dir.join(name);
+        std::fs::write(&path, content).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+        println!("wrote {}", path.display());
     }
     Ok(())
 }

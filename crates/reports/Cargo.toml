@@ -1,0 +1,12 @@
+[package]
+name = "gnom3d-reports"
+description = "GNOM3D production reports: equipment lists, DMX patch sheets, checks, Markdown riders, CSV and SVG plots"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+gnom3d-core = { workspace = true }
+glam = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
