@@ -35,7 +35,8 @@ impl HazeSim {
             let out = output.clamp(0.0, 1.0);
             // df/dt = output·(1 − f)/fill_time − f/decay_time
             let next = (*f + (out * (1.0 - *f) / FILL_TIME_S - *f / DECAY_TIME_S) * dt).clamp(0.0, 1.0);
-            changing |= (next - *f).abs() > 1e-5;
+            // Against where it is heading, not this frame's step: tiny steps at high frame rates add up.
+            changing |= (steady_fill(out) - next).abs() > 1e-3;
             *f = next;
             *fill = next;
         }
@@ -112,5 +113,25 @@ mod tests {
         assert!(fill(&scene) < after_a_minute * 0.4, "haze clears slowly once the machine stops");
         assert!((steady_fill(1.0) - 300.0 / 360.0).abs() < 1e-4);
         assert_eq!(steady_fill(0.0), 0.0);
+    }
+
+    #[test]
+    fn a_machine_keeps_changing_until_it_settles_even_at_144_hz() {
+        let mut scene = Scene::default();
+        let mut o = SceneObject::new("Hazer", Transform::default(), ObjectKind::HazeMachine { output: 0.0, patch: None, fill: 0.0 });
+        o.id = ObjectId(1);
+        scene.objects.push(o);
+        let mut sim = HazeSim::default();
+        sim.fill.insert(ObjectId(1), 1.0);
+        let mut frames = 0;
+        while sim.step(&mut scene, 1.0 / 144.0) {
+            frames += 1;
+            assert!(frames < 144 * 3600, "never settles");
+        }
+        assert!(sim.fill[&ObjectId(1)] < 2e-3, "stopped at {}", sim.fill[&ObjectId(1)]);
+        if let ObjectKind::HazeMachine { output, .. } = &mut scene.objects[0].kind {
+            *output = 8.0 / 255.0; // a low DMX value still starts it
+        }
+        assert!(sim.step(&mut scene, 1.0 / 144.0));
     }
 }

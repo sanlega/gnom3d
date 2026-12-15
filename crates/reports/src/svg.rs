@@ -244,7 +244,7 @@ pub fn plot_svg(scene: &Scene) -> String {
         let (stroke_width, dash) = match &obj.kind {
             ObjectKind::Stage { .. } => (2.2f32, ""),
             ObjectKind::LedScreen { .. } => (2.0, ""),
-            ObjectKind::Block { .. } => (1.6, ""),
+            ObjectKind::Block { .. } | ObjectKind::TrussCorner => (1.6, ""),
             ObjectKind::Steps { .. } => (1.0, ""),
             ObjectKind::Model { .. } => (1.2, " stroke-dasharray=\"6,4\""),
             ObjectKind::HazeMachine { .. } => (1.2, ""),

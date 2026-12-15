@@ -14,7 +14,7 @@ struct Globals {
     // Per haze volume: rows 0..3 of world-to-local, then (half size, density). Keep the size in
     // sync with gnom3d_core::MAX_HAZE_VOLUMES.
     haze: array<vec4<f32>, 32>,
-    misc: vec4<u32>, // haze volume count, light tiles across, tile size (px)
+    misc: vec4<u32>, // haze volume count, light tiles across, tile size (px), whole-screen lights
 };
 
 struct Light {
@@ -39,6 +39,15 @@ struct Light {
 fn tile_range(frag: vec2<f32>) -> vec2<u32> {
     let t = vec2<u32>(frag) / g.misc.z;
     return tile_ranges[t.y * g.misc.y + t.x];
+}
+
+// Lights a pixel shades: `j` runs over 0..g.misc.w + tr.y, the whole-screen lights listed first
+// in `tile_lights`, then its tile's own (`tr` from `tile_range`).
+fn tile_light(tr: vec2<u32>, j: u32) -> u32 {
+    if j < g.misc.w {
+        return tile_lights[j];
+    }
+    return tile_lights[tr.x + j - g.misc.w];
 }
 
 // `cone.y` at or above this is a gobo image layer; keep in sync with GOBO_IMAGE_ID in the renderer.

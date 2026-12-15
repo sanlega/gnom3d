@@ -158,6 +158,9 @@ pub enum ObjectKind {
     Truss {
         length: f32,
     },
+    /// Generic truss junction box (~290 mm cube, `TRUSS_CORNER_SIZE`) centred on the origin: corners,
+    /// T and cross joints, where a truss end meets any of its six faces.
+    TrussCorner,
     /// Generic solid box, centred on the origin.
     Block {
         size: Vec3,
@@ -221,6 +224,9 @@ pub enum ObjectKind {
     },
 }
 
+/// Side of a truss corner box: the outside of the generic ~290 mm truss.
+pub const TRUSS_CORNER_SIZE: f32 = 0.29;
+
 /// Deepest parent chain allowed (the outliner shows this many levels).
 pub const MAX_HIERARCHY_DEPTH: usize = 64;
 
@@ -232,6 +238,7 @@ impl ObjectKind {
         match self {
             ObjectKind::Stage { .. } => "stage",
             ObjectKind::Truss { .. } => "truss",
+            ObjectKind::TrussCorner => "truss_corner",
             ObjectKind::Block { .. } => "block",
             ObjectKind::Fixture(_) => "fixture",
             ObjectKind::Model { .. } => "model",

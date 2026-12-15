@@ -140,6 +140,7 @@ fn validate_kind(scene: &Scene, kind: &mut ObjectKind) -> Result<Vec<String>, Co
             pos(*height, "height")?;
         }
         ObjectKind::Truss { length } => pos(*length, "length")?,
+        ObjectKind::TrussCorner => {}
         ObjectKind::Steps { width, count, step_depth, step_height } => {
             pos(*width, "width")?;
             pos(*step_depth, "step_depth")?;
@@ -239,8 +240,8 @@ pub(crate) fn validate_loaded(scene: &mut Scene) -> Result<(), String> {
         if !o.transform.is_finite() {
             return Err(format!("object {} ('{}') has a non-finite transform", o.id, o.name));
         }
-        if o.layer.chars().count() > MAX_LAYER_NAME {
-            return Err(format!("object {} ('{}') has a layer name longer than {MAX_LAYER_NAME} characters", o.id, o.name));
+        if let Err(e) = check_layer(&o.layer) {
+            return Err(format!("object {} ('{}'): {}", o.id, o.name, e.0));
         }
         let mut kind = o.kind.clone();
         let checked = match &kind {
@@ -256,6 +257,17 @@ pub(crate) fn validate_loaded(scene: &mut Scene) -> Result<(), String> {
 /// Longest layer name accepted.
 pub const MAX_LAYER_NAME: usize = 100;
 
+/// A layer name fits and has no control characters (they do not survive MVR's XML).
+fn check_layer(layer: &str) -> Result<(), CommandError> {
+    if layer.chars().count() > MAX_LAYER_NAME {
+        return err(format!("layer name longer than {MAX_LAYER_NAME} characters"));
+    }
+    if layer.chars().any(char::is_control) {
+        return err("layer name has control characters");
+    }
+    Ok(())
+}
+
 /// Apply one command. Returns the inverse command (for undo) and what changed.
 pub fn apply(scene: &mut Scene, cmd: Command) -> Result<(Command, Outcome), CommandError> {
     let one = |id: ObjectId| Outcome { affected: vec![id], warnings: vec![] };
@@ -264,9 +276,7 @@ pub fn apply(scene: &mut Scene, cmd: Command) -> Result<(Command, Outcome), Comm
             if !object.transform.is_finite() {
                 return err("transform contains non-finite values");
             }
-            if object.layer.chars().count() > MAX_LAYER_NAME {
-                return err(format!("layer name longer than {MAX_LAYER_NAME} characters"));
-            }
+            check_layer(&object.layer)?;
             let warnings = validate_kind(scene, &mut object.kind)?;
             if object.id.0 == 0 {
                 object.id = scene.alloc_id();
@@ -425,9 +435,7 @@ pub fn apply(scene: &mut Scene, cmd: Command) -> Result<(Command, Outcome), Comm
             (Command::SetLocked { id, locked: old }, one(id))
         }
         Command::SetLayer { id, layer } => {
-            if layer.chars().count() > MAX_LAYER_NAME {
-                return err(format!("layer name longer than {MAX_LAYER_NAME} characters"));
-            }
+            check_layer(&layer)?;
             let o = find_mut(scene, id)?;
             let old = std::mem::replace(&mut o.layer, layer);
             (Command::SetLayer { id, layer: old }, one(id))
@@ -828,5 +836,6 @@ mod tests {
         d.undo().unwrap();
         assert_eq!(d.scene.get(id).unwrap().layer, "");
         assert!(d.execute(Command::SetLayer { id, layer: "x".repeat(MAX_LAYER_NAME + 1) }).is_err());
+        assert!(d.execute(Command::SetLayer { id, layer: "Foo\nBar".into() }).is_err(), "control characters");
     }
 }

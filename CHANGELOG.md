@@ -2,6 +2,22 @@
 
 ## Sin publicar
 
+- Esquina de truss: bloque de unión genérico (~290 mm) para esquinas, T y cruces. Los extremos de
+  truss se enganchan a sus caras al arrastrarlos. Sale en el rider y en el plano, y en MVR como un
+  truss corto.
+- Correcciones tras revisión:
+  - Seguridad: el canal DMX de una máquina de haze sale siempre a 0. `gnom3d-cli artnet-test` ya no
+    puede encender una máquina real.
+  - La máquina de haze sigue simulándose hasta llegar a su nivel final (antes se congelaba antes de
+    tiempo a altas tasas de refresco, y con salidas bajas ni arrancaba).
+  - Las luces que cubren toda la pantalla ya no se copian en cada mosaico. Una captura grande con muchas
+    luces abiertas ya no puede pasar el límite de memoria de la GPU.
+  - Copiar en matriz o duplicar por MCP una máquina de haze ya no repite su dirección DMX.
+  - Al abrir otro proyecto, sus máquinas empiezan sin haze.
+  - La hoja de patch incluye las máquinas de haze.
+  - Capas: se rechazan los nombres con caracteres de control. La lista de capas tiene su propio
+    desplazamiento. Seleccionar una capa deja fuera los objetos ocultos y bloqueados.
+    `scene_list_objects` devuelve la capa.
 - Capas: cada objeto puede ir en una capa (inspector y MCP). El explorador agrupa las capas para
   seleccionar, ocultar o bloquear todos sus objetos de una vez. Las capas de MVR se conservan al importar
   y se escriben al exportar.

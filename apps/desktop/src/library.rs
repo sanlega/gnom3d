@@ -51,6 +51,11 @@ pub const STRUCTURES: &[Structure] = &[
     },
     Structure { name: "Truss", hint: "Truss cuadrado de 6 m, colgado a 6 m", make: || (6.0, ObjectKind::Truss { length: 6.0 }) },
     Structure {
+        name: "Esquina de truss",
+        hint: "Bloque de unión de ~290 mm para esquinas, T y cruces, a 6 m",
+        make: || (6.0, ObjectKind::TrussCorner),
+    },
+    Structure {
         name: "Bloque",
         hint: "Cubo de 1 m: peanas, flight cases, escenografía",
         make: || (0.5, ObjectKind::Block { size: Vec3::ONE, color: [0.4, 0.4, 0.42] }),
@@ -318,7 +323,8 @@ mod tests {
         assert!(
             items(&scene, Filter::Moving, "").iter().all(|i| matches!(i, Item::Fixture(id) if fixtures::find(id).unwrap().is_moving()))
         );
-        assert_eq!(items(&scene, Filter::Structures, "grada"), vec![Item::Structure(5)]);
+        let gradas = STRUCTURES.iter().position(|s| s.name == "Gradas").unwrap();
+        assert_eq!(items(&scene, Filter::Structures, "grada"), vec![Item::Structure(gradas)]);
         // Imported models appear under Models and preview alone, with their mesh.
         let mut doc = gnom3d_core::Document::default();
         let glb = gnom3d_core::model::sample_triangle_glb();

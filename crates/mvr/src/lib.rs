@@ -246,7 +246,12 @@ pub fn export_mvr(scene: &Scene, name: &str) -> Result<Vec<u8>, String> {
                     let _ = writeln!(xml, "            <FixtureID>{fixture_id}</FixtureID>");
                     xml.push_str("          </Fixture>\n");
                 }
-                ObjectKind::Truss { length } => {
+                ObjectKind::Truss { .. } | ObjectKind::TrussCorner => {
+                    // A corner box goes out as a truss as long as it is wide (MVR has no junction pieces).
+                    let length = match obj.kind {
+                        ObjectKind::Truss { length } => length,
+                        _ => gnom3d_core::scene::TRUSS_CORNER_SIZE,
+                    };
                     let uuid = object_uuid(obj.id.0, idx);
                     let mat = gnom3d_to_mvr_matrix(&world).map_err(|e| format!("truss '{}': {e}", obj.name))?;
                     let mat_str = format_mvr_matrix(&mat);
@@ -417,7 +422,8 @@ pub fn parse_general_scene_description(xml: &str) -> Result<MvrScene, String> {
             parse_child_list(child_list, layer_matrix, 0, &mut element_count, &mut out)?;
         }
         // Everything parsed under this layer belongs to it.
-        let name: String = attr_str(layer_node, "name").trim().chars().take(gnom3d_core::command::MAX_LAYER_NAME).collect();
+        let name: String =
+            attr_str(layer_node, "name").trim().chars().filter(|c| !c.is_control()).take(gnom3d_core::command::MAX_LAYER_NAME).collect();
         out.fixtures[f0..].iter_mut().for_each(|x| x.layer = name.clone());
         out.trusses[t0..].iter_mut().for_each(|x| x.layer = name.clone());
         out.scene_objects[s0..].iter_mut().for_each(|x| x.layer = name.clone());

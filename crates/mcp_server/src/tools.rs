@@ -83,7 +83,7 @@ const TOOLS: &[Tool] = &[
         destructive: false,
         schema: || {
             obj(
-                json!({ "kind": {"enum": ["stage", "truss", "block", "fixture", "model", "steps", "camera", "led_screen", "audience", "haze_volume", "haze_machine"]}, "name_contains": {"type": "string"}, "offset": {"type": "integer", "minimum": 0}, "limit": {"type": "integer", "minimum": 1, "maximum": 500} }),
+                json!({ "kind": {"enum": ["stage", "truss", "truss_corner", "block", "fixture", "model", "steps", "camera", "led_screen", "audience", "haze_volume", "haze_machine"]}, "name_contains": {"type": "string"}, "offset": {"type": "integer", "minimum": 0}, "limit": {"type": "integer", "minimum": 1, "maximum": 500} }),
                 &[],
             )
         },
@@ -97,7 +97,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "scene_create_object",
-        description: "Insert any object. 'kind' is tagged by 'type': {type:'stage',width,depth,height} | {type:'truss',length} | {type:'block',size:[x,y,z],color:[r,g,b]} | {type:'fixture',type_id,mode,patch,state} | {type:'led_screen',width,height,pixels_x,pixels_y,patch}.",
+        description: "Insert any object. 'kind' is tagged by 'type': {type:'stage',width,depth,height} | {type:'truss',length} | {type:'truss_corner'} | {type:'block',size:[x,y,z],color:[r,g,b]} | {type:'fixture',type_id,mode,patch,state} | {type:'led_screen',width,height,pixels_x,pixels_y,patch}.",
         read_only: false,
         destructive: false,
         schema: || {
@@ -489,6 +489,9 @@ fn summary(o: &SceneObject, world: Transform) -> Value {
         "world_position": world.position, "world_rotation_deg": world.rotation_deg,
         "visible": o.visible, "locked": o.locked,
     });
+    if !o.layer.is_empty() {
+        v["layer"] = json!(o.layer);
+    }
     if let Some(f) = o.fixture() {
         v["type_id"] = json!(f.type_id);
         v["patch"] = json!(f.patch.map(|p| p.to_string()));
@@ -675,7 +678,7 @@ fn run(s: &mut Server, name: &str, a: &Value) -> ToolResult {
                     }
                     match &mut o.kind {
                         ObjectKind::Fixture(f) => f.patch = None, // a copy must not collide with the original's address
-                        ObjectKind::LedScreen { patch, .. } => *patch = None,
+                        ObjectKind::LedScreen { patch, .. } | ObjectKind::HazeMachine { patch, .. } => *patch = None,
                         _ => {}
                     }
                     Command::Insert { object: o, index: None }

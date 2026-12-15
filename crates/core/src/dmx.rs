@@ -422,8 +422,10 @@ pub fn encode(scene: &Scene) -> Universes {
                     ch += if c.fine { 2 } else { 1 };
                 }
             }
-            ObjectKind::HazeMachine { output, patch: Some(p), .. } if (1..=512).contains(&p.address) => {
-                out.entry(p.universe).or_insert([0; 512])[p.address as usize - 1] = (output.clamp(0.0, 1.0) * 255.0).round() as u8;
+            // Safety: GNOM3D never drives a real haze machine, so its channel always goes out as 0
+            // (`gnom3d-cli artnet-test` sends this over the network).
+            ObjectKind::HazeMachine { patch: Some(p), .. } if (1..=512).contains(&p.address) => {
+                out.entry(p.universe).or_insert([0; 512]);
             }
             ObjectKind::LedScreen { pixels_x, pixels_y, patch: Some(p), pixels, .. } => {
                 let total = *pixels_x as usize * *pixels_y as usize;
@@ -1122,7 +1124,7 @@ mod tests {
         decode_into(&mut s, &Universes::from([(2, u)]));
         let ObjectKind::HazeMachine { output, .. } = s.objects[0].kind else { unreachable!() };
         assert!((output - 128.0 / 255.0).abs() < 1e-6);
-        assert_eq!(encode(&s)[&2][511], 128, "the monitor shows the same value");
+        assert_eq!(encode(&s)[&2][511], 0, "a haze machine is never driven, even while it is on");
         assert_eq!(scene_universes(&s), [2].into());
     }
 }

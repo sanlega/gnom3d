@@ -121,7 +121,7 @@ pub fn array(scene: &Scene, ids: &[ObjectId], count: usize, offset: Vec3, rotate
             }
             match &mut o.kind {
                 ObjectKind::Fixture(f) => f.patch = None,
-                ObjectKind::LedScreen { patch, .. } => *patch = None,
+                ObjectKind::LedScreen { patch, .. } | ObjectKind::HazeMachine { patch, .. } => *patch = None,
                 _ => {}
             }
             cmds.push(Command::Insert { object: o, index: None });
@@ -170,6 +170,16 @@ mod tests {
         assert!(p[1].abs_diff_eq(Vec3::new(0.0, 0.0, -10.0), 1e-4), "{p:?}");
         assert_eq!(d.scene.get(new[2]).unwrap().transform.rotation_deg.y, 270.0);
         assert!(array(&d.scene, &ids, 1, Vec3::X, 0.0, Vec3::ZERO).is_err());
+    }
+
+    #[test]
+    fn array_copies_of_a_haze_machine_are_unpatched() {
+        let mut d = crate::Document::default();
+        let patch = Some(crate::dmx::DmxAddress { universe: 1, address: 10 });
+        let kind = ObjectKind::HazeMachine { output: 0.5, patch, fill: 0.0 };
+        let id = d.execute(Command::Insert { object: SceneObject::new("h", Transform::default(), kind), index: None }).unwrap().affected[0];
+        let new = d.execute(Command::Batch { commands: array(&d.scene, &[id], 3, Vec3::X, 0.0, Vec3::ZERO).unwrap() }).unwrap().affected;
+        assert!(new.iter().all(|&id| matches!(d.scene.get(id).unwrap().kind, ObjectKind::HazeMachine { patch: None, .. })));
     }
 
     #[test]

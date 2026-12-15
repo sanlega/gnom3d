@@ -1253,7 +1253,8 @@ impl Renderer {
         let (haze, haze_count) = Self::haze_volumes(scene);
         // Running haze machines thicken the whole room on top of the scene's haze setting.
         let room_density = scene.atmosphere.density + gnom3d_core::haze::room_density(scene);
-        let (tile_ranges, tile_lights) = tiles::bin(&self.lights, vp, w, h);
+        let max_entries = self.device.limits().max_storage_buffer_binding_size as usize / 4;
+        let tiles::Binned { ranges: tile_ranges, list: tile_lights, global } = tiles::bin(&self.lights, vp, w, h, max_entries);
         let (ranges_len, lights_len) = (tile_ranges.len() * 2, tile_lights.len());
         let mut regroup = false;
         if (self.tile_ranges_buf.size() as usize) < ranges_len * 4 {
@@ -1261,7 +1262,7 @@ impl Renderer {
             regroup = true;
         }
         if (self.tile_lights_buf.size() as usize) < lights_len * 4 {
-            self.tile_lights_buf = Self::u32_buffer(&self.device, "tile lights", lights_len.next_power_of_two());
+            self.tile_lights_buf = Self::u32_buffer(&self.device, "tile lights", lights_len.next_power_of_two().min(max_entries));
             regroup = true;
         }
         if regroup {
@@ -1280,7 +1281,7 @@ impl Renderer {
             params: [opts.ambient_lux, opts.exposure, opts.quality.volume_samples() as f32, opts.frame as f32],
             counts: [self.lights.len() as u32, opts.grid as u32, self.beam_lights, camera.ortho_height.is_some() as u32],
             haze,
-            misc: [haze_count, w.div_ceil(tiles::TILE_PX), tiles::TILE_PX, 0],
+            misc: [haze_count, w.div_ceil(tiles::TILE_PX), tiles::TILE_PX, global],
         };
         self.queue.write_buffer(&self.globals_buf, 0, bytemuck::bytes_of(&globals));
 

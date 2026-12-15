@@ -141,6 +141,7 @@ pub fn equipment(scene: &Scene) -> Vec<EquipmentLine> {
     let mut model_count = 0usize;
     let mut camera_count = 0usize;
     let mut hazer_count = 0usize;
+    let mut corner_count = 0usize;
 
     for obj in &scene.objects {
         match &obj.kind {
@@ -167,6 +168,7 @@ pub fn equipment(scene: &Scene) -> Vec<EquipmentLine> {
                 });
                 entry.count += 1;
             }
+            ObjectKind::TrussCorner => corner_count += 1,
             ObjectKind::Block { .. } => block_count += 1,
             ObjectKind::Steps { .. } => steps_count += 1,
             ObjectKind::Model { .. } => model_count += 1,
@@ -229,6 +231,19 @@ pub fn equipment(scene: &Scene) -> Vec<EquipmentLine> {
             model: format!("Truss ({} m totales)", fmt_num(truss_length)),
             manufacturer: None,
             total_length_m: Some(truss_length),
+            total_power_w: None,
+            total_weight_kg: None,
+            estimated: false,
+        });
+    }
+    if corner_count > 0 {
+        out.push(EquipmentLine {
+            kind: EquipmentKind::Truss,
+            type_id: None,
+            count: corner_count,
+            model: "Esquina de truss (bloque genérico ~290 mm)".to_owned(),
+            manufacturer: None,
+            total_length_m: None,
             total_power_w: None,
             total_weight_kg: None,
             estimated: false,
@@ -367,6 +382,21 @@ pub fn patch_sheet(scene: &Scene) -> Vec<PatchLine> {
             }
         })
         .collect();
+    // Haze machines take one channel and are patched on the console like any fixture.
+    for o in &scene.objects {
+        if let ObjectKind::HazeMachine { patch, .. } = o.kind {
+            rows.push(PatchLine {
+                id: o.id,
+                name: o.name.clone(),
+                model: "Máquina de haze (genérica)".to_owned(),
+                mode: "1 canal".to_owned(),
+                patch,
+                address: patch.map(|p| p.to_string()),
+                footprint: Some(1),
+                conflict: notes.get(&o.id).map(|v| v.join("; ")),
+            });
+        }
+    }
 
     rows.sort_by(|a, b| {
         a.patch
@@ -384,6 +414,7 @@ fn is_structure(kind: &ObjectKind) -> bool {
         kind,
         ObjectKind::Stage { .. }
             | ObjectKind::Truss { .. }
+            | ObjectKind::TrussCorner
             | ObjectKind::Block { .. }
             | ObjectKind::Steps { .. }
             | ObjectKind::Model { .. }
@@ -713,8 +744,16 @@ mod tests {
         );
         unknown.id = scene.alloc_id();
         scene.objects.push(unknown);
+        let mut hazer = SceneObject::new(
+            "Hazer",
+            Transform::default(),
+            ObjectKind::HazeMachine { output: 0.0, patch: Some(DmxAddress { universe: 3, address: 7 }), fill: 0.0 },
+        );
+        hazer.id = scene.alloc_id();
+        scene.objects.push(hazer);
 
         let patch = patch_sheet(&scene);
+        assert!(patch.iter().any(|p| p.name == "Hazer" && p.address.as_deref() == Some("3.007")), "haze machines are on the sheet");
         assert!(patch.last().unwrap().patch.is_none(), "unpatched fixtures must be listed last");
         assert!(patch.iter().any(|p| p.conflict.as_deref().is_some_and(|c| c.contains("Solape"))));
 

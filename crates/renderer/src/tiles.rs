@@ -9,10 +9,33 @@ use crate::GpuLight;
 /// common.wgsl (passed through `Globals::misc`).
 pub const TILE_PX: u32 = 32;
 
-/// Per tile `(first index into the light list, light count)`, and the flattened light list.
-pub fn bin(lights: &[GpuLight], view_proj: Mat4, width: u32, height: u32) -> (Vec<[u32; 2]>, Vec<u32>) {
+/// Lights binned to screen tiles.
+pub struct Binned {
+    /// Per tile `(first index into `list`, light count)`.
+    pub ranges: Vec<[u32; 2]>,
+    /// The first `global` entries are lights every pixel shades; then each tile's own lights.
+    pub list: Vec<u32>,
+    pub global: u32,
+}
+
+/// Bins `lights` into tiles. Lights that cover the whole screen are listed once as global rather
+/// than in every tile; if the list would still pass `max_entries`, every light becomes global.
+pub fn bin(lights: &[GpuLight], view_proj: Mat4, width: u32, height: u32, max_entries: usize) -> Binned {
     let (tx, ty) = (width.div_ceil(TILE_PX), height.div_ceil(TILE_PX));
-    let rects: Vec<Option<[u32; 4]>> = lights.iter().map(|l| tile_rect(l, view_proj, width, height, tx, ty)).collect();
+    let full = [0, 0, tx - 1, ty - 1];
+    let mut rects: Vec<Option<[u32; 4]>> = lights.iter().map(|l| tile_rect(l, view_proj, width, height, tx, ty)).collect();
+    let mut list: Vec<u32> = (0..lights.len() as u32).filter(|&i| rects[i as usize] == Some(full)).collect();
+    let total: u64 = rects.iter().flatten().filter(|r| **r != full).map(|r| (r[2] - r[0] + 1) as u64 * (r[3] - r[1] + 1) as u64).sum();
+    if list.len() as u64 + total > max_entries as u64 {
+        let global = lights.len() as u32;
+        return Binned { ranges: vec![[global, 0]; (tx * ty) as usize], list: (0..global).collect(), global };
+    }
+    for r in &mut rects {
+        if *r == Some(full) {
+            *r = None;
+        }
+    }
+    let global = list.len() as u32;
     // Count, prefix-sum, then fill: two passes, no per-tile allocations.
     let mut ranges = vec![[0u32; 2]; (tx * ty) as usize];
     for r in rects.iter().flatten() {
@@ -22,13 +45,13 @@ pub fn bin(lights: &[GpuLight], view_proj: Mat4, width: u32, height: u32) -> (Ve
             }
         }
     }
-    let mut next = 0;
+    let mut next = global;
     for r in &mut ranges {
         r[0] = next;
         next += r[1];
         r[1] = 0;
     }
-    let mut list = vec![0u32; next as usize];
+    list.resize(next as usize, 0);
     for (i, r) in rects.iter().enumerate() {
         let Some(r) = r else { continue };
         for y in r[1]..=r[3] {
@@ -39,7 +62,7 @@ pub fn bin(lights: &[GpuLight], view_proj: Mat4, width: u32, height: u32) -> (Ve
             }
         }
     }
-    (ranges, list)
+    Binned { ranges, list, global }
 }
 
 /// Inclusive tile rectangle `[x0, y0, x1, y1]` covered by the light's cone, `None` if off screen.
@@ -117,16 +140,21 @@ mod tests {
             spot(Vec3::new(500.0, 6.0, 0.0), Vec3::NEG_Y, 3.0), // far off to the right
             spot(Vec3::new(0.0, 6.0, 0.0), Vec3::NEG_Y, 89.0),  // floodlight
         ];
-        let (ranges, list) = bin(&lights, vp, w, h);
+        let b = bin(&lights, vp, w, h, usize::MAX);
+        let (ranges, list) = (&b.ranges, &b.list);
         let tx = w.div_ceil(TILE_PX) as usize;
         let tiles_of = |i: u32| {
             ranges
                 .iter()
                 .enumerate()
-                .filter(|(_, r)| list[r[0] as usize..(r[0] + r[1]) as usize].contains(&i))
+                .filter(|(_, r)| list[..b.global as usize].contains(&i) || list[r[0] as usize..(r[0] + r[1]) as usize].contains(&i))
                 .map(|(k, _)| k)
                 .collect::<Vec<_>>()
         };
+        assert_eq!(&list[..b.global as usize], [1, 3], "whole-screen lights are listed once, not per tile");
+        assert!(list.len() < ranges.len(), "{} entries", list.len());
+        let capped = bin(&lights, vp, w, h, 3);
+        assert_eq!((capped.global, capped.list.len()), (4, 4), "over the cap every light is global");
         let left = tiles_of(0);
         assert!(!left.is_empty() && left.iter().all(|k| k % tx < tx / 2), "the left beam stays on the left half");
         assert_eq!(tiles_of(1).len(), ranges.len(), "a cone through the eye covers every tile");

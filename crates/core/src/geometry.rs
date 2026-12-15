@@ -203,6 +203,21 @@ pub fn parts_at(scene: &Scene, obj: &SceneObject, m: Mat4, out: &mut Vec<Part>) 
                 }
             }
         }
+        ObjectKind::TrussCorner => {
+            // The twelve edges of the box: the four chords along each axis, with the truss's tube.
+            let (h, l) = (0.125, crate::scene::TRUSS_CORNER_SIZE);
+            let axes =
+                [Mat4::from_rotation_z(std::f32::consts::FRAC_PI_2), Mat4::IDENTITY, Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2)];
+            for (axis, turn) in axes.iter().enumerate() {
+                for (a, b) in [(h, h), (h, -h), (-h, h), (-h, -h)] {
+                    let mut offset = Vec3::ZERO;
+                    offset[(axis + 1) % 3] = a;
+                    offset[(axis + 2) % 3] = b;
+                    let edge = Mat4::from_translation(offset) * *turn * Mat4::from_scale(Vec3::new(0.048, l, 0.048));
+                    push(Primitive::Cylinder, m * edge, ALU, Surface::Metal, 0.0);
+                }
+            }
+        }
         ObjectKind::Fixture(f) => {
             let Some(t) = fixtures::find(&f.type_id) else { return };
             let light = match t.color {

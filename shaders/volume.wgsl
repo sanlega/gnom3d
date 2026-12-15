@@ -68,8 +68,8 @@ fn fs_volume(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
 
     var acc = vec3<f32>(0.0);
     let tr = tile_range(frag.xy);
-    for (var j = 0u; j < tr.y; j++) {
-        let i = tile_lights[tr.x + j];
+    for (var j = 0u; j < g.misc.w + tr.y; j++) {
+        let i = tile_light(tr, j);
         if i >= g.counts.z {
             continue; // not a beam light (the work light does not glow in haze)
         }

@@ -544,6 +544,7 @@ impl App {
     fn new_project(&mut self, make: fn() -> Scene) {
         let scene = make();
         self.mcp.session = Session::new("Show sin título", scene);
+        self.haze = Default::default(); // ids restart: another show's machine must not start full
         self.select(None);
         self.status = "Proyecto nuevo".into();
     }
@@ -553,6 +554,7 @@ impl App {
             match Session::open(&p) {
                 Ok(s) => {
                     self.mcp.session = s;
+                    self.haze = Default::default();
                     self.select(None);
                     self.status = format!("Abierto {}", p.display());
                 }
@@ -1342,26 +1344,32 @@ impl App {
         let layers = self.layers();
         if !layers.is_empty() {
             egui::CollapsingHeader::new(format!("Capas · {}", layers.len())).id_salt("layers").default_open(true).show(ui, |ui| {
-                for (name, n) in layers {
-                    let ids: Vec<ObjectId> = self.scene().objects.iter().filter(|o| o.layer == name).map(|o| o.id).collect();
-                    let all_visible = self.scene().objects.iter().filter(|o| o.layer == name).all(|o| o.visible);
-                    let all_locked = self.scene().objects.iter().filter(|o| o.layer == name).all(|o| o.locked);
-                    ui.horizontal(|ui| {
-                        // Buttons first, so a long layer name never pushes them out of the panel.
-                        if ui.small_button(if all_visible { "Ocultar" } else { "Mostrar" }).clicked() {
-                            let commands = ids.iter().map(|&id| Command::SetVisible { id, visible: !all_visible }).collect();
-                            self.exec(Command::Batch { commands });
-                        }
-                        if ui.small_button(if all_locked { "Desbloquear" } else { "Bloquear" }).clicked() {
-                            let commands = ids.iter().map(|&id| Command::SetLocked { id, locked: !all_locked }).collect();
-                            self.exec(Command::Batch { commands });
-                        }
-                        let label = egui::Label::new(RichText::new(format!("{name} · {n}"))).truncate().sense(egui::Sense::click());
-                        if ui.add(label).on_hover_text(format!("{name}: seleccionar sus {n} objetos")).clicked() {
-                            self.selection = ids.clone();
-                        }
-                    });
-                }
+                // Its own scroll, so a show with many layers never pushes the object tree off the panel.
+                egui::ScrollArea::vertical().id_salt("layers-scroll").max_height(180.0).show(ui, |ui| {
+                    for (name, n) in layers {
+                        let ids: Vec<ObjectId> = self.scene().objects.iter().filter(|o| o.layer == name).map(|o| o.id).collect();
+                        let all_visible = self.scene().objects.iter().filter(|o| o.layer == name).all(|o| o.visible);
+                        let all_locked = self.scene().objects.iter().filter(|o| o.layer == name).all(|o| o.locked);
+                        ui.horizontal(|ui| {
+                            // Buttons first, so a long layer name never pushes them out of the panel.
+                            if ui.small_button(if all_visible { "Ocultar" } else { "Mostrar" }).clicked() {
+                                let commands = ids.iter().map(|&id| Command::SetVisible { id, visible: !all_visible }).collect();
+                                self.exec(Command::Batch { commands });
+                            }
+                            if ui.small_button(if all_locked { "Desbloquear" } else { "Bloquear" }).clicked() {
+                                let commands = ids.iter().map(|&id| Command::SetLocked { id, locked: !all_locked }).collect();
+                                self.exec(Command::Batch { commands });
+                            }
+                            let label = egui::Label::new(RichText::new(format!("{name} · {n}"))).truncate().sense(egui::Sense::click());
+                            if ui.add(label).on_hover_text(format!("{name}: seleccionar sus objetos visibles y sin bloquear")).clicked() {
+                                // Like Ctrl+A: locked or hidden objects stay out (Supr must not delete them).
+                                let scene = self.scene();
+                                self.selection =
+                                    ids.iter().copied().filter(|&id| scene.get(id).is_some_and(|o| o.visible && !o.locked)).collect();
+                            }
+                        });
+                    }
+                });
             });
         }
         let mut select = None;
@@ -1689,6 +1697,12 @@ impl App {
                     theme::prop(ui, "Longitud", |ui| kind_changed |= self.len_edit(ui, length));
                 });
                 theme::hint(ui, "Truss cuadrado genérico (clase ~290 mm). Medidas representativas, no de un producto concreto.");
+            }),
+            ObjectKind::TrussCorner => theme::section(ui, "Esquina de truss", true, |ui| {
+                theme::hint(
+                    ui,
+                    "Bloque de unión genérico de ~290 mm para esquinas, T y cruces. Arrastra un truss hasta una cara y se engancha.",
+                );
             }),
             ObjectKind::Block { size, color } => theme::section(ui, "Bloque", true, |ui| {
                 theme::props(ui, "block", |ui| {
@@ -3330,6 +3344,7 @@ impl App {
                     s.path = None;
                     s.saved_revision = u64::MAX;
                     self.mcp.session = s;
+                    self.haze = Default::default();
                     self.select(None);
                     self.recovery = None;
                     self.status = "Autoguardado recuperado. Guárdalo para conservarlo.".into();
@@ -3413,24 +3428,32 @@ fn truss_ends(t: Transform, length: f32) -> [Vec3; 2] {
     [t.position - half, t.position + half]
 }
 
-/// Extra offset that joins a dragged truss end to the nearest other truss end within 40 cm.
+/// Points where truss pieces join: the two ends of a truss, the six face centres of a corner box.
+fn truss_joints(kind: &ObjectKind, t: Transform) -> Vec<Vec3> {
+    match kind {
+        ObjectKind::Truss { length } => truss_ends(t, *length).to_vec(),
+        ObjectKind::TrussCorner => {
+            let half = gnom3d_core::scene::TRUSS_CORNER_SIZE / 2.0;
+            [Vec3::X, Vec3::Y, Vec3::Z].into_iter().flat_map(|a| [a, -a]).map(|a| t.position + t.rotation() * a * half).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Extra offset that joins a dragged truss or corner to the nearest other joint within 40 cm.
 fn truss_snap(scene: &Scene, id: ObjectId, start: Transform, delta: Vec3) -> Vec3 {
-    let Some(ObjectKind::Truss { length }) = scene.get(id).map(|o| &o.kind) else { return Vec3::ZERO };
+    let Some(kind) = scene.get(id).map(|o| &o.kind) else { return Vec3::ZERO };
+    let mine = truss_joints(kind, Transform { position: start.position + delta, ..start });
+    if mine.is_empty() {
+        return Vec3::ZERO;
+    }
     let worlds = scene.world_transforms();
-    let mine = truss_ends(Transform { position: start.position + delta, ..start }, *length);
     scene
         .objects
         .iter()
         .filter(|o| o.id != id && o.visible && !scene.would_cycle(id, o.id))
-        .filter_map(|o| {
-            if let ObjectKind::Truss { length } = o.kind {
-                Some(truss_ends(worlds.get(&o.id).copied().unwrap_or(o.transform), length))
-            } else {
-                None
-            }
-        })
-        .flatten()
-        .flat_map(|other| mine.map(|m| other - m))
+        .flat_map(|o| truss_joints(&o.kind, worlds.get(&o.id).copied().unwrap_or(o.transform)))
+        .flat_map(|other| mine.iter().map(move |m| other - *m))
         .filter(|gap| gap.length() < 0.4)
         .min_by(|a, b| a.length().total_cmp(&b.length()))
         .unwrap_or(Vec3::ZERO)
@@ -3492,6 +3515,7 @@ fn kind_names(label: &str) -> (&'static str, &'static str) {
     match label {
         "stage" => ("Escenario", "Escenarios"),
         "truss" => ("Truss", "Truss"),
+        "truss_corner" => ("Esquina de truss", "Esquinas de truss"),
         "block" => ("Bloque", "Bloques"),
         "fixture" => ("Foco", "Focos"),
         "model" => ("Modelo", "Modelos"),
@@ -3648,6 +3672,23 @@ mod tests {
         let snap = truss_snap(&doc.scene, ids[1], start, Vec3::new(-2.7, 0.0, 0.0));
         assert!(snap.abs_diff_eq(Vec3::new(-0.3, 0.0, 0.0), 1e-5), "{snap:?}");
         assert_eq!(truss_snap(&doc.scene, ids[1], start, Vec3::new(-1.0, 0.0, 0.0)), Vec3::ZERO, "too far: no snap");
+    }
+
+    #[test]
+    fn a_truss_end_snaps_to_a_corner_face() {
+        let mut doc = gnom3d_core::Document::default();
+        let corner = SceneObject::new("c", Transform::at(Vec3::new(0.0, 6.0, 0.0)), ObjectKind::TrussCorner);
+        let truss = SceneObject::new("t", Transform::at(Vec3::new(0.0, 6.0, 3.0)), ObjectKind::Truss { length: 2.0 });
+        let ids = doc
+            .execute(Command::Batch {
+                commands: vec![Command::Insert { object: corner, index: None }, Command::Insert { object: truss, index: None }],
+            })
+            .unwrap()
+            .affected;
+        let start = doc.scene.get(ids[1]).unwrap().transform;
+        // Dragged to x = 1.3, z = 0: its left end (0.3) is 15.5 cm from the corner's +X face (0.145).
+        let snap = truss_snap(&doc.scene, ids[1], start, Vec3::new(1.3, 0.0, -3.0));
+        assert!(snap.abs_diff_eq(Vec3::new(-0.155, 0.0, 0.0), 1e-5), "{snap:?}");
     }
 
     #[test]
