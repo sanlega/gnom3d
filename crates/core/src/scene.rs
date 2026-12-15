@@ -188,6 +188,9 @@ pub struct Scene {
     /// Embedded meshes, shared by `ObjectKind::Model` objects. `Arc`: cloning a scene is cheap.
     #[serde(default)]
     pub assets: BTreeMap<String, Arc<ModelMesh>>,
+    /// Cue list, in playback order.
+    #[serde(default)]
+    pub cues: Vec<crate::cue::Cue>,
 }
 
 impl Scene {

@@ -54,6 +54,10 @@ pub enum Command {
     SetAtmosphere {
         atmosphere: Atmosphere,
     },
+    /// Replace the whole cue list (record, update, rename, reorder and delete are all this).
+    SetCues {
+        cues: Vec<crate::cue::Cue>,
+    },
     /// Embed a model mesh under `id` (see `model::import_commands`).
     AddAsset {
         id: String,
@@ -241,6 +245,15 @@ pub fn apply(scene: &mut Scene, cmd: Command) -> Result<(Command, Outcome), Comm
             }
             let old = std::mem::replace(&mut scene.atmosphere, atmosphere);
             (Command::SetAtmosphere { atmosphere: old }, Outcome::default())
+        }
+        Command::SetCues { cues } => {
+            for c in &cues {
+                if !(c.fade_s.is_finite() && (0.0..=crate::cue::MAX_FADE_S).contains(&c.fade_s)) {
+                    return err(format!("cue '{}': fade must be within 0..{} s", c.name, crate::cue::MAX_FADE_S));
+                }
+            }
+            let old = std::mem::replace(&mut scene.cues, cues);
+            (Command::SetCues { cues: old }, Outcome::default())
         }
         Command::AddAsset { id, mesh } => {
             if scene.assets.contains_key(&id) {

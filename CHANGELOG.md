@@ -2,6 +2,8 @@
 
 ## 0.3.0 — 2026-12-15 — usabilidad y editor (Fase 2, parte 1)
 
+- Programación: lista de cues (Record, GO con fundido de pan/tilt/dimmer/color/zoom, Space = GO
+  siguiente, Update, Del). Se guarda en el proyecto. MCP: `cue_record`, `cue_go`.
 - Visor: luz de sala de 12 lux con contorno suave y fondo gris azulado oscuro; truss, escenario y
   cuerpos de focos se leen sin lavar los haces.
 - Explorador de escena agrupado por tipo (plegable, con contador, «Select all» y búsqueda).

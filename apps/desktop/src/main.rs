@@ -8,6 +8,7 @@ use glam::{EulerRot, Quat, Vec2, Vec3};
 use gnom3d_core::arrange::{self, Axis};
 use gnom3d_core::camera::Camera;
 use gnom3d_core::command::Command;
+use gnom3d_core::cue;
 use gnom3d_core::dmx::{self, DmxAddress};
 use gnom3d_core::fixtures::{self, DataSource};
 use gnom3d_core::motion::MotionSim;
@@ -117,7 +118,17 @@ fn autosave_path() -> PathBuf {
     std::env::temp_dir().join("gnom3d-autosave.g3d")
 }
 
+/// A cue being recalled: fixtures crossfade from `from` (their states at GO) over the cue's fade.
+struct CueFade {
+    cue: usize,
+    from: Vec<(ObjectId, FixtureState)>,
+    start: std::time::Instant,
+}
+
 struct App {
+    cue_fade: Option<CueFade>,
+    next_cue: usize,
+    record_fade: f32,
     mcp: Server,
     http: Option<http::HttpServer>,
     http_error: Option<String>,
@@ -193,6 +204,9 @@ impl App {
             work_light: true,
             units: Units::M,
             explorer_filter: String::new(),
+            cue_fade: None,
+            next_cue: 0,
+            record_fade: 3.0,
             mode: Mode::Design,
             selection: Vec::new(),
             tool: Tool::Move,
@@ -523,6 +537,9 @@ impl App {
             }
             if pressed(sc(Modifiers::COMMAND, Key::A)) {
                 self.select_all();
+            }
+            if pressed(sc(Modifiers::NONE, Key::Space)) {
+                self.go(self.next_cue);
             }
             if pressed(sc(Modifiers::NONE, Key::M)) {
                 self.tool = Tool::Measure;
@@ -1055,6 +1072,99 @@ impl App {
             None => {
                 self.exec(batch);
             }
+        }
+    }
+
+    /// Start recalling cue `i` (fades from the current states).
+    fn go(&mut self, i: usize) {
+        let Some(c) = self.scene().cues.get(i) else { return };
+        let ids: Vec<_> = c.states.iter().map(|(id, _)| *id).collect();
+        let from = cue::record(self.scene(), "", 0.0, &ids).states;
+        self.mcp.session.doc.end_gesture();
+        self.cue_fade = Some(CueFade { cue: i, from, start: std::time::Instant::now() });
+        self.next_cue = (i + 1) % self.scene().cues.len();
+    }
+
+    /// Advance a running fade one frame. The whole fade is one undo step.
+    fn tick_fade(&mut self, ctx: &egui::Context) {
+        let Some(f) = &self.cue_fade else { return };
+        let Some(c) = self.scene().cues.get(f.cue) else {
+            self.cue_fade = None;
+            return;
+        };
+        let t = if c.fade_s > 0.0 { f.start.elapsed().as_secs_f32() / c.fade_s } else { 1.0 };
+        let cmd = cue::fade_commands(self.scene(), &f.from, c, t);
+        self.exec_gesture("cue-fade".into(), cmd);
+        if t >= 1.0 {
+            self.cue_fade = None;
+            self.mcp.session.doc.end_gesture();
+        } else {
+            ctx.request_repaint();
+        }
+    }
+
+    fn cues_panel(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Cues");
+        let (ids, all) = self.fixture_targets();
+        ui.horizontal(|ui| {
+            let what = if all { "all fixtures".to_owned() } else { format!("{} selected", ids.len()) };
+            if ui.button("Record").on_hover_text(format!("Store the current look of {what} as a new cue")).clicked() {
+                let mut cues = self.scene().cues.clone();
+                let name = format!("Cue {}", cues.len() + 1);
+                cues.push(cue::record(self.scene(), &name, self.record_fade, if all { &[] } else { &ids }));
+                self.exec(Command::SetCues { cues });
+            }
+            ui.add(egui::DragValue::new(&mut self.record_fade).range(0.0..=cue::MAX_FADE_S).speed(0.1).suffix(" s fade"));
+            let next = self.next_cue;
+            if !self.scene().cues.is_empty() && ui.button(format!("GO {} (Space)", next + 1)).clicked() {
+                self.go(next);
+            }
+        });
+        if let Some(f) = &self.cue_fade {
+            let fade = self.scene().cues.get(f.cue).map_or(1.0, |c| c.fade_s.max(1e-3));
+            ui.add(egui::ProgressBar::new(f.start.elapsed().as_secs_f32() / fade).text(format!("Fading to cue {}", f.cue + 1)));
+        }
+        let mut cues = self.scene().cues.clone();
+        let mut edit = None;
+        let mut go = None;
+        for (i, c) in cues.iter_mut().enumerate() {
+            ui.horizontal(|ui| {
+                let marker = if i == self.next_cue {
+                    RichText::new(format!("{} >", i + 1)).color(ACCENT)
+                } else {
+                    RichText::new(format!("{} ", i + 1))
+                };
+                ui.label(marker);
+                let name = ui.add(egui::TextEdit::singleline(&mut c.name).desired_width(90.0));
+                let fade = ui.add(egui::DragValue::new(&mut c.fade_s).range(0.0..=cue::MAX_FADE_S).speed(0.1).suffix(" s"));
+                if name.lost_focus() || fade.drag_stopped() || (fade.changed() && !fade.dragged()) {
+                    edit = Some(None);
+                }
+                if ui.small_button("GO").clicked() {
+                    go = Some(i);
+                }
+                if ui.small_button("Update").on_hover_text("Re-record this cue's fixtures from the current look").clicked() {
+                    let ids: Vec<_> = c.states.iter().map(|(id, _)| *id).collect();
+                    c.states = cue::record(self.scene(), "", 0.0, &ids).states;
+                    edit = Some(None);
+                }
+                if ui.small_button("Del").on_hover_text("Delete cue").clicked() {
+                    edit = Some(Some(i));
+                }
+            });
+        }
+        if let Some(delete) = edit {
+            if let Some(i) = delete {
+                cues.remove(i);
+                self.next_cue = self.next_cue.min(cues.len().saturating_sub(1));
+            }
+            self.exec(Command::SetCues { cues });
+        }
+        if let Some(i) = go {
+            self.go(i);
+        }
+        if self.scene().cues.is_empty() {
+            ui.label(RichText::new("Set a look, then Record. GO (or Space) recalls cues in order with their fade.").weak());
         }
     }
 
@@ -1890,6 +2000,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.shortcuts(&ctx);
+        self.tick_fade(&ctx);
         if ctx.input(|i| i.viewport().close_requested()) {
             if self.mcp.session.is_dirty() && !self.allow_close {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -1915,6 +2026,8 @@ impl eframe::App for App {
                     if self.mode == Mode::Lighting || self.selection.is_empty() {
                         self.lighting_panel(ui);
                         ui.separator();
+                        self.cues_panel(ui);
+                        ui.separator();
                     }
                     self.inspector(ui);
                 }
@@ -1928,7 +2041,7 @@ impl eframe::App for App {
         self.recovery_window(&ctx);
 
         // Slider/text edits coalesce into one undo step until the interaction ends.
-        if !ctx.egui_is_using_pointer() && ctx.memory(|m| m.focused().is_none()) && self.drag.is_none() {
+        if !ctx.egui_is_using_pointer() && ctx.memory(|m| m.focused().is_none()) && self.drag.is_none() && self.cue_fade.is_none() {
             self.mcp.session.doc.end_gesture();
         }
     }

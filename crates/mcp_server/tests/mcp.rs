@@ -191,6 +191,20 @@ fn theatre_arrange_and_arrays() {
 }
 
 #[test]
+fn cues_record_and_recall_looks() {
+    let mut s = server(temp_root("cues"), false);
+    ok(&mut s, "project_create", json!({ "name": "C" }));
+    let id = ok(&mut s, "fixture_add", json!({ "type_id": "generic.ledpar", "position": [0, 6, 0] }))["affected"][0].clone();
+    ok(&mut s, "fixture_set_attributes", json!({ "all": true, "dimmer": 1.0, "color": [1, 0, 0] }));
+    ok(&mut s, "cue_record", json!({ "name": "red", "fade_s": 2 }));
+    ok(&mut s, "fixture_set_attributes", json!({ "all": true, "dimmer": 0.0 }));
+    ok(&mut s, "cue_go", json!({ "index": 1 }));
+    let f = ok(&mut s, "scene_get_object", json!({ "id": id }));
+    assert_eq!(f["kind"]["state"]["dimmer"], 1.0, "{f}");
+    assert_eq!(call(&mut s, "cue_go", json!({ "index": 2 }))["isError"], true);
+}
+
+#[test]
 fn resources_and_prompts() {
     let mut s = server(temp_root("res"), false);
     let list = s.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "resources/list" })).unwrap();
