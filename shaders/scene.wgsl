@@ -74,7 +74,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     if kind != 3u {
         radiance += vec3<f32>(g.params.x / PI * 0.15 * pow(1.0 - max(dot(n, v), 0.0), 3.0));
     }
-    for (var i = 0u; i < g.counts.x; i++) {
+    let tr = tile_range(in.clip.xy);
+    for (var j = 0u; j < tr.y; j++) {
+        let i = tile_lights[tr.x + j];
         let light = lights[i];
         let to_light = light.pos.xyz - in.world;
         let d2 = max(dot(to_light, to_light), 1e-4);

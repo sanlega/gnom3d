@@ -24,7 +24,7 @@ fn ign(p: vec2<f32>) -> f32 {
 fn haze_at(p: vec3<f32>) -> f32 {
     var s = g.atmos.x;
     let q = vec4<f32>(p, 1.0);
-    for (var i = 0u; i < g.haze_count.x; i++) {
+    for (var i = 0u; i < g.misc.x; i++) {
         let local = vec3<f32>(dot(g.haze[i * 4u], q), dot(g.haze[i * 4u + 1u], q), dot(g.haze[i * 4u + 2u], q));
         let b = g.haze[i * 4u + 3u];
         let m = clamp((b.xyz - abs(local)) / max(b.xyz * 0.3, vec3<f32>(0.05)), vec3<f32>(0.0), vec3<f32>(1.0));
@@ -36,7 +36,7 @@ fn haze_at(p: vec3<f32>) -> f32 {
 
 @fragment
 fn fs_volume(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
-    if g.atmos.x <= 0.0 && g.haze_count.x == 0u {
+    if g.atmos.x <= 0.0 && g.misc.x == 0u {
         return vec4<f32>(0.0);
     }
     let depth = textureLoad(depth_tex, vec2<i32>(frag.xy), 0);
@@ -67,7 +67,12 @@ fn fs_volume(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     }
 
     var acc = vec3<f32>(0.0);
-    for (var i = 0u; i < g.counts.z; i++) {
+    let tr = tile_range(frag.xy);
+    for (var j = 0u; j < tr.y; j++) {
+        let i = tile_lights[tr.x + j];
+        if i >= g.counts.z {
+            continue; // not a beam light (the work light does not glow in haze)
+        }
         let light = lights[i];
         let p = light.pos.xyz;
         let a = light.dir.xyz;

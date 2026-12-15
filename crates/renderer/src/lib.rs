@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use std::time::Instant;
 
 mod mesh;
+mod tiles;
 
 pub use wgpu;
 
@@ -168,8 +169,8 @@ struct Globals {
     counts: [u32; 4],
     /// Per haze volume: rows 0..3 of its world-to-local affine matrix, then (half size, density).
     haze: [[f32; 4]; 4 * gnom3d_core::MAX_HAZE_VOLUMES],
-    /// x = haze volume count.
-    haze_count: [u32; 4],
+    /// x = haze volume count, y = light tiles across, z = tile size (px).
+    misc: [u32; 4],
 }
 
 #[repr(C)]
@@ -261,6 +262,9 @@ pub struct Renderer {
     gobo_view: wgpu::TextureView,
     /// Address of each type's `gobo_images` uploaded, in layer order (types are `'static`).
     gobo_keys: Vec<usize>,
+    /// Per screen tile `(first, count)` into `tile_lights_buf` (see `tiles`).
+    tile_ranges_buf: wgpu::Buffer,
+    tile_lights_buf: wgpu::Buffer,
     group0_layout: wgpu::BindGroupLayout,
     group0: wgpu::BindGroup,
     depth_layout: wgpu::BindGroupLayout,
@@ -393,6 +397,26 @@ impl Renderer {
                     binding: 7,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 8,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 9,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
                     count: None,
                 },
             ],
@@ -678,6 +702,8 @@ impl Renderer {
         });
         let gobo_view = gobo_tex
             .create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
+        let tile_ranges_buf = Self::u32_buffer(&device, "light tiles", 4096);
+        let tile_lights_buf = Self::u32_buffer(&device, "tile lights", 65536);
         let group0 = Self::make_group0(
             &device,
             &group0_layout,
@@ -688,6 +714,7 @@ impl Renderer {
             &shadow_mats_buf,
             &profiles_buf,
             (&gobo_view, &linear_sampler),
+            (&tile_ranges_buf, &tile_lights_buf),
         );
         let instance_cap = 1024;
         let instance_buf = Self::instance_buffer(&device, instance_cap);
@@ -723,6 +750,8 @@ impl Renderer {
             gobo_tex,
             gobo_view,
             gobo_keys: Vec::new(),
+            tile_ranges_buf,
+            tile_lights_buf,
             group0_layout,
             group0,
             depth_layout,
@@ -747,6 +776,16 @@ impl Renderer {
         device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("lights"),
             size: (cap * std::mem::size_of::<GpuLight>()) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
+    }
+
+    /// Storage buffer of `len` u32 (at least one, as bindings cannot be empty).
+    fn u32_buffer(device: &wgpu::Device, label: &str, len: usize) -> wgpu::Buffer {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size: (len.max(1) * 4) as u64,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         })
@@ -781,6 +820,7 @@ impl Renderer {
         shadow_mats: &wgpu::Buffer,
         profiles: &wgpu::Buffer,
         (gobo_view, gobo_sampler): (&wgpu::TextureView, &wgpu::Sampler),
+        (tile_ranges, tile_lights): (&wgpu::Buffer, &wgpu::Buffer),
     ) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("group0"),
@@ -794,6 +834,8 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 5, resource: profiles.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(gobo_view) },
                 wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::Sampler(gobo_sampler) },
+                wgpu::BindGroupEntry { binding: 8, resource: tile_ranges.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 9, resource: tile_lights.as_entire_binding() },
             ],
         })
     }
@@ -809,6 +851,7 @@ impl Renderer {
             &self.shadow_mats_buf,
             &self.profiles_buf,
             (&self.gobo_view, &self.linear_sampler),
+            (&self.tile_ranges_buf, &self.tile_lights_buf),
         );
     }
 
@@ -1202,6 +1245,24 @@ impl Renderer {
         }
         let vp = camera.view_proj(w as f32 / h as f32);
         let (haze, haze_count) = Self::haze_volumes(scene);
+        let (tile_ranges, tile_lights) = tiles::bin(&self.lights, vp, w, h);
+        let (ranges_len, lights_len) = (tile_ranges.len() * 2, tile_lights.len());
+        let mut regroup = false;
+        if (self.tile_ranges_buf.size() as usize) < ranges_len * 4 {
+            self.tile_ranges_buf = Self::u32_buffer(&self.device, "light tiles", ranges_len.next_power_of_two());
+            regroup = true;
+        }
+        if (self.tile_lights_buf.size() as usize) < lights_len * 4 {
+            self.tile_lights_buf = Self::u32_buffer(&self.device, "tile lights", lights_len.next_power_of_two());
+            regroup = true;
+        }
+        if regroup {
+            self.rebuild_group0();
+        }
+        self.queue.write_buffer(&self.tile_ranges_buf, 0, bytemuck::cast_slice(&tile_ranges));
+        if !tile_lights.is_empty() {
+            self.queue.write_buffer(&self.tile_lights_buf, 0, bytemuck::cast_slice(&tile_lights));
+        }
         let globals = Globals {
             view_proj: vp.to_cols_array_2d(),
             inv_view_proj: vp.inverse().to_cols_array_2d(),
@@ -1211,7 +1272,7 @@ impl Renderer {
             params: [opts.ambient_lux, opts.exposure, opts.quality.volume_samples() as f32, opts.frame as f32],
             counts: [self.lights.len() as u32, opts.grid as u32, self.beam_lights, camera.ortho_height.is_some() as u32],
             haze,
-            haze_count: [haze_count, 0, 0, 0],
+            misc: [haze_count, w.div_ceil(tiles::TILE_PX), tiles::TILE_PX, 0],
         };
         self.queue.write_buffer(&self.globals_buf, 0, bytemuck::bytes_of(&globals));
 

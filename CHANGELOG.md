@@ -2,6 +2,8 @@
 
 ## Sin publicar
 
+- Rendimiento: culling de luces por mosaicos de pantalla. Cada píxel solo calcula las luces cuyo cono
+  (recortado en el suelo) cubre su mosaico; con 1000 luces a 1080p, de 23,5 a 11,4 ms por frame.
 - Correcciones tras revisión:
   - Al abrir un `.g3d` se aplican los mismos límites que a los comandos: público, haze, patch de focos
     (una dirección 0 ya no rompe el decodificado) y jerarquías de más de 64 niveles.
