@@ -78,12 +78,12 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "scene_list_objects",
-        description: "Paginated object summaries. Filter by kind (stage, truss, block, fixture) and/or name substring.",
+        description: "Paginated object summaries. Filter by kind (stage, truss, block, fixture, model, steps, camera, led_screen) and/or name substring.",
         read_only: true,
         destructive: false,
         schema: || {
             obj(
-                json!({ "kind": {"enum": ["stage", "truss", "block", "fixture"]}, "name_contains": {"type": "string"}, "offset": {"type": "integer", "minimum": 0}, "limit": {"type": "integer", "minimum": 1, "maximum": 500} }),
+                json!({ "kind": {"enum": ["stage", "truss", "block", "fixture", "model", "steps", "camera", "led_screen"]}, "name_contains": {"type": "string"}, "offset": {"type": "integer", "minimum": 0}, "limit": {"type": "integer", "minimum": 1, "maximum": 500} }),
                 &[],
             )
         },
@@ -97,7 +97,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "scene_create_object",
-        description: "Insert any object. 'kind' is tagged by 'type': {type:'stage',width,depth,height} | {type:'truss',length} | {type:'block',size:[x,y,z],color:[r,g,b]} | {type:'fixture',type_id,mode,patch,state}.",
+        description: "Insert any object. 'kind' is tagged by 'type': {type:'stage',width,depth,height} | {type:'truss',length} | {type:'block',size:[x,y,z],color:[r,g,b]} | {type:'fixture',type_id,mode,patch,state} | {type:'led_screen',width,height,pixels_x,pixels_y,patch}.",
         read_only: false,
         destructive: false,
         schema: || {
@@ -222,6 +222,28 @@ const TOOLS: &[Tool] = &[
         },
     },
     Tool {
+        name: "venue_create_led_screen",
+        description: "Add a DMX-driven LED video wall (width × height m, pixel grid 1..=64 × 1..=36) centred on 'position' facing local +Z. Pixels are RGB row-major spanning consecutive universes (170 px/universe) from optional universe/address.",
+        read_only: false,
+        destructive: false,
+        schema: || {
+            obj(
+                json!({
+                    "width": {"type": "number"},
+                    "height": {"type": "number"},
+                    "pixels_x": {"type": "integer", "minimum": 1, "maximum": gnom3d_core::MAX_LED_SCREEN_WIDTH},
+                    "pixels_y": {"type": "integer", "minimum": 1, "maximum": gnom3d_core::MAX_LED_SCREEN_HEIGHT},
+                    "position": vec3(),
+                    "rotation_deg": vec3(),
+                    "universe": {"type": ["integer", "null"], "minimum": 1, "maximum": 63999},
+                    "address": {"type": "integer", "minimum": 1, "maximum": 510},
+                    "name": {"type": "string"}
+                }),
+                &["width", "height", "pixels_x", "pixels_y"],
+            )
+        },
+    },
+    Tool {
         name: "fixture_search_library",
         description: "Search the GNOM3D Library (id, manufacturer, model, category). Returns summaries.",
         read_only: true,
@@ -249,12 +271,12 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "fixture_set_attributes",
-        description: "Set pan/tilt (deg), dimmer (0..1), color [r,g,b] (0..1 linear), zoom_deg, shutter_open, strobe_hz (0 = steady), iris and frost (0..1), gobo (0 = open, 1..5), gobo_rpm (signed), prism, prism_rpm on the given fixtures (or all:true). Unspecified attributes are kept. Values are clamped to each type's limits; features a type lacks stay at rest. Simulation only: nothing is sent to real devices.",
+        description: "Set pan/tilt (deg), dimmer (0..1), color [r,g,b] (0..1 linear), cell_colors (array of [r,g,b] per pixel cell; [] clears per-cell overrides), zoom_deg, shutter_open, strobe_hz (0 = steady), iris and frost (0..1), gobo (0 = open, 1..5), gobo_rpm (signed), prism, prism_rpm on the given fixtures (or all:true). Unspecified attributes are kept. Values are clamped to each type's limits; features a type lacks stay at rest. Simulation only: nothing is sent to real devices.",
         read_only: false,
         destructive: false,
         schema: || {
             obj(
-                json!({ "ids": ids(), "all": {"type": "boolean"}, "pan_deg": {"type": "number"}, "tilt_deg": {"type": "number"}, "dimmer": {"type": "number"}, "color": vec3(), "zoom_deg": {"type": "number"}, "shutter_open": {"type": "boolean"}, "strobe_hz": {"type": "number", "minimum": 0}, "iris": {"type": "number"}, "frost": {"type": "number"}, "gobo": {"type": "integer", "minimum": 0, "maximum": 255}, "gobo_rpm": {"type": "number"}, "prism": {"type": "boolean"}, "prism_rpm": {"type": "number"} }),
+                json!({ "ids": ids(), "all": {"type": "boolean"}, "pan_deg": {"type": "number"}, "tilt_deg": {"type": "number"}, "dimmer": {"type": "number"}, "color": vec3(), "cell_colors": {"type": "array", "items": vec3(), "maxItems": fixtures::MAX_PIXEL_CELLS}, "zoom_deg": {"type": "number"}, "shutter_open": {"type": "boolean"}, "strobe_hz": {"type": "number", "minimum": 0}, "iris": {"type": "number"}, "frost": {"type": "number"}, "gobo": {"type": "integer", "minimum": 0, "maximum": 255}, "gobo_rpm": {"type": "number"}, "prism": {"type": "boolean"}, "prism_rpm": {"type": "number"} }),
                 &[],
             )
         },
@@ -462,6 +484,13 @@ fn summary(o: &SceneObject, world: Transform) -> Value {
         v["type_id"] = json!(f.type_id);
         v["patch"] = json!(f.patch.map(|p| p.to_string()));
         v["dimmer"] = json!(f.state.dimmer);
+    } else if let ObjectKind::LedScreen { width, height, pixels_x, pixels_y, patch, .. } = &o.kind {
+        v["width"] = json!(width);
+        v["height"] = json!(height);
+        v["pixels_x"] = json!(pixels_x);
+        v["pixels_y"] = json!(pixels_y);
+        v["patch"] = json!(patch.map(|p| p.to_string()));
+        v["universes"] = json!(patch.map_or(0, |p| dmx::led_screen_spans(p, *pixels_x, *pixels_y).len()));
     }
     v
 }
@@ -531,7 +560,7 @@ fn run(s: &mut Server, name: &str, a: &Value) -> ToolResult {
             Ok(json!({
                 "name": s.session.name, "path": s.session.path, "unsaved_changes": s.session.is_dirty(),
                 "objects": sc.objects.len(),
-                "counts": { "stage": count("stage"), "truss": count("truss"), "block": count("block"), "fixture": count("fixture"), "model": count("model"), "camera": count("camera") },
+                "counts": { "stage": count("stage"), "truss": count("truss"), "block": count("block"), "fixture": count("fixture"), "model": count("model"), "camera": count("camera"), "led_screen": count("led_screen") },
                 "assets": sc.assets.len(),
                 "history": { "undo": undo, "redo": redo },
                 "atmosphere": sc.atmosphere,
@@ -632,8 +661,10 @@ fn run(s: &mut Server, name: &str, a: &Value) -> ToolResult {
                     } else {
                         o.transform.position += offset * i as f32;
                     }
-                    if let ObjectKind::Fixture(f) = &mut o.kind {
-                        f.patch = None; // a copy must not collide with the original's address
+                    match &mut o.kind {
+                        ObjectKind::Fixture(f) => f.patch = None, // a copy must not collide with the original's address
+                        ObjectKind::LedScreen { patch, .. } => *patch = None,
+                        _ => {}
                     }
                     Command::Insert { object: o, index: None }
                 })
@@ -681,6 +712,26 @@ fn run(s: &mut Server, name: &str, a: &Value) -> ToolResult {
             let t = Transform { position: req(a, "position")?, rotation_deg: opt(a, "rotation_deg")?.unwrap_or_default() };
             exec(s, insert(opt(a, "name")?.unwrap_or("Truss".into()), t, ObjectKind::Truss { length: req(a, "length")? }))
         }
+        "venue_create_led_screen" => {
+            let t =
+                Transform { position: opt(a, "position")?.unwrap_or_default(), rotation_deg: opt(a, "rotation_deg")?.unwrap_or_default() };
+            let universe: Option<u16> = opt(a, "universe")?;
+            let address: Option<u16> = opt(a, "address")?;
+            let patch = match (universe, address) {
+                (Some(universe), addr) => Some(DmxAddress { universe, address: addr.unwrap_or(1) }),
+                (None, Some(_)) => return Err("argument 'address' requires 'universe'".into()),
+                (None, None) => None,
+            };
+            let kind = ObjectKind::LedScreen {
+                width: req(a, "width")?,
+                height: req(a, "height")?,
+                pixels_x: req(a, "pixels_x")?,
+                pixels_y: req(a, "pixels_y")?,
+                patch,
+                pixels: Vec::new(),
+            };
+            exec(s, insert(opt(a, "name")?.unwrap_or("LED Screen".into()), t, kind))
+        }
         "fixture_search_library" => {
             let q: String = opt(a, "query")?.unwrap_or_default();
             let list: Vec<Value> = fixtures::search(&q)
@@ -712,7 +763,7 @@ fn run(s: &mut Server, name: &str, a: &Value) -> ToolResult {
             let cmds = (0..count)
                 .map(|i| {
                     let name = if count == 1 { base.clone() } else { format!("{base} {}", i + 1) };
-                    let fx = Fixture { type_id: type_id.clone(), mode, patch: None, state };
+                    let fx = Fixture { type_id: type_id.clone(), mode, patch: None, state: state.clone() };
                     insert(name, Transform { position: pos + spacing * i as f32, rotation_deg: rot }, ObjectKind::Fixture(fx))
                 })
                 .collect();
@@ -722,8 +773,8 @@ fn run(s: &mut Server, name: &str, a: &Value) -> ToolResult {
             let targets: Vec<ObjectId> =
                 if opt(a, "all")?.unwrap_or(false) { s.session.doc.scene.fixtures().map(|(o, _)| o.id).collect() } else { req(a, "ids")? };
             let (pan, tilt, dim): (Option<f32>, Option<f32>, Option<f32>) = (opt(a, "pan_deg")?, opt(a, "tilt_deg")?, opt(a, "dimmer")?);
-            let (color, zoom, shutter): (Option<[f32; 3]>, Option<f32>, Option<bool>) =
-                (opt(a, "color")?, opt(a, "zoom_deg")?, opt(a, "shutter_open")?);
+            let (color, cell_colors, zoom, shutter): (Option<[f32; 3]>, Option<Vec<[f32; 3]>>, Option<f32>, Option<bool>) =
+                (opt(a, "color")?, opt(a, "cell_colors")?, opt(a, "zoom_deg")?, opt(a, "shutter_open")?);
             let (strobe, iris, frost, gobo): (Option<f32>, Option<f32>, Option<f32>, Option<u8>) =
                 (opt(a, "strobe_hz")?, opt(a, "iris")?, opt(a, "frost")?, opt(a, "gobo")?);
             let (gobo_rpm, prism, prism_rpm): (Option<f32>, Option<bool>, Option<f32>) =
@@ -731,11 +782,14 @@ fn run(s: &mut Server, name: &str, a: &Value) -> ToolResult {
             let mut cmds = Vec::new();
             for id in targets {
                 let f = get(s, id)?.fixture().ok_or_else(|| format!("object {id} is not a fixture"))?;
-                let mut st = f.state;
+                let mut st = f.state.clone();
                 st.pan_deg = pan.unwrap_or(st.pan_deg);
                 st.tilt_deg = tilt.unwrap_or(st.tilt_deg);
                 st.dimmer = dim.unwrap_or(st.dimmer);
                 st.color = color.unwrap_or(st.color);
+                if let Some(cells) = &cell_colors {
+                    st.cell_colors = cells.clone();
+                }
                 st.zoom_deg = zoom.unwrap_or(st.zoom_deg);
                 st.shutter_open = shutter.unwrap_or(st.shutter_open);
                 st.strobe_hz = strobe.unwrap_or(st.strobe_hz);
@@ -780,7 +834,16 @@ fn run(s: &mut Server, name: &str, a: &Value) -> ToolResult {
                     Some(json!({ "id": o.id, "name": o.name, "first": p.address, "last": p.address + dmx::footprint(f)? - 1 }))
                 })
                 .collect();
-            Ok(json!({ "universe": u, "values": values.to_vec(), "fixtures": owners }))
+            let screens: Vec<Value> = sc
+                .objects
+                .iter()
+                .filter_map(|o| {
+                    let ObjectKind::LedScreen { pixels_x, pixels_y, patch: Some(p), .. } = o.kind else { return None };
+                    let (_, first, last) = dmx::led_screen_spans(p, pixels_x, pixels_y).into_iter().find(|&(su, _, _)| su == u)?;
+                    Some(json!({ "id": o.id, "name": o.name, "first": first, "last": last }))
+                })
+                .collect();
+            Ok(json!({ "universe": u, "values": values.to_vec(), "fixtures": owners, "led_screens": screens }))
         }
         "lighting_calculate_illuminance" => {
             let points: Vec<Vec3> = req(a, "points")?;
