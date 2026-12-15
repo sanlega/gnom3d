@@ -2,6 +2,7 @@
 
 mod library;
 mod orbit;
+mod theme;
 
 use eframe::egui::{self, Color32, Key, KeyboardShortcut, Modifiers, RichText, Sense};
 use eframe::egui_wgpu;
@@ -22,8 +23,9 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-const ACCENT: Color32 = Color32::from_rgb(0, 190, 170);
-const WARN: Color32 = Color32::from_rgb(240, 170, 40);
+use theme::{ACCENT, WARN};
+/// Default exposure (scale from HDR radiance to display). The toolbar shows offsets from it in EV.
+const DEFAULT_EXPOSURE: f32 = 0.02;
 const DEFAULT_MCP_ADDR: &str = "127.0.0.1:7431";
 
 fn main() -> eframe::Result {
@@ -107,10 +109,10 @@ enum Tool {
     Measure,
 }
 
-const HELP: &str = "Left click: select (Ctrl: add/remove) · drag empty space: box select\n\
-Drag an object: move it (Shift: height, Ctrl: 25 cm snap; truss ends snap together)\n\
-W move · E rotate · M measure · F focus · Ctrl+A select all · Esc clear\n\
-Right click: object menu · right-drag orbit · middle or Shift+right-drag pan · wheel zoom";
+const HELP: &str = "Clic: seleccionar (Ctrl+clic: añadir o quitar) · arrastrar en vacío: selección por área\n\
+Arrastrar un objeto: moverlo (Mayús: altura, Ctrl: rejilla de 25 cm; los truss se unen por los extremos)\n\
+W mover · E rotar · M medir · F encuadrar · L biblioteca · Espacio GO · 1-4 espacios de trabajo\n\
+Clic derecho: menú del objeto · arrastrar con botón derecho: orbitar · central o Mayús+derecho: desplazar · rueda: zoom";
 
 const AXES: [(Vec3, Color32); 3] =
     [(Vec3::X, Color32::from_rgb(230, 70, 70)), (Vec3::Y, Color32::from_rgb(90, 210, 90)), (Vec3::Z, Color32::from_rgb(70, 130, 240))];
@@ -190,16 +192,16 @@ struct App {
 impl App {
     fn new(cc: &eframe::CreationContext<'_>, args: &[String]) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let rs = cc.wgpu_render_state.clone().ok_or("GNOM3D needs the wgpu renderer")?;
-        style(&cc.egui_ctx);
+        theme::apply(&cc.egui_ctx);
         let flag = |n: &str| args.iter().position(|a| a == n).and_then(|i| args.get(i + 1)).cloned();
         let file = args.iter().find(|a| a.ends_with(".g3d")).map(PathBuf::from);
-        let mut status = "Simulation mode: no DMX is sent to physical devices.".to_string();
+        let mut status = "Modo simulación: no se envía DMX a equipos físicos.".to_string();
         let session = match &file {
             Some(p) => Session::open(p).unwrap_or_else(|e| {
                 status = e;
-                Session::new("Untitled show", templates::empty())
+                Session::new("Show sin título", templates::empty())
             }),
-            None => Session::new("Untitled show", templates::concert(24)),
+            None => Session::new("Show sin título", templates::concert(24)),
         };
         let root = file.as_ref().and_then(|p| p.parent().map(PathBuf::from)).unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
         let mut mcp = Server::new(Config { root, read_only: false }, session);
@@ -214,7 +216,7 @@ impl App {
             texture: None,
             orbit: Orbit::default(),
             quality: Quality::Medium,
-            exposure: 0.02,
+            exposure: DEFAULT_EXPOSURE,
             work_light: true,
             units: Units::M,
             explorer_filter: String::new(),
@@ -297,7 +299,7 @@ impl App {
         let wake = ctx.clone();
         match http::start(addr, None, move || wake.request_repaint()) {
             Ok(h) => {
-                self.status = format!("MCP server listening on http://{}/mcp", h.addr);
+                self.status = format!("Servidor MCP escuchando en http://{}/mcp", h.addr);
                 self.http = Some(h);
                 self.http_error = None;
             }
@@ -330,7 +332,7 @@ impl App {
         self.autosave_at = Instant::now();
         self.autosave_revision = s.doc.revision;
         if let Err(e) = project::save(&autosave_path(), &ProjectFile::new(s.name.clone(), s.doc.scene.clone())) {
-            self.status = format!("Error: autosave failed: {e}");
+            self.status = format!("Error: no se pudo autoguardar: {e}");
         }
     }
 
@@ -363,7 +365,7 @@ impl App {
     fn title(&self) -> String {
         let s = &self.mcp.session;
         let file =
-            s.path.as_ref().and_then(|p| p.file_name()).map(|f| f.to_string_lossy().into_owned()).unwrap_or_else(|| "unsaved".into());
+            s.path.as_ref().and_then(|p| p.file_name()).map(|f| f.to_string_lossy().into_owned()).unwrap_or_else(|| "sin guardar".into());
         format!("GNOM3D — {} ({}){}", s.name, file, if s.is_dirty() { " •" } else { "" })
     }
 
@@ -371,9 +373,9 @@ impl App {
 
     fn new_project(&mut self, make: fn() -> Scene) {
         let scene = make();
-        self.mcp.session = Session::new("Untitled show", scene);
+        self.mcp.session = Session::new("Show sin título", scene);
         self.select(None);
-        self.status = "New project".into();
+        self.status = "Proyecto nuevo".into();
     }
 
     fn open_dialog(&mut self) {
@@ -382,7 +384,7 @@ impl App {
                 Ok(s) => {
                     self.mcp.session = s;
                     self.select(None);
-                    self.status = format!("Opened {}", p.display());
+                    self.status = format!("Abierto {}", p.display());
                 }
                 Err(e) => self.status = format!("Error: {e}"),
             }
@@ -399,7 +401,7 @@ impl App {
         };
         match self.mcp.session.save(&path) {
             Ok(()) => {
-                self.status = format!("Saved {}", path.display());
+                self.status = format!("Guardado {}", path.display());
                 let _ = std::fs::remove_file(autosave_path());
                 true
             }
@@ -416,8 +418,8 @@ impl App {
         let scene = self.scene().clone();
         let result = self.renderer.capture(&scene, &self.view_camera(), &opts).and_then(|(img, _)| img.save(&p).map_err(|e| e.to_string()));
         self.status = match result {
-            Ok(()) => format!("Captured {}", p.display()),
-            Err(e) => format!("Error: capture failed: {e}"),
+            Ok(()) => format!("Vista exportada a {}", p.display()),
+            Err(e) => format!("Error: no se pudo exportar la vista: {e}"),
         };
     }
 
@@ -432,10 +434,10 @@ impl App {
             Ok(commands) => {
                 if let Some(o) = self.exec(Command::Batch { commands }) {
                     self.select(o.affected.last().copied());
-                    self.status = format!("Imported {}", p.display());
+                    self.status = format!("Importado {}", p.display());
                 }
             }
-            Err(e) => self.status = format!("Error: import failed: {e}"),
+            Err(e) => self.status = format!("Error: no se pudo importar: {e}"),
         }
     }
 
@@ -482,8 +484,8 @@ impl App {
         let name = obj.name.clone();
         self.add_object(obj.name, obj.transform, obj.kind);
         self.status = match (obj_is_fixture(item), hung, self.lib_hang.is_some()) {
-            (true, false, true) => format!("{name}: the truss is full, placed on the floor"),
-            _ => format!("Added {name}"),
+            (true, false, true) => format!("{name}: el truss está lleno, colocado en el suelo"),
+            _ => format!("Añadido {name}"),
         };
     }
 
@@ -492,7 +494,7 @@ impl App {
             return;
         }
         let mut open = true;
-        egui::Window::new("Library")
+        egui::Window::new("Biblioteca")
             .open(&mut open)
             .default_size([1040.0, 640.0])
             .min_size([720.0, 460.0])
@@ -508,15 +510,12 @@ impl App {
         }
         ui.horizontal(|ui| {
             ui.add(
-                egui::TextEdit::singleline(&mut self.library_filter).hint_text("Search fixtures, structures, models…").desired_width(260.0),
+                egui::TextEdit::singleline(&mut self.library_filter).hint_text("Buscar focos, estructuras, modelos…").desired_width(260.0),
             );
-            for (f, label) in library::FILTERS {
-                if ui.selectable_label(self.lib_filter == f, label).clicked() {
-                    self.lib_filter = f;
-                }
-            }
+            let filters: Vec<_> = library::FILTERS.iter().map(|&(f, label)| (f, label, "")).collect();
+            theme::segmented(ui, &mut self.lib_filter, &filters);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Import GLB…").clicked() {
+                if ui.button("Importar GLB…").clicked() {
                     self.import_dialog();
                 }
             });
@@ -539,7 +538,7 @@ impl App {
                         }
                     });
                     if items.is_empty() {
-                        ui.label(RichText::new("Nothing matches this search.").weak());
+                        theme::empty(ui, "Nada coincide", "Prueba con otra palabra o cambia el filtro.");
                     }
                 });
             });
@@ -555,11 +554,12 @@ impl App {
         let thumb = self.thumbnail(ui.ctx(), item);
         let (title, sub) = library::caption(self.scene(), item);
         let p = ui.painter();
-        p.rect_filled(rect, 6.0, if resp.hovered() { Color32::from_gray(52) } else { Color32::from_gray(36) });
+        p.rect_filled(rect, theme::RADIUS_CARD, if resp.hovered() { theme::RAISED } else { theme::SURFACE });
+        p.rect_stroke(rect, theme::RADIUS_CARD, egui::Stroke::new(1.0, theme::BORDER), egui::StrokeKind::Inside);
         let img = egui::Rect::from_min_size(rect.min + egui::vec2(6.0, 6.0), egui::vec2(164.0, 112.0));
         match thumb {
             Some(id) => p.image(id, img, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE),
-            None => p.rect_filled(img, 4.0, Color32::from_gray(22)),
+            None => p.rect_filled(img, theme::RADIUS, theme::WELL),
         };
         let text = |s: String, size: f32, color: Color32, rows: usize| {
             let mut job = egui::text::LayoutJob::simple(s, egui::FontId::proportional(size), color, 164.0);
@@ -567,12 +567,12 @@ impl App {
             job.wrap.overflow_character = Some('…');
             p.layout_job(job)
         };
-        let t = text(title, 13.0, Color32::from_gray(235), 2);
+        let t = text(title, 13.0, theme::TEXT, 2);
         let title_h = t.size().y;
         p.galley(img.left_bottom() + egui::vec2(0.0, 5.0), t, Color32::WHITE);
-        p.galley(img.left_bottom() + egui::vec2(0.0, 7.0 + title_h), text(sub.clone(), 11.0, Color32::from_gray(150), 1), Color32::WHITE);
+        p.galley(img.left_bottom() + egui::vec2(0.0, 7.0 + title_h), text(sub.clone(), 11.0, theme::MUTED, 1), Color32::WHITE);
         if self.lib_selected.as_ref() == Some(item) {
-            p.rect_stroke(rect, 6.0, egui::Stroke::new(2.0, ACCENT), egui::StrokeKind::Inside);
+            p.rect_stroke(rect, theme::RADIUS_CARD, egui::Stroke::new(2.0, ACCENT), egui::StrokeKind::Inside);
         }
         if resp.clicked() {
             self.lib_selected = Some(item.clone());
@@ -619,7 +619,7 @@ impl App {
                 Some(id)
             }
             Err(e) => {
-                self.status = format!("Error: preview failed: {e}");
+                self.status = format!("Error: no se pudo previsualizar: {e}");
                 None
             }
         }
@@ -627,7 +627,7 @@ impl App {
 
     fn library_detail(&mut self, ui: &mut egui::Ui) {
         let Some(item) = self.lib_selected.clone() else {
-            ui.label(RichText::new("Pick an item to see it in 3D.").weak());
+            theme::empty(ui, "Nada elegido", "Elige una tarjeta para verla en 3D.");
             return;
         };
         // Live turntable preview: drag to rotate, scroll to zoom, double-click to reset.
@@ -670,9 +670,9 @@ impl App {
             p.text(
                 rect.left_bottom() + egui::vec2(8.0, -6.0),
                 egui::Align2::LEFT_BOTTOM,
-                "Drag to rotate · scroll to zoom · double-click to reset",
+                "Arrastra para girar · rueda para zoom · doble clic para reiniciar",
                 egui::FontId::proportional(11.0),
-                Color32::from_gray(170),
+                theme::MUTED,
             );
             ui.ctx().request_repaint();
         }
@@ -686,29 +686,28 @@ impl App {
         let truss = self.lib_hang.and_then(|id| self.scene().get(id)).filter(|o| matches!(o.kind, ObjectKind::Truss { .. }));
         let truss_name = truss.map(|o| o.name.clone());
         let label = match (&truss_name, is_fixture) {
-            (Some(n), true) => format!("Hang on {n}"),
-            _ => "Add to scene".to_owned(),
+            (Some(n), true) => format!("Colgar en {n}"),
+            _ => "Añadir a la escena".to_owned(),
         };
-        let add = egui::Button::new(RichText::new(label).strong().color(Color32::BLACK)).fill(ACCENT);
-        if ui.add_sized([ui.available_width(), 34.0], add).clicked() {
+        if theme::primary_wide(ui, &label).clicked() {
             self.library_add(&item);
         }
         ui.horizontal_wrapped(|ui| {
             match (&truss_name, is_fixture) {
                 (Some(_), true) => {
-                    ui.label(RichText::new("Fills the next free 60 cm slot.").weak());
-                    if ui.small_button("Stand on the floor instead").clicked() {
+                    theme::hint(ui, "Ocupa el siguiente hueco libre de 60 cm.");
+                    if ui.small_button("Mejor en el suelo").clicked() {
                         self.lib_hang = None;
                     }
                 }
                 (None, true) => {
-                    ui.label(RichText::new("Select a truss in the scene to hang fixtures on it.").weak());
+                    theme::hint(ui, "Selecciona un truss en la escena para colgar los focos en él.");
                 }
                 _ => {
-                    ui.label(RichText::new("Placed at the view's centre.").weak());
+                    theme::hint(ui, "Se coloca en el centro de la vista.");
                 }
             }
-            ui.label(RichText::new("Double-click a card to add it.").weak());
+            theme::hint(ui, "Doble clic en una tarjeta para añadirla.");
         });
         ui.add_space(8.0);
         self.library_specs(ui, &item);
@@ -723,34 +722,34 @@ impl App {
         egui::Grid::new("lib-specs").num_columns(2).spacing([16.0, 4.0]).striped(true).show(ui, |ui| match item {
             library::Item::Fixture(id) => {
                 let Some(t) = fixtures::find(id) else { return };
-                row(ui, "Manufacturer", t.manufacturer.to_owned());
-                row(ui, "Type", library::category(t.category).to_owned());
-                row(ui, "Power", format!("{:.0} W", t.power_w));
-                row(ui, "Output", format!("{:.0} lm", t.luminous_flux_lm));
-                row(ui, "Beam", library::beam(t));
+                row(ui, "Fabricante", t.manufacturer.to_owned());
+                row(ui, "Tipo", library::category(t.category).to_owned());
+                row(ui, "Potencia", format!("{:.0} W", t.power_w));
+                row(ui, "Flujo", format!("{:.0} lm", t.luminous_flux_lm));
+                row(ui, "Haz", library::beam(t));
                 if t.is_moving() {
                     row(ui, "Pan / tilt", format!("{:.0}° / {:.0}°", t.pan_range_deg, t.tilt_range_deg));
-                    row(ui, "Speed", format!("{:.0}°/s pan, {:.0}°/s tilt", t.pan_speed_deg_s, t.tilt_speed_deg_s));
+                    row(ui, "Velocidad", format!("{:.0}°/s pan, {:.0}°/s tilt", t.pan_speed_deg_s, t.tilt_speed_deg_s));
                 }
                 let color = match t.color {
-                    fixtures::ColorSystem::Rgb => "RGB mixing".to_owned(),
-                    fixtures::ColorSystem::Rgbw => "RGBW mixing".to_owned(),
-                    fixtures::ColorSystem::FixedCct { kelvin } => format!("White, {kelvin:.0} K"),
+                    fixtures::ColorSystem::Rgb => "Mezcla RGB".to_owned(),
+                    fixtures::ColorSystem::Rgbw => "Mezcla RGBW".to_owned(),
+                    fixtures::ColorSystem::FixedCct { kelvin } => format!("Blanco, {kelvin:.0} K"),
                 };
-                row(ui, "Colour", color);
-                row(ui, "Weight", format!("{:.1} kg", t.weight_kg));
-                let modes: Vec<_> = t.modes.iter().map(|m| format!("{} ({} ch)", m.name, m.footprint())).collect();
-                row(ui, "DMX modes", modes.join(", "));
-                row(ui, "Data", library::source(t.data_source).to_owned());
+                row(ui, "Color", color);
+                row(ui, "Peso", format!("{:.1} kg", t.weight_kg));
+                let modes: Vec<_> = t.modes.iter().map(|m| format!("{} ({} can.)", m.name, m.footprint())).collect();
+                row(ui, "Modos DMX", modes.join(", "));
+                row(ui, "Datos", library::source(t.data_source).to_owned());
             }
             _ => {
                 let Some(scene) = library::preview_scene(self.scene(), item) else { return };
                 let (lo, hi) = library::bounds(&scene);
                 let (f, u) = (self.units.factor(), self.units.suffix());
                 let d = (hi - lo) * f;
-                row(ui, "Size (W × H × D)", format!("{:.2} × {:.2} × {:.2}{u}", d.x, d.y, d.z));
+                row(ui, "Tamaño (an × al × fo)", format!("{:.2} × {:.2} × {:.2}{u}", d.x, d.y, d.z));
                 if let library::Item::Model(k) = item {
-                    row(ui, "Triangles", self.scene().assets.get(k).map_or(0, |m| m.indices.len() / 3).to_string());
+                    row(ui, "Triángulos", self.scene().assets.get(k).map_or(0, |m| m.indices.len() / 3).to_string());
                 }
             }
         });
@@ -815,7 +814,8 @@ impl App {
     fn shortcuts(&mut self, ctx: &egui::Context) {
         let sc = |m, k| KeyboardShortcut::new(m, k);
         let pressed = |s: KeyboardShortcut| ctx.input_mut(|i| i.consume_shortcut(&s));
-        let typing = ctx.memory(|m| m.focused().is_some());
+        // Only text fields swallow shortcuts; a clicked button keeps focus but must not block 1–4, W, E…
+        let typing = ctx.text_edit_focused();
         if pressed(sc(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)) || pressed(sc(Modifiers::COMMAND, Key::Y)) {
             let _ = self.mcp.session.doc.redo();
         }
@@ -844,6 +844,11 @@ impl App {
             if pressed(sc(Modifiers::NONE, Key::Space)) {
                 self.go(self.next_cue);
             }
+            for (k, m) in [(Key::Num1, Mode::Design), (Key::Num2, Mode::Lighting), (Key::Num3, Mode::Patch), (Key::Num4, Mode::Ai)] {
+                if pressed(sc(Modifiers::NONE, k)) {
+                    self.set_mode(m);
+                }
+            }
             if pressed(sc(Modifiers::NONE, Key::L)) {
                 self.library_open = !self.library_open;
             }
@@ -856,6 +861,9 @@ impl App {
             if pressed(sc(Modifiers::NONE, Key::E)) {
                 self.tool = Tool::Rotate;
             }
+            if self.library_open && pressed(sc(Modifiers::NONE, Key::Escape)) {
+                self.library_open = false;
+            }
             if pressed(sc(Modifiers::NONE, Key::Escape)) {
                 self.select(None);
                 self.measure.clear();
@@ -864,113 +872,155 @@ impl App {
         }
     }
 
+    fn set_mode(&mut self, m: Mode) {
+        self.mode = m;
+        // Lighting work happens in the dark; every other workspace keeps the work light on.
+        self.work_light = m != Mode::Lighting;
+    }
+
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         egui::MenuBar::new().ui(ui, |ui| {
             ui.label(RichText::new("GNOM3D").strong().color(ACCENT));
-            ui.separator();
-            ui.menu_button("File", |ui| {
-                if ui.button("New empty project").clicked() {
+            ui.add_space(4.0);
+            ui.menu_button("Archivo", |ui| {
+                if ui.button("Nuevo proyecto vacío").clicked() {
                     self.request(Pending::New(templates::empty));
                 }
-                if ui.button("New concert template (24 moving heads)").clicked() {
+                if ui.button("Nuevo desde plantilla de concierto").clicked() {
                     self.request(Pending::New(|| templates::concert(24)));
                 }
-                if ui.button("New theatre template (stage, stairs, risers, walls)").clicked() {
+                if ui.button("Nuevo desde plantilla de teatro").clicked() {
                     self.request(Pending::New(templates::theatre));
                 }
-                if ui.button("Open…  Ctrl+O").clicked() {
+                ui.separator();
+                if ui.button("Abrir…   Ctrl+O").clicked() {
                     self.request(Pending::Open);
                 }
-                if ui.button("Save  Ctrl+S").clicked() {
+                if ui.button("Guardar   Ctrl+S").clicked() {
                     self.save(false);
                 }
-                if ui.button("Save as…").clicked() {
+                if ui.button("Guardar como…").clicked() {
                     self.save(true);
                 }
                 ui.separator();
-                if ui.button("Import GLB model…").clicked() {
+                if ui.button("Importar modelo GLB…").clicked() {
                     self.import_dialog();
                 }
-                ui.separator();
-                if ui.button("Capture view as PNG (1920×1080)…").clicked() {
+                if ui.button("Exportar vista como PNG (1920×1080)…").clicked() {
                     self.capture_dialog();
                 }
             });
-            ui.menu_button("Edit", |ui| {
-                if ui.add_enabled(self.doc().can_undo(), egui::Button::new("Undo  Ctrl+Z")).clicked() {
+            ui.menu_button("Editar", |ui| {
+                if ui.add_enabled(self.doc().can_undo(), egui::Button::new("Deshacer   Ctrl+Z")).clicked() {
                     let _ = self.mcp.session.doc.undo();
                 }
-                if ui.add_enabled(self.doc().can_redo(), egui::Button::new("Redo  Ctrl+Y")).clicked() {
+                if ui.add_enabled(self.doc().can_redo(), egui::Button::new("Rehacer   Ctrl+Y")).clicked() {
                     let _ = self.mcp.session.doc.redo();
                 }
                 ui.separator();
-                if ui.add_enabled(!self.selection.is_empty(), egui::Button::new("Duplicate  Ctrl+D")).clicked() {
+                if ui.add_enabled(!self.selection.is_empty(), egui::Button::new("Duplicar   Ctrl+D")).clicked() {
                     self.duplicate_selected();
                 }
-                if ui.add_enabled(!self.selection.is_empty(), egui::Button::new("Delete  Del")).clicked() {
+                if ui.add_enabled(!self.selection.is_empty(), egui::Button::new("Eliminar   Supr")).clicked() {
                     self.delete_selected();
                 }
-            });
-            ui.separator();
-            for (m, label) in [(Mode::Design, "Design"), (Mode::Lighting, "Lighting"), (Mode::Patch, "Patch"), (Mode::Ai, "AI / MCP")] {
-                if ui.selectable_label(self.mode == m, label).clicked() {
-                    self.mode = m;
-                    self.work_light = m != Mode::Lighting;
-                }
-            }
-            ui.separator();
-            egui::ComboBox::from_id_salt("quality").selected_text(format!("Quality: {}", self.quality.label())).show_ui(ui, |ui| {
-                for q in Quality::ALL {
-                    ui.selectable_value(&mut self.quality, q, q.label());
+                ui.separator();
+                if ui.button("Seleccionar todo   Ctrl+A").clicked() {
+                    self.select_all();
                 }
             });
-            ui.add(egui::Slider::new(&mut self.exposure, 0.001..=0.2).logarithmic(true).text("Exposure"));
-            egui::ComboBox::from_id_salt("units").selected_text(format!("Units: {}", self.units.suffix().trim())).width(80.0).show_ui(
-                ui,
-                |ui| {
-                    for u in Units::ALL {
-                        ui.selectable_value(&mut self.units, u, u.suffix().trim());
+            ui.menu_button("Ver", |ui| {
+                ui.menu_button("Calidad de render", |ui| {
+                    for q in Quality::ALL {
+                        if ui.radio(self.quality == q, quality_name(q)).clicked() {
+                            self.quality = q;
+                        }
                     }
-                },
-            );
+                });
+                ui.menu_button("Unidades", |ui| {
+                    for u in Units::ALL {
+                        if ui.radio(self.units == u, u.suffix().trim()).clicked() {
+                            self.units = u;
+                        }
+                    }
+                });
+                ui.separator();
+                ui.checkbox(&mut self.work_light, "Luz de trabajo");
+                if ui.button("Biblioteca   L").clicked() {
+                    self.library_open = true;
+                }
+            });
+            ui.add_space(12.0);
+            let mut m = self.mode;
+            let spaces = [
+                (Mode::Design, "Diseño", "1 · Montar el recinto y el rig"),
+                (Mode::Lighting, "Luces", "2 · Apuntar, colorear y grabar cues"),
+                (Mode::Patch, "Patch", "3 · Direcciones DMX y monitor"),
+                (Mode::Ai, "Agentes", "4 · Servidor MCP para agentes de IA"),
+            ];
+            if theme::tabs(ui, &mut m, &spaces) {
+                self.set_mode(m);
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                theme::badge(ui, "SIMULACIÓN", theme::INFO)
+                    .on_hover_text("GNOM3D no envía nada a equipos reales. La entrada Art-Net solo escucha.");
+                let name = &self.mcp.session.name;
+                let text = if self.mcp.session.is_dirty() { format!("{name} · sin guardar") } else { name.clone() };
+                ui.label(RichText::new(text).color(theme::MUTED));
+            });
         });
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.label(format!("CPU {:.2} ms/frame", self.frame_ms))
-                .on_hover_text("CPU time to build and submit the frame. GPU time: see gnom3d-cli bench.");
-            ui.separator();
-            let s = self.stats;
-            ui.label(format!(
-                "{} fixtures · {} active lights · {} instances · {} draws · {} tris · {}×{}",
-                s.fixtures, s.active_lights, s.instances, s.draw_calls, s.triangles, s.internal_width, s.internal_height
-            ));
-            ui.separator();
-            match &self.artnet {
-                Some(rx) => {
+            ui.label(RichText::new(&self.status).color(theme::status_color(&self.status)));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let s = self.stats;
+                ui.label(RichText::new(format!("{:.1} ms", self.frame_ms)).small().color(theme::FAINT)).on_hover_text(format!(
+                    "CPU por fotograma (GPU: gnom3d-cli bench)\n{} focos · {} luces activas · {} instancias · {} draws · {} triángulos · {}×{} px",
+                    s.fixtures, s.active_lights, s.instances, s.draw_calls, s.triangles, s.internal_width, s.internal_height
+                ));
+                if let Some(h) = &self.http {
+                    theme::badge(ui, "MCP", theme::SUCCESS).on_hover_text(format!("Servidor MCP en http://{}/mcp", h.addr));
+                }
+                if let Some(rx) = &self.artnet {
                     let st = rx.snapshot();
-                    let (c, t) = if st.is_live() {
-                        (ACCENT, format!("Art-Net IN live ({} pkts)", st.packets))
+                    if st.is_live() {
+                        theme::badge(ui, "ART-NET IN", theme::SUCCESS).on_hover_text(format!("{} paquetes recibidos", st.packets));
                     } else {
-                        (WARN, "Art-Net IN: no signal".into())
-                    };
-                    ui.label(RichText::new(t).color(c));
+                        theme::badge(ui, "ART-NET: SIN SEÑAL", WARN);
+                    }
                 }
-                None => {
-                    ui.label("DMX: simulation");
-                }
-            }
-            ui.separator();
-            ui.label(if self.http.is_some() { RichText::new("MCP on").color(ACCENT) } else { RichText::new("MCP off") });
-            ui.separator();
-            ui.label(&self.status);
+            });
         });
     }
 
     fn explorer(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Scene");
-        ui.add(egui::TextEdit::singleline(&mut self.explorer_filter).hint_text("Search…").desired_width(f32::INFINITY));
+        ui.add_space(6.0);
+        if theme::primary_wide(ui, "Añadir desde la biblioteca   L").on_hover_text("Focos, estructuras y modelos con vista 3D").clicked() {
+            self.library_open = true;
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+            for (i, st) in library::STRUCTURES.iter().enumerate() {
+                if ui.small_button(st.name).on_hover_text(st.hint).clicked() {
+                    self.library_add(&library::Item::Structure(i));
+                }
+            }
+            if ui.small_button("Cámara").on_hover_text("Cámara fija desde la vista actual").clicked() {
+                let c = self.view_camera();
+                let n = self.scene().objects.iter().filter(|o| matches!(o.kind, ObjectKind::Camera { .. })).count() + 1;
+                self.add_object(format!("Cámara {n}"), c.object_transform(), ObjectKind::Camera { fov_y_deg: c.fov_y_deg });
+            }
+            if ui.small_button("GLB…").on_hover_text("Importar un modelo 3D (.glb)").clicked() {
+                self.import_dialog();
+            }
+        });
+        ui.add_space(6.0);
+        ui.separator();
+        let count = self.scene().objects.len();
+        theme::title(ui, "Escena", Some(&format!("{count} objetos")));
+        ui.add(egui::TextEdit::singleline(&mut self.explorer_filter).hint_text("Buscar…").desired_width(f32::INFINITY));
         let mut select = None;
         let mut select_group = None;
         let mut toggle = None;
@@ -979,7 +1029,9 @@ impl App {
         // Rows grouped by kind, groups in order of first appearance.
         let mut groups = Vec::<(&str, Vec<_>)>::new();
         for o in &self.scene().objects {
-            if !filter.is_empty() && !o.name.to_lowercase().contains(&filter) && !o.kind.label().contains(&filter) {
+            let kind = kind_names(o.kind.label());
+            let matches = |t: &str| t.to_lowercase().contains(&filter);
+            if !filter.is_empty() && !matches(&o.name) && !matches(kind.0) && !matches(kind.1) {
                 continue;
             }
             let row = (o.id, o.name.clone(), o.visible, o.locked);
@@ -990,12 +1042,12 @@ impl App {
         }
         egui::ScrollArea::vertical().id_salt("explorer").max_height(ui.available_height() * 0.5).show(ui, |ui| {
             for (label, rows) in groups {
-                egui::CollapsingHeader::new(format!("{label} ({})", rows.len()))
+                egui::CollapsingHeader::new(RichText::new(format!("{} · {}", kind_names(label).1, rows.len())).color(theme::TEXT))
                     .id_salt(label)
                     .default_open(rows.len() <= 8)
                     .open(if filter.is_empty() { None } else { Some(true) })
                     .show(ui, |ui| {
-                        if rows.len() > 1 && ui.small_button(format!("Select all {}", rows.len())).clicked() {
+                        if rows.len() > 1 && ui.small_button(format!("Seleccionar los {}", rows.len())).clicked() {
                             select_group = Some(rows.iter().map(|r| r.0).collect::<Vec<_>>());
                         }
                         for (id, name, mut visible, locked) in rows {
@@ -1003,7 +1055,7 @@ impl App {
                                 if ui.checkbox(&mut visible, "").on_hover_text("Visible").changed() {
                                     toggle = Some((id, visible));
                                 }
-                                let lock = if locked { " (locked)" } else { "" };
+                                let lock = if locked { "  · bloqueado" } else { "" };
                                 let row = ui.selectable_label(self.selection.contains(&id), format!("{name}{lock}"));
                                 if row.clicked() {
                                     select = Some(id);
@@ -1028,27 +1080,6 @@ impl App {
         if let Some((id, visible)) = toggle {
             self.exec(Command::SetVisible { id, visible });
         }
-        ui.separator();
-        ui.heading("Add");
-        let open = egui::Button::new(RichText::new("Open library  (L)").strong().color(Color32::BLACK)).fill(ACCENT);
-        if ui.add_sized([ui.available_width(), 32.0], open).on_hover_text("Fixtures, structures and models, with a 3D preview").clicked() {
-            self.library_open = true;
-        }
-        ui.horizontal_wrapped(|ui| {
-            for (i, st) in library::STRUCTURES.iter().enumerate() {
-                if ui.button(st.name).on_hover_text(st.hint).clicked() {
-                    self.library_add(&library::Item::Structure(i));
-                }
-            }
-            if ui.button("Camera (from view)").clicked() {
-                let c = self.view_camera();
-                let n = self.scene().objects.iter().filter(|o| matches!(o.kind, ObjectKind::Camera { .. })).count() + 1;
-                self.add_object(format!("Camera {n}"), c.object_transform(), ObjectKind::Camera { fov_y_deg: c.fov_y_deg });
-            }
-            if ui.button("Model (GLB)…").clicked() {
-                self.import_dialog();
-            }
-        });
     }
 
     fn len_edit(&self, ui: &mut egui::Ui, v: &mut f32) -> bool {
@@ -1063,207 +1094,212 @@ impl App {
 
     fn inspector(&mut self, ui: &mut egui::Ui) {
         let Some(o) = self.primary().and_then(|id| self.scene().get(id)).cloned() else {
-            self.scene_settings(ui);
+            theme::title(ui, "Inspector", None);
+            theme::empty(ui, "Nada seleccionado", "Haz clic en un objeto en la vista o en la lista. Ctrl+clic añade a la selección.");
+            self.atmosphere_section(ui);
             return;
         };
         let id = o.id;
-        ui.heading(o.kind.label().to_uppercase());
-        if self.selection.len() > 1 {
-            ui.label(
-                RichText::new(format!("{} selected · gizmo, fixture controls, Delete/Duplicate act on all", self.selection.len()))
-                    .color(ACCENT),
+        let n = self.selection.len();
+        let kind = kind_names(o.kind.label()).0;
+        if n > 1 {
+            theme::title(
+                ui,
+                &format!("{n} objetos"),
+                Some(&format!("Editando {} ({kind}). Organizar y los cambios de luz afectan a todos.", o.name)),
             );
+        } else {
+            theme::title(ui, &o.name, Some(if o.locked { "Bloqueado" } else { kind }));
         }
-        ui.label(RichText::new(format!("id {id}")).weak());
-        let mut name = o.name.clone();
-        if ui.text_edit_singleline(&mut name).changed() {
-            self.exec_gesture(format!("name{id}"), Command::SetName { id, name });
-        }
-        ui.horizontal(|ui| {
-            let mut v = o.visible;
-            if ui.checkbox(&mut v, "Visible").changed() {
-                self.exec(Command::SetVisible { id, visible: v });
-            }
-            let mut l = o.locked;
-            if ui.checkbox(&mut l, "Locked").changed() {
-                self.exec(Command::SetLocked { id, locked: l });
-            }
-        });
-        ui.separator();
-        let mut t = o.transform;
-        let mut changed = false;
-        ui.add_enabled_ui(!o.locked, |ui| {
-            egui::Grid::new("transform").num_columns(4).show(ui, |ui| {
-                ui.label("Position");
-                for k in 0..3 {
-                    changed |= self.len_edit(ui, &mut t.position[k]);
-                }
-                ui.end_row();
-                ui.label("Rotation");
-                for k in 0..3 {
-                    changed |= ui.add(egui::DragValue::new(&mut t.rotation_deg[k]).speed(0.5).suffix("°")).changed();
-                }
-                ui.end_row();
+        theme::section(ui, "Objeto", true, |ui| {
+            theme::props(ui, "object", |ui| {
+                theme::prop(ui, "Nombre", |ui| {
+                    let mut name = o.name.clone();
+                    if ui.add(egui::TextEdit::singleline(&mut name).desired_width(170.0)).changed() {
+                        self.exec_gesture(format!("name{id}"), Command::SetName { id, name });
+                    }
+                });
+                theme::prop(ui, "Estado", |ui| {
+                    let mut v = o.visible;
+                    if ui.checkbox(&mut v, "Visible").changed() {
+                        self.exec(Command::SetVisible { id, visible: v });
+                    }
+                    let mut l = o.locked;
+                    if ui.checkbox(&mut l, "Bloqueado").changed() {
+                        self.exec(Command::SetLocked { id, locked: l });
+                    }
+                });
             });
         });
-        if changed {
-            self.exec_gesture(format!("tf{id}"), Command::SetTransform { id, transform: t });
-        }
-        ui.separator();
+        theme::section(ui, "Posición", true, |ui| {
+            let mut t = o.transform;
+            let mut changed = false;
+            ui.add_enabled_ui(!o.locked, |ui| {
+                theme::props(ui, "transform", |ui| {
+                    theme::prop(ui, "Posición", |ui| {
+                        for k in 0..3 {
+                            changed |= self.len_edit(ui, &mut t.position[k]);
+                        }
+                    });
+                    theme::prop(ui, "Rotación", |ui| {
+                        for k in 0..3 {
+                            changed |= ui.add(egui::DragValue::new(&mut t.rotation_deg[k]).speed(0.5).suffix("°")).changed();
+                        }
+                    });
+                });
+            });
+            if o.locked {
+                theme::hint(ui, "Desbloquéalo para moverlo.");
+            }
+            if changed {
+                self.exec_gesture(format!("tf{id}"), Command::SetTransform { id, transform: t });
+            }
+        });
         let mut kind = o.kind.clone();
         let mut kind_changed = false;
         match &mut kind {
-            ObjectKind::Stage { width, depth, height } => {
-                egui::Grid::new("stage").show(ui, |ui| {
-                    for (label, v) in [("Width", width), ("Depth", depth), ("Height", height)] {
-                        ui.label(label);
-                        kind_changed |= self.len_edit(ui, v);
-                        ui.end_row();
+            ObjectKind::Stage { width, depth, height } => theme::section(ui, "Dimensiones", true, |ui| {
+                theme::props(ui, "stage", |ui| {
+                    for (label, v) in [("Ancho", width), ("Fondo", depth), ("Alto", height)] {
+                        theme::prop(ui, label, |ui| kind_changed |= self.len_edit(ui, v));
                     }
                 });
-            }
-            ObjectKind::Truss { length } => {
-                ui.horizontal(|ui| {
-                    ui.label("Length");
-                    kind_changed |= self.len_edit(ui, length);
+            }),
+            ObjectKind::Truss { length } => theme::section(ui, "Truss", true, |ui| {
+                theme::props(ui, "truss", |ui| {
+                    theme::prop(ui, "Longitud", |ui| kind_changed |= self.len_edit(ui, length));
                 });
-                ui.label(RichText::new("Generic square truss (~290 mm class). Dimensions representative, not a specific product.").weak());
-            }
-            ObjectKind::Block { size, color } => {
-                ui.horizontal(|ui| {
-                    ui.label("Size");
-                    for k in 0..3 {
-                        kind_changed |= self.len_edit(ui, &mut size[k]);
-                    }
+                theme::hint(ui, "Truss cuadrado genérico (clase ~290 mm). Medidas representativas, no de un producto concreto.");
+            }),
+            ObjectKind::Block { size, color } => theme::section(ui, "Bloque", true, |ui| {
+                theme::props(ui, "block", |ui| {
+                    theme::prop(ui, "Tamaño", |ui| {
+                        for k in 0..3 {
+                            kind_changed |= self.len_edit(ui, &mut size[k]);
+                        }
+                    });
+                    theme::prop(ui, "Color", |ui| kind_changed |= ui.color_edit_button_rgb(color).changed());
                 });
-                kind_changed |= ui.color_edit_button_rgb(color).changed();
-            }
-            ObjectKind::Fixture(f) => {
-                self.fixture_inspector(ui, id, f);
-            }
-            ObjectKind::Model { asset, color } => {
-                match self.scene().assets.get(asset.as_str()) {
-                    Some(m) => {
-                        let s = m.max - m.min;
-                        ui.label(format!("{} triangles · {:.2} × {:.2} × {:.2} m", m.triangles(), s.x, s.y, s.z));
+            }),
+            ObjectKind::Fixture(f) => self.fixture_inspector(ui, id, f),
+            ObjectKind::Model { asset, color } => theme::section(ui, "Modelo", true, |ui| {
+                theme::props(ui, "model", |ui| {
+                    match self.scene().assets.get(asset.as_str()) {
+                        Some(m) => {
+                            let d = m.max - m.min;
+                            theme::prop(ui, "Geometría", |ui| ui.label(format!("{} triángulos", m.triangles())));
+                            theme::prop(ui, "Tamaño", |ui| ui.label(format!("{:.2} × {:.2} × {:.2} m", d.x, d.y, d.z)));
+                        }
+                        None => {
+                            theme::prop(ui, "Geometría", |ui| theme::warn(ui, &format!("Falta el recurso {asset}")));
+                        }
                     }
-                    None => {
-                        ui.colored_label(WARN, format!("Missing asset {asset}"));
-                    }
-                }
-                ui.horizontal(|ui| {
-                    ui.label("Color");
-                    kind_changed |= ui.color_edit_button_rgb(color).changed();
+                    theme::prop(ui, "Color", |ui| kind_changed |= ui.color_edit_button_rgb(color).changed());
                 });
-            }
-            ObjectKind::Steps { width, count, step_depth, step_height } => {
-                egui::Grid::new("steps").show(ui, |ui| {
-                    ui.label("Width");
-                    kind_changed |= self.len_edit(ui, width);
-                    ui.end_row();
-                    ui.label("Steps");
-                    kind_changed |= ui.add(egui::DragValue::new(count).range(1..=200)).changed();
-                    ui.end_row();
-                    for (label, v) in [("Step depth", step_depth), ("Step height", step_height)] {
-                        ui.label(label);
-                        kind_changed |= self.len_edit(ui, v);
-                        ui.end_row();
-                    }
+            }),
+            ObjectKind::Steps { width, count, step_depth, step_height } => theme::section(ui, "Escalones", true, |ui| {
+                theme::props(ui, "steps", |ui| {
+                    theme::prop(ui, "Ancho", |ui| kind_changed |= self.len_edit(ui, width));
+                    theme::prop(ui, "Peldaños", |ui| kind_changed |= ui.add(egui::DragValue::new(count).range(1..=200)).changed());
+                    theme::prop(ui, "Huella", |ui| kind_changed |= self.len_edit(ui, step_depth));
+                    theme::prop(ui, "Contrahuella", |ui| kind_changed |= self.len_edit(ui, step_height));
                 });
-                ui.label(RichText::new("Rises towards the object's local -Z. Rotate 180° to face the other way.").weak());
-            }
-            ObjectKind::Camera { fov_y_deg } => {
-                ui.horizontal(|ui| {
-                    ui.label("Vertical FOV");
-                    kind_changed |= ui.add(egui::Slider::new(fov_y_deg, 5.0..=120.0).suffix("°")).changed();
+                theme::hint(ui, "Suben hacia el -Z local del objeto. Gíralo 180° para invertirlos.");
+            }),
+            ObjectKind::Camera { fov_y_deg } => theme::section(ui, "Cámara", true, |ui| {
+                theme::props(ui, "camera", |ui| {
+                    theme::prop(ui, "Campo vertical", |ui| {
+                        kind_changed |= ui.add(egui::Slider::new(fov_y_deg, 5.0..=120.0).suffix("°")).changed()
+                    });
                 });
                 if self.look_through == Some(id) {
-                    if ui.button("Back to orbit view").clicked() {
+                    if ui.button("Volver a la órbita").clicked() {
                         self.look_through = None;
                     }
-                } else if ui.button("Look through camera").clicked() {
+                } else if ui.button("Mirar por la cámara").clicked() {
                     self.look_through = Some(id);
                 }
-            }
+            }),
         }
         if kind_changed {
             self.exec_gesture(format!("kind{id}"), Command::SetKind { id, kind });
         }
-        ui.separator();
+        theme::section(ui, "Organizar", n >= 2, |ui| self.arrange_panel(ui));
+        ui.add_space(6.0);
         ui.horizontal(|ui| {
-            if ui.button("Duplicate").clicked() {
+            if ui.button("Duplicar").on_hover_text("Ctrl+D").clicked() {
                 self.duplicate_selected();
             }
-            if ui.button("Delete").clicked() {
-                self.delete_selected();
-            }
-            if ui.button("Focus").clicked() {
+            if ui.button("Encuadrar").on_hover_text("F").clicked() {
                 self.focus_selection();
             }
+            if theme::danger(ui, "Eliminar").on_hover_text("Supr").clicked() {
+                self.delete_selected();
+            }
         });
-        ui.separator();
-        self.arrange_panel(ui);
     }
 
     fn arrange_panel(&mut self, ui: &mut egui::Ui) {
-        egui::CollapsingHeader::new("Arrange").default_open(true).show(ui, |ui| {
-            let n = self.selection.len();
-            let mut job = None;
-            ui.horizontal(|ui| {
-                ui.label("Align to primary");
+        let n = self.selection.len();
+        let mut job = None;
+        theme::props(ui, "arrange", |ui| {
+            theme::prop(ui, "Alinear", |ui| {
                 for a in Axis::ALL {
-                    if ui.add_enabled(n >= 2, egui::Button::new(format!("{a:?}"))).clicked() {
+                    let b = ui.add_enabled(n >= 2, egui::Button::new(format!("{a:?}")));
+                    if b.on_hover_text("Alinea con el objeto principal (el último clicado)").clicked() {
                         job = Some(arrange::align(self.scene(), &self.ordered_selection(), a));
                     }
                 }
             });
-            ui.horizontal(|ui| {
-                ui.label("Distribute evenly");
+            theme::prop(ui, "Repartir", |ui| {
                 for a in Axis::ALL {
-                    if ui.add_enabled(n >= 3, egui::Button::new(format!("{a:?}"))).clicked() {
+                    let b = ui.add_enabled(n >= 3, egui::Button::new(format!("{a:?}")));
+                    if b.on_hover_text("Reparte a distancias iguales entre los dos extremos").clicked() {
                         job = Some(arrange::distribute(self.scene(), &self.selection, a));
                     }
                 }
             });
-            ui.separator();
-            ui.horizontal(|ui| {
-                ui.label("Array");
-                ui.add(egui::DragValue::new(&mut self.array_count).range(2..=200).suffix(" items"));
+            theme::prop(ui, "Matriz", |ui| {
+                ui.add(egui::DragValue::new(&mut self.array_count).range(2..=200).suffix(" copias"));
                 ui.checkbox(&mut self.array_circular, "Circular");
             });
-            let (mut v, label) = if self.array_circular { (self.array_center, "Centre") } else { (self.array_offset, "Step") };
-            ui.horizontal(|ui| {
-                ui.label(label);
+            let (mut v, label) = if self.array_circular { (self.array_center, "Centro") } else { (self.array_offset, "Paso") };
+            theme::prop(ui, label, |ui| {
                 for k in 0..3 {
                     self.len_edit(ui, &mut v[k]);
                 }
             });
             if self.array_circular {
                 self.array_center = v;
-                if ui.small_button("Centre = orbit target").clicked() {
-                    self.array_center = self.orbit.target;
-                }
             } else {
                 self.array_offset = v;
             }
-            if ui.add_enabled(n >= 1, egui::Button::new("Create array")).clicked() {
+        });
+        ui.horizontal(|ui| {
+            if ui.add_enabled(n >= 1, egui::Button::new("Crear matriz")).clicked() {
                 let (offset, rot) =
                     if self.array_circular { (Vec3::ZERO, 360.0 / self.array_count as f32) } else { (self.array_offset, 0.0) };
                 job = Some(arrange::array(self.scene(), &self.selection, self.array_count, offset, rot, self.array_center));
             }
-            if let Some(job) = job {
-                match job {
-                    Ok(commands) => {
-                        if let Some(o) = self.exec(Command::Batch { commands })
-                            && !o.affected.is_empty()
-                        {
-                            self.selection = o.affected;
-                        }
-                    }
-                    Err(e) => self.status = format!("Error: {e}"),
-                }
+            if self.array_circular && ui.small_button("Centro = punto de órbita").clicked() {
+                self.array_center = self.orbit.target;
             }
         });
+        if n < 2 {
+            theme::hint(ui, "Selecciona 2 o más objetos para alinear, 3 o más para repartir.");
+        }
+        if let Some(job) = job {
+            match job {
+                Ok(commands) => {
+                    if let Some(o) = self.exec(Command::Batch { commands })
+                        && !o.affected.is_empty()
+                    {
+                        self.selection = o.affected;
+                    }
+                }
+                Err(e) => self.status = format!("Error: {e}"),
+            }
+        }
     }
 
     /// Selection with the primary first (align uses the first id as reference).
@@ -1288,34 +1324,34 @@ impl App {
     fn object_menu(&mut self, ui: &mut egui::Ui) {
         let has = !self.selection.is_empty();
         let clicked = |ui: &mut egui::Ui, enabled: bool, label: &str| ui.add_enabled(enabled, egui::Button::new(label)).clicked();
-        if clicked(ui, has, "Duplicate  Ctrl+D") {
+        if clicked(ui, has, "Duplicar   Ctrl+D") {
             self.duplicate_selected();
         }
-        if clicked(ui, has, "Delete  Del") {
+        if clicked(ui, has, "Eliminar   Supr") {
             self.delete_selected();
         }
-        if clicked(ui, has, "Focus  F") {
+        if clicked(ui, has, "Encuadrar   F") {
             self.focus_selection();
         }
         ui.separator();
-        if clicked(ui, has, "Hide") {
+        if clicked(ui, has, "Ocultar") {
             let commands = std::mem::take(&mut self.selection).into_iter().map(|id| Command::SetVisible { id, visible: false }).collect();
             self.exec(Command::Batch { commands });
         }
         let locked = self.primary().and_then(|id| self.scene().get(id)).is_some_and(|o| o.locked);
-        if clicked(ui, has, if locked { "Unlock" } else { "Lock" }) {
+        if clicked(ui, has, if locked { "Desbloquear" } else { "Bloquear" }) {
             let commands = self.selection.iter().map(|&id| Command::SetLocked { id, locked: !locked }).collect();
             self.exec(Command::Batch { commands });
         }
-        if clicked(ui, has, "Select same type") {
+        if clicked(ui, has, "Seleccionar los del mismo tipo") {
             let kind = self.primary().and_then(|id| self.scene().get(id)).map(|o| o.kind.label());
             self.selection = self.scene().objects.iter().filter(|o| Some(o.kind.label()) == kind && o.visible).map(|o| o.id).collect();
         }
         ui.separator();
-        if clicked(ui, true, "Select all  Ctrl+A") {
+        if clicked(ui, true, "Seleccionar todo   Ctrl+A") {
             self.select_all();
         }
-        if clicked(ui, true, "Show all hidden") {
+        if clicked(ui, true, "Mostrar los ocultos") {
             let commands =
                 self.scene().objects.iter().filter(|o| !o.visible).map(|o| Command::SetVisible { id: o.id, visible: true }).collect();
             self.exec(Command::Batch { commands });
@@ -1377,196 +1413,201 @@ impl App {
     }
 
     fn cues_panel(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Cues");
-        let (ids, all) = self.fixture_targets();
-        ui.horizontal(|ui| {
-            let what = if all { "all fixtures".to_owned() } else { format!("{} selected", ids.len()) };
-            if ui.button("Record").on_hover_text(format!("Store the current look of {what} as a new cue")).clicked() {
-                let mut cues = self.scene().cues.clone();
-                let name = format!("Cue {}", cues.len() + 1);
-                cues.push(cue::record(self.scene(), &name, self.record_fade, if all { &[] } else { &ids }));
-                self.exec(Command::SetCues { cues });
-            }
-            ui.add(egui::DragValue::new(&mut self.record_fade).range(0.0..=cue::MAX_FADE_S).speed(0.1).suffix(" s fade"));
+        theme::section(ui, "Cues", true, |ui| {
+            let (ids, all) = self.fixture_targets();
             let next = self.next_cue;
-            if !self.scene().cues.is_empty() && ui.button(format!("GO {} (Space)", next + 1)).clicked() {
-                self.go(next);
+            if !self.scene().cues.is_empty() {
+                let label = format!("GO  ·  cue {}   (Espacio)", next + 1);
+                if theme::primary_wide(ui, &label).clicked() {
+                    self.go(next);
+                }
             }
-        });
-        if let Some(f) = &self.cue_fade {
-            let fade = self.scene().cues.get(f.cue).map_or(1.0, |c| c.fade_s.max(1e-3));
-            ui.add(egui::ProgressBar::new(f.start.elapsed().as_secs_f32() / fade).text(format!("Fading to cue {}", f.cue + 1)));
-        }
-        let mut cues = self.scene().cues.clone();
-        let mut edit = None;
-        let mut go = None;
-        for (i, c) in cues.iter_mut().enumerate() {
+            if let Some(f) = &self.cue_fade {
+                let fade = self.scene().cues.get(f.cue).map_or(1.0, |c| c.fade_s.max(1e-3));
+                ui.add(egui::ProgressBar::new(f.start.elapsed().as_secs_f32() / fade).text(format!("Fundido a la cue {}", f.cue + 1)));
+            }
             ui.horizontal(|ui| {
-                let marker = if i == self.next_cue {
-                    RichText::new(format!("{} >", i + 1)).color(ACCENT)
-                } else {
-                    RichText::new(format!("{} ", i + 1))
-                };
-                ui.label(marker);
-                let name = ui.add(egui::TextEdit::singleline(&mut c.name).desired_width(90.0));
-                let fade = ui.add(egui::DragValue::new(&mut c.fade_s).range(0.0..=cue::MAX_FADE_S).speed(0.1).suffix(" s"));
-                if name.lost_focus() || fade.drag_stopped() || (fade.changed() && !fade.dragged()) {
-                    edit = Some(None);
+                let what = if all { "de todos los focos".to_owned() } else { format!("de los {} focos seleccionados", ids.len()) };
+                if ui.button("Grabar").on_hover_text(format!("Guarda el estado actual {what} como cue nueva")).clicked() {
+                    let mut cues = self.scene().cues.clone();
+                    let name = format!("Cue {}", cues.len() + 1);
+                    cues.push(cue::record(self.scene(), &name, self.record_fade, if all { &[] } else { &ids }));
+                    self.exec(Command::SetCues { cues });
                 }
-                if ui.small_button("GO").clicked() {
-                    go = Some(i);
-                }
-                if ui.small_button("Update").on_hover_text("Re-record this cue's fixtures from the current look").clicked() {
-                    let ids: Vec<_> = c.states.iter().map(|(id, _)| *id).collect();
-                    c.states = cue::record(self.scene(), "", 0.0, &ids).states;
-                    edit = Some(None);
-                }
-                if ui.small_button("Del").on_hover_text("Delete cue").clicked() {
-                    edit = Some(Some(i));
+                ui.label(RichText::new("fundido").color(theme::MUTED));
+                ui.add(egui::DragValue::new(&mut self.record_fade).range(0.0..=cue::MAX_FADE_S).speed(0.1).suffix(" s"));
+            });
+            let mut cues = self.scene().cues.clone();
+            let mut edit = None;
+            let mut go = None;
+            egui::Grid::new("cues").num_columns(4).spacing([6.0, 4.0]).show(ui, |ui| {
+                for (i, c) in cues.iter_mut().enumerate() {
+                    let num = RichText::new(format!("{:>2}", i + 1)).monospace();
+                    ui.label(if i == next { num.color(ACCENT).strong() } else { num.color(theme::MUTED) });
+                    let name = ui.add(egui::TextEdit::singleline(&mut c.name).desired_width(110.0));
+                    let fade = ui.add(egui::DragValue::new(&mut c.fade_s).range(0.0..=cue::MAX_FADE_S).speed(0.1).suffix(" s"));
+                    if name.lost_focus() || fade.drag_stopped() || (fade.changed() && !fade.dragged()) {
+                        edit = Some(None);
+                    }
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        if ui.small_button("GO").clicked() {
+                            go = Some(i);
+                        }
+                        if ui.small_button("Actualizar").on_hover_text("Vuelve a grabar sus focos con el estado actual").clicked() {
+                            let ids: Vec<_> = c.states.iter().map(|(id, _)| *id).collect();
+                            c.states = cue::record(self.scene(), "", 0.0, &ids).states;
+                            edit = Some(None);
+                        }
+                        if ui.add(egui::Button::new(RichText::new("Borrar").small().color(theme::DANGER)).small()).clicked() {
+                            edit = Some(Some(i));
+                        }
+                    });
+                    ui.end_row();
                 }
             });
-        }
-        if let Some(delete) = edit {
-            if let Some(i) = delete {
-                cues.remove(i);
-                self.next_cue = self.next_cue.min(cues.len().saturating_sub(1));
+            if let Some(delete) = edit {
+                if let Some(i) = delete {
+                    cues.remove(i);
+                    self.next_cue = self.next_cue.min(cues.len().saturating_sub(1));
+                }
+                self.exec(Command::SetCues { cues });
             }
-            self.exec(Command::SetCues { cues });
-        }
-        if let Some(i) = go {
-            self.go(i);
-        }
-        if self.scene().cues.is_empty() {
-            ui.label(RichText::new("Set a look, then Record. GO (or Space) recalls cues in order with their fade.").weak());
-        }
+            if let Some(i) = go {
+                self.go(i);
+            }
+            if self.scene().cues.is_empty() {
+                theme::hint(ui, "Prepara un look y pulsa Grabar. GO (o Espacio) recupera las cues en orden con su fundido.");
+            }
+        });
     }
 
     fn lighting_panel(&mut self, ui: &mut egui::Ui) {
         let (ids, all) = self.fixture_targets();
-        ui.heading("Lighting");
-        ui.label(
-            RichText::new(if all {
-                format!("All {} fixtures (select some to narrow)", ids.len())
-            } else {
-                format!("{} selected fixtures", ids.len())
-            })
-            .color(ACCENT),
-        );
+        let subtitle = if all {
+            format!("Todos los focos ({}). Selecciona algunos para acotar.", ids.len())
+        } else {
+            format!("{} focos seleccionados", ids.len())
+        };
+        theme::title(ui, "Luces", Some(&subtitle));
         let Some(first) = ids.first().and_then(|&id| self.scene().get(id)?.fixture()).map(|f| f.state) else {
-            ui.label(RichText::new("No fixtures yet: open the Library (L) to add some.").weak());
+            theme::empty(ui, "Aún no hay focos", "Abre la biblioteca (L) y cuelga algunos en un truss.");
             return;
         };
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Select all fixtures").clicked() {
-                self.selection = self.scene().fixtures().map(|(o, _)| o.id).collect();
+            if ui.button("A tope").clicked() {
+                self.set_fixtures(&ids, None, |s| (s.dimmer, s.shutter_open) = (1.0, true));
             }
-            if ui.button("Blackout").clicked() {
+            if ui.button("Apagar").clicked() {
                 self.set_fixtures(&ids, None, |s| s.dimmer = 0.0);
             }
-            if ui.button("Full").clicked() {
-                self.set_fixtures(&ids, None, |s| s.dimmer = 1.0);
-            }
-            if ui.button("Shutters open").clicked() {
-                self.set_fixtures(&ids, None, |s| s.shutter_open = true);
-            }
-            if ui.button("Pan/tilt home").clicked() {
+            if ui.button("Centrar pan/tilt").clicked() {
                 self.set_fixtures(&ids, None, |s| (s.pan_deg, s.tilt_deg) = (0.0, 0.0));
+            }
+            if all && ui.button("Seleccionarlos").clicked() {
+                self.selection = ids.clone();
             }
         });
         let mut st = first;
-        egui::Grid::new("master").num_columns(2).show(ui, |ui| {
-            ui.label("Dimmer");
-            if ui.add(egui::Slider::new(&mut st.dimmer, 0.0..=1.0)).changed() {
-                self.set_fixtures(&ids, Some("master-dimmer"), |s| s.dimmer = st.dimmer);
-            }
-            ui.end_row();
-            ui.label("Zoom");
-            if ui
-                .add(egui::Slider::new(&mut st.zoom_deg, 2.0..=60.0).suffix("°"))
-                .on_hover_text("Clamped to each fixture's range")
-                .changed()
-            {
-                self.set_fixtures(&ids, Some("master-zoom"), |s| s.zoom_deg = st.zoom_deg);
-            }
-            ui.end_row();
-            ui.label("Pan");
-            if ui.add(egui::Slider::new(&mut st.pan_deg, -270.0..=270.0).suffix("°")).changed() {
-                self.set_fixtures(&ids, Some("master-pan"), |s| s.pan_deg = st.pan_deg);
-            }
-            ui.end_row();
-            ui.label("Tilt");
-            if ui.add(egui::Slider::new(&mut st.tilt_deg, -135.0..=135.0).suffix("°")).changed() {
-                self.set_fixtures(&ids, Some("master-tilt"), |s| s.tilt_deg = st.tilt_deg);
-            }
-            ui.end_row();
-            ui.label("Color");
-            if ui.color_edit_button_rgb(&mut st.color).changed() {
-                self.set_fixtures(&ids, Some("master-color"), |s| s.color = st.color);
-            }
-            ui.end_row();
+        theme::section(ui, "Intensidad", true, |ui| {
+            theme::props(ui, "master-int", |ui| {
+                theme::prop(ui, "Intensidad", |ui| {
+                    if ui.add(theme::percent(&mut st.dimmer)).changed() {
+                        self.set_fixtures(&ids, Some("master-dimmer"), |s| s.dimmer = st.dimmer);
+                    }
+                });
+                theme::prop(ui, "Zoom", |ui| {
+                    if ui
+                        .add(egui::Slider::new(&mut st.zoom_deg, 2.0..=60.0).suffix("°"))
+                        .on_hover_text("Limitado al rango de cada foco")
+                        .changed()
+                    {
+                        self.set_fixtures(&ids, Some("master-zoom"), |s| s.zoom_deg = st.zoom_deg);
+                    }
+                });
+                theme::prop(ui, "Obturador", |ui| {
+                    if ui.checkbox(&mut st.shutter_open, "Abierto").changed() {
+                        self.set_fixtures(&ids, None, |s| s.shutter_open = st.shutter_open);
+                    }
+                });
+            });
         });
-        ui.horizontal_wrapped(|ui| {
-            const COLORS: [(&str, [f32; 3]); 9] = [
-                ("Red", [1.0, 0.0, 0.0]),
-                ("Amber", [1.0, 0.5, 0.05]),
-                ("Yellow", [1.0, 0.9, 0.0]),
-                ("Green", [0.0, 1.0, 0.1]),
-                ("Cyan", [0.0, 0.8, 1.0]),
-                ("Blue", [0.0, 0.2, 1.0]),
-                ("Magenta", [1.0, 0.0, 0.7]),
-                ("Lavender", [0.6, 0.4, 1.0]),
-                ("White", [1.0, 1.0, 1.0]),
-            ];
-            for (label, c) in COLORS {
-                let swatch = Color32::from_rgb((c[0] * 255.0) as u8, (c[1] * 255.0) as u8, (c[2] * 255.0) as u8);
-                if ui.add(egui::Button::new(RichText::new(label).color(Color32::BLACK)).fill(swatch)).clicked() {
-                    self.set_fixtures(&ids, None, |s| s.color = c);
+        theme::section(ui, "Posición", true, |ui| {
+            theme::props(ui, "master-pos", |ui| {
+                theme::prop(ui, "Pan", |ui| {
+                    if ui.add(egui::Slider::new(&mut st.pan_deg, -270.0..=270.0).suffix("°")).changed() {
+                        self.set_fixtures(&ids, Some("master-pan"), |s| s.pan_deg = st.pan_deg);
+                    }
+                });
+                theme::prop(ui, "Tilt", |ui| {
+                    if ui.add(egui::Slider::new(&mut st.tilt_deg, -135.0..=135.0).suffix("°")).changed() {
+                        self.set_fixtures(&ids, Some("master-tilt"), |s| s.tilt_deg = st.tilt_deg);
+                    }
+                });
+            });
+        });
+        theme::section(ui, "Color", true, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                for (name, value, chip) in theme::LIGHT_PRESETS {
+                    if theme::swatch(ui, chip, name).clicked() {
+                        self.set_fixtures(&ids, None, |s| s.color = value);
+                    }
                 }
-            }
+                ui.add_space(6.0);
+                if ui.color_edit_button_rgb(&mut st.color).on_hover_text("Color libre").changed() {
+                    self.set_fixtures(&ids, Some("master-color"), |s| s.color = st.color);
+                }
+            });
         });
     }
 
     fn fixture_inspector(&mut self, ui: &mut egui::Ui, id: ObjectId, f: &Fixture) {
         let Some(t) = fixtures::find(&f.type_id) else {
-            ui.colored_label(WARN, format!("Unknown fixture type {}", f.type_id));
+            theme::warn(ui, &format!("Tipo de foco desconocido: {}", f.type_id));
             return;
         };
-        ui.label(RichText::new(format!("{} — {}", t.manufacturer, t.model)).strong());
-        ui.label(
-            RichText::new(format!(
-                "{:?} · {} lm · {} W · {} kg · data: {:?}",
-                t.category, t.luminous_flux_lm, t.power_w, t.weight_kg, t.data_source
-            ))
-            .weak(),
-        );
+        theme::section(ui, "Foco", true, |ui| {
+            theme::props(ui, "fixture-type", |ui| {
+                theme::prop(ui, "Modelo", |ui| ui.add(egui::Label::new(RichText::new(t.model).color(theme::TEXT)).wrap()));
+                theme::prop(ui, "Tipo", |ui| ui.label(library::category(t.category)));
+                theme::prop(ui, "Salida", |ui| ui.label(format!("{:.0} W · {:.0} lm", t.power_w, t.luminous_flux_lm)));
+                theme::prop(ui, "Datos", |ui| {
+                    ui.label(RichText::new(library::source_short(t.data_source)).color(theme::MUTED))
+                        .on_hover_text(library::source(t.data_source))
+                });
+            });
+        });
         let mut s = f.state;
         let mut changed = false;
-        egui::Grid::new("fixture").num_columns(2).show(ui, |ui| {
-            if t.is_moving() {
-                ui.label("Pan");
-                changed |= ui.add(egui::Slider::new(&mut s.pan_deg, -t.pan_range_deg / 2.0..=t.pan_range_deg / 2.0).suffix("°")).changed();
-                ui.end_row();
-                ui.label("Tilt");
-                changed |=
-                    ui.add(egui::Slider::new(&mut s.tilt_deg, -t.tilt_range_deg / 2.0..=t.tilt_range_deg / 2.0).suffix("°")).changed();
-                ui.end_row();
+        let n = self.fixture_targets().0.len();
+        theme::section(ui, "Luz", true, |ui| {
+            theme::props(ui, "fixture-light", |ui| {
+                theme::prop(ui, "Intensidad", |ui| changed |= ui.add(theme::percent(&mut s.dimmer)).changed());
+                if t.has_zoom() {
+                    theme::prop(ui, "Zoom", |ui| {
+                        changed |= ui.add(egui::Slider::new(&mut s.zoom_deg, t.beam_angle_deg.0..=t.beam_angle_deg.1).suffix("°")).changed()
+                    });
+                }
+                if t.is_moving() {
+                    theme::prop(ui, "Pan", |ui| {
+                        changed |=
+                            ui.add(egui::Slider::new(&mut s.pan_deg, -t.pan_range_deg / 2.0..=t.pan_range_deg / 2.0).suffix("°")).changed()
+                    });
+                    theme::prop(ui, "Tilt", |ui| {
+                        changed |= ui
+                            .add(egui::Slider::new(&mut s.tilt_deg, -t.tilt_range_deg / 2.0..=t.tilt_range_deg / 2.0).suffix("°"))
+                            .changed()
+                    });
+                }
+                if !matches!(t.color, fixtures::ColorSystem::FixedCct { .. }) {
+                    theme::prop(ui, "Color", |ui| changed |= ui.color_edit_button_rgb(&mut s.color).changed());
+                }
+                theme::prop(ui, "Obturador", |ui| changed |= ui.checkbox(&mut s.shutter_open, "Abierto").changed());
+            });
+            if n > 1 {
+                theme::hint(ui, &format!("Los cambios se aplican a los {n} focos seleccionados (solo el valor que tocas)."));
             }
-            ui.label("Dimmer");
-            changed |= ui.add(egui::Slider::new(&mut s.dimmer, 0.0..=1.0)).changed();
-            ui.end_row();
-            if !matches!(t.color, fixtures::ColorSystem::FixedCct { .. }) {
-                ui.label("Color");
-                changed |= ui.color_edit_button_rgb(&mut s.color).changed();
-                ui.end_row();
-            }
-            if t.has_zoom() {
-                ui.label("Zoom (beam)");
-                changed |= ui.add(egui::Slider::new(&mut s.zoom_deg, t.beam_angle_deg.0..=t.beam_angle_deg.1).suffix("°")).changed();
-                ui.end_row();
-            }
-            ui.label("Shutter");
-            changed |= ui.checkbox(&mut s.shutter_open, "open").changed();
-            ui.end_row();
         });
         if changed {
             // Only the edited fields are copied, so other fixtures keep their own pan, colour, etc.
@@ -1596,93 +1637,119 @@ impl App {
                 }
             });
         }
-        ui.separator();
-        let mode = t.mode(f.mode).map(|m| format!("{} ({} ch)", m.name, m.footprint())).unwrap_or_default();
-        ui.label(format!("DMX mode: {mode}"));
-        let mut p = f.patch.unwrap_or(DmxAddress { universe: 1, address: 1 });
-        let mut patched = f.patch.is_some();
-        let mut pc = false;
-        ui.horizontal(|ui| {
-            pc |= ui.checkbox(&mut patched, "Patched").changed();
-            ui.add_enabled_ui(patched, |ui| {
-                pc |= ui.add(egui::DragValue::new(&mut p.universe).range(1..=63999).prefix("U ")).changed();
-                pc |= ui.add(egui::DragValue::new(&mut p.address).range(1..=512).prefix("@ ")).changed();
+        theme::section(ui, "DMX", true, |ui| {
+            let mut p = f.patch.unwrap_or(DmxAddress { universe: 1, address: 1 });
+            let mut patched = f.patch.is_some();
+            let mut pc = false;
+            theme::props(ui, "fixture-dmx", |ui| {
+                let mode = t.mode(f.mode).map(|m| format!("{} · {} canales", m.name, m.footprint())).unwrap_or_default();
+                theme::prop(ui, "Modo", |ui| ui.label(mode));
+                theme::prop(ui, "Dirección", |ui| {
+                    pc |= ui.checkbox(&mut patched, "").on_hover_text("Patcheado").changed();
+                    ui.add_enabled_ui(patched, |ui| {
+                        pc |= ui.add(egui::DragValue::new(&mut p.universe).range(1..=63999).prefix("U ")).changed();
+                        pc |= ui.add(egui::DragValue::new(&mut p.address).range(1..=512).prefix("@ ")).changed();
+                    });
+                });
             });
+            if pc {
+                self.exec_gesture(format!("patch{id}"), Command::SetPatch { id, patch: patched.then_some(p) });
+            }
+            // Illuminance where the beam axis meets the floor: a quick sanity check of the photometry.
+            if let Some(beam) = self.scene().get(id).and_then(geometry::fixture_beam)
+                && beam.direction.y < -0.05
+            {
+                let hit = beam.origin + beam.direction * (-beam.origin.y / beam.direction.y);
+                let lux = gnom3d_core::photometry::illuminance(&gnom3d_core::photometry::emitters(self.scene()), hit, Vec3::Y);
+                theme::hint(ui, &format!("En el suelo bajo el haz ({:.1}, {:.1}): {lux:.0} lx en total (directa, estimada)", hit.x, hit.z));
+            }
         });
-        if pc {
-            self.exec_gesture(format!("patch{id}"), Command::SetPatch { id, patch: patched.then_some(p) });
-        }
-        // Live illuminance straight below the beam axis hit point is a useful sanity check.
-        if let Some(beam) = self.scene().get(id).and_then(geometry::fixture_beam)
-            && beam.direction.y < -0.05
-        {
-            let hit = beam.origin + beam.direction * (-beam.origin.y / beam.direction.y);
-            let lux = gnom3d_core::photometry::illuminance(&gnom3d_core::photometry::emitters(self.scene()), hit, Vec3::Y);
-            ui.label(RichText::new(format!("Floor hit ({:.1}, {:.1}): {lux:.0} lx total (direct, estimated)", hit.x, hit.z)).weak());
-        }
     }
 
-    fn scene_settings(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Atmosphere");
-        let mut a = self.scene().atmosphere;
-        let mut changed = ui.add(egui::Slider::new(&mut a.density, 0.0..=0.2).text("Haze density (1/m)")).changed();
-        changed |= ui.add(egui::Slider::new(&mut a.anisotropy, -0.9..=0.95).text("Anisotropy g")).changed();
-        if changed {
-            self.exec_gesture("atmosphere".into(), Command::SetAtmosphere { atmosphere: a });
-        }
-        ui.label(RichText::new("Single scattering, Beer-Lambert extinction, Henyey-Greenstein phase. Homogeneous medium.").weak());
-        ui.separator();
-        ui.label(RichText::new("Select an object in the viewport or the scene list to edit it.").weak());
+    fn atmosphere_section(&mut self, ui: &mut egui::Ui) {
+        theme::section(ui, "Atmósfera", true, |ui| {
+            let mut a = self.scene().atmosphere;
+            let mut changed = false;
+            theme::props(ui, "atmosphere", |ui| {
+                theme::prop(ui, "Haze", |ui| {
+                    changed |= ui
+                        .add(egui::Slider::new(&mut a.density, 0.0..=0.2).suffix(" /m"))
+                        .on_hover_text("Coeficiente de dispersión del medio. 0,03 /m es un haze de teatro ligero.")
+                        .changed()
+                });
+                theme::prop(ui, "Brillo frontal", |ui| {
+                    changed |= ui
+                        .add(egui::Slider::new(&mut a.anisotropy, -0.9..=0.95))
+                        .on_hover_text("Anisotropía g de Henyey-Greenstein: cuánto más brilla el haz mirando hacia el foco.")
+                        .changed()
+                });
+            });
+            if changed {
+                self.exec_gesture("atmosphere".into(), Command::SetAtmosphere { atmosphere: a });
+            }
+            theme::hint(ui, "Dispersión simple en un medio homogéneo.");
+        });
     }
 
     fn patch_panel(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.heading("Patch");
-            ui.add(egui::DragValue::new(&mut self.patch_universe).range(1..=63999).prefix("start U "));
-            if ui.button("Auto-patch unpatched").clicked() {
-                let plan = dmx::auto_patch(self.scene(), DmxAddress { universe: self.patch_universe, address: 1 }, false);
-                let n = plan.len();
-                self.exec(Command::Batch { commands: plan.into_iter().map(|(id, p)| Command::SetPatch { id, patch: Some(p) }).collect() });
-                self.status = format!("Auto-patched {n} fixtures");
-            }
-            if ui.button("Re-patch all").clicked() {
-                let plan = dmx::auto_patch(self.scene(), DmxAddress { universe: self.patch_universe, address: 1 }, true);
-                self.exec(Command::Batch { commands: plan.into_iter().map(|(id, p)| Command::SetPatch { id, patch: Some(p) }).collect() });
-            }
-            ui.separator();
-            if ui
-                .selectable_label(self.artnet.is_some(), "Art-Net input (UDP 6454)")
-                .on_hover_text("Receive DMX from a console or DMX-GNOME device. Receive only.")
-                .clicked()
-                && self.artnet.take().is_none()
-            {
-                match gnom3d_artnet::Receiver::start(&format!("0.0.0.0:{}", gnom3d_artnet::PORT)) {
-                    Ok(r) => {
-                        self.artnet = Some(r);
-                        self.artnet_error = None;
-                    }
-                    Err(e) => self.artnet_error = Some(format!("cannot listen on UDP {}: {e}", gnom3d_artnet::PORT)),
+        theme::bar(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Patch").size(15.0).strong());
+                ui.add_space(8.0);
+                ui.label(RichText::new("Universo inicial").color(theme::MUTED));
+                ui.add(egui::DragValue::new(&mut self.patch_universe).range(1..=63999));
+                if theme::primary(ui, "Patchear los que faltan").clicked() {
+                    let plan = dmx::auto_patch(self.scene(), DmxAddress { universe: self.patch_universe, address: 1 }, false);
+                    let n = plan.len();
+                    self.exec(Command::Batch {
+                        commands: plan.into_iter().map(|(id, p)| Command::SetPatch { id, patch: Some(p) }).collect(),
+                    });
+                    self.status = format!("{n} focos patcheados");
                 }
-            }
-            if let Some(e) = &self.artnet_error {
-                ui.colored_label(WARN, e);
-            }
+                if ui.button("Repatchear todo").clicked() {
+                    let plan = dmx::auto_patch(self.scene(), DmxAddress { universe: self.patch_universe, address: 1 }, true);
+                    self.exec(Command::Batch {
+                        commands: plan.into_iter().map(|(id, p)| Command::SetPatch { id, patch: Some(p) }).collect(),
+                    });
+                }
+                ui.separator();
+                let mut on = self.artnet.is_some();
+                if theme::toggle(ui, &mut on, "Entrada Art-Net (UDP 6454)")
+                    .on_hover_text("Recibe DMX de una consola o de DMX-GNOME. Solo escucha: nunca envía.")
+                    .clicked()
+                    && self.artnet.take().is_none()
+                {
+                    match gnom3d_artnet::Receiver::start(&format!("0.0.0.0:{}", gnom3d_artnet::PORT)) {
+                        Ok(r) => {
+                            self.artnet = Some(r);
+                            self.artnet_error = None;
+                        }
+                        Err(e) => self.artnet_error = Some(format!("No se puede escuchar en UDP {}: {e}", gnom3d_artnet::PORT)),
+                    }
+                }
+                if let Some(e) = &self.artnet_error {
+                    theme::warn(ui, e);
+                }
+            });
         });
         let issues = dmx::find_conflicts(self.scene());
         if !issues.is_empty() {
-            ui.colored_label(WARN, format!("{} patch conflict(s): {}", issues.len(), serde_issue_list(&issues, self.scene())));
+            theme::warn(ui, &format!("{} conflictos de patch: {}", issues.len(), serde_issue_list(&issues, self.scene())));
         }
         ui.columns(2, |cols| {
             egui::ScrollArea::vertical().id_salt("patch").show(&mut cols[0], |ui| {
-                egui::Grid::new("patchgrid").striped(true).num_columns(4).show(ui, |ui| {
-                    for h in ["Fixture", "Type", "Address", "Ch"] {
-                        ui.label(RichText::new(h).strong());
+                egui::Grid::new("patchgrid").striped(true).num_columns(4).spacing([16.0, 4.0]).show(ui, |ui| {
+                    for h in ["FOCO", "TIPO", "DIRECCIÓN", "CANALES"] {
+                        ui.label(RichText::new(h).size(11.0).strong().color(theme::MUTED));
                     }
                     ui.end_row();
                     let rows: Vec<_> = self
                         .scene()
                         .fixtures()
-                        .map(|(o, f)| (o.id, o.name.clone(), f.type_id.clone(), f.patch, dmx::footprint(f).unwrap_or(0)))
+                        .map(|(o, f)| {
+                            let ty = fixtures::find(&f.type_id).map_or(f.type_id.clone(), |t| t.model.to_owned());
+                            (o.id, o.name.clone(), ty, f.patch, dmx::footprint(f).unwrap_or(0))
+                        })
                         .collect();
                     for (id, name, ty, patch, fp) in rows {
                         if ui.selectable_label(self.selection.contains(&id), name).clicked() {
@@ -1691,22 +1758,20 @@ impl App {
                                 self.monitor_universe = p.universe;
                             }
                         }
-                        ui.label(ty);
-                        ui.label(patch.map(|p| p.to_string()).unwrap_or("—".into()));
-                        ui.label(fp.to_string());
+                        ui.label(RichText::new(ty).color(theme::MUTED));
+                        ui.label(RichText::new(patch.map(|p| p.to_string()).unwrap_or("—".into())).monospace());
+                        ui.label(RichText::new(fp.to_string()).monospace().color(theme::MUTED));
                         ui.end_row();
                     }
                 });
             });
             let ui = &mut cols[1];
             ui.horizontal(|ui| {
-                ui.label("DMX monitor, universe");
+                ui.label(RichText::new("MONITOR DMX").size(11.0).strong().color(theme::MUTED));
+                ui.label(RichText::new("universo").color(theme::MUTED));
                 ui.add(egui::DragValue::new(&mut self.monitor_universe).range(1..=63999));
-                ui.label(if self.artnet.as_ref().is_some_and(|r| r.snapshot().is_live()) {
-                    "(Art-Net input)"
-                } else {
-                    "(from fixture state)"
-                });
+                let live = self.artnet.as_ref().is_some_and(|r| r.snapshot().is_live());
+                theme::hint(ui, if live { "desde la entrada Art-Net" } else { "calculado del estado de los focos" });
             });
             let values = match self.artnet.as_ref().map(|r| r.snapshot()).filter(|s| s.is_live()) {
                 Some(s) => s.universes.get(&self.monitor_universe).copied(),
@@ -1723,10 +1788,13 @@ impl App {
                     for (i, v) in values.iter().enumerate() {
                         let ch = i as u16 + 1;
                         let owned = sel.is_some_and(|(p, n)| p.universe == self.monitor_universe && ch >= p.address && ch < p.address + n);
-                        let bg = if owned { ACCENT.gamma_multiply(0.5) } else { Color32::from_gray((*v as f32 * 0.35) as u8 + 20) };
-                        egui::Frame::new().fill(bg).inner_margin(1.0).show(ui, |ui| {
+                        let level = *v as f32 / 255.0;
+                        let bg = if owned { ACCENT.gamma_multiply(0.35) } else { theme::WELL.lerp_to_gamma(theme::HOVER, level) };
+                        let fg = if *v == 0 { theme::FAINT } else { theme::TEXT };
+                        egui::Frame::new().fill(bg).corner_radius(3).inner_margin(1).show(ui, |ui| {
                             ui.set_min_width(26.0);
-                            ui.label(RichText::new(format!("{v:3}")).monospace().size(10.0)).on_hover_text(format!("channel {ch}"));
+                            ui.label(RichText::new(format!("{v:03}")).monospace().size(10.0).color(fg))
+                                .on_hover_text(format!("Canal {ch}"));
                         });
                         if ch.is_multiple_of(16) {
                             ui.end_row();
@@ -1738,72 +1806,93 @@ impl App {
     }
 
     fn ai_panel(&mut self, ui: &mut egui::Ui) {
-        ui.heading("MCP server");
-        ui.label("Agents (Claude, any MCP client) edit this same project, with the same undo history.");
-        let running = self.http.is_some();
-        if running {
-            ui.colored_label(ACCENT, "HTTP server running (until the app closes)");
-        } else if ui.button("Start HTTP server on 127.0.0.1:7431").clicked() {
-            let ctx = ui.ctx().clone();
-            self.start_http(&ctx, DEFAULT_MCP_ADDR);
+        theme::title(ui, "Agentes", Some("Claude u otro cliente MCP editan este mismo proyecto, con el mismo historial de deshacer."));
+        match &self.http {
+            Some(h) => {
+                ui.horizontal(|ui| {
+                    theme::badge(ui, "SERVIDOR ACTIVO", theme::SUCCESS);
+                    ui.label(RichText::new(format!("http://{}/mcp", h.addr)).monospace().color(theme::MUTED));
+                });
+            }
+            None => {
+                if theme::primary_wide(ui, &format!("Iniciar servidor MCP en {DEFAULT_MCP_ADDR}")).clicked() {
+                    let ctx = ui.ctx().clone();
+                    self.start_http(&ctx, DEFAULT_MCP_ADDR);
+                }
+            }
         }
         if let Some(e) = &self.http_error {
-            ui.colored_label(WARN, e);
+            theme::warn(ui, e);
         }
+        theme::hint(ui, "Solo local. Ninguna herramienta puede enviar DMX a equipos físicos.");
         if let Some(h) = &self.http {
             let cmd = format!("claude mcp add --transport http gnom3d http://{}/mcp", h.addr);
-            ui.label("Connect Claude Code:");
-            ui.code(&cmd);
-            if ui.button("Copy").clicked() {
-                ui.ctx().copy_text(cmd);
-            }
+            theme::section(ui, "Conectar Claude Code", true, |ui| {
+                ui.add(egui::Label::new(RichText::new(&cmd).monospace()).wrap());
+                if ui.button("Copiar comando").clicked() {
+                    ui.ctx().copy_text(cmd.clone());
+                }
+            });
         }
-        ui.label(RichText::new("Local only. No tool can send DMX to physical devices.").weak());
-        ui.separator();
-        ui.heading("Operation log");
-        egui::ScrollArea::vertical().stick_to_bottom(true).show(ui, |ui| {
-            for l in &self.mcp.log {
-                ui.monospace(l);
+        theme::section(ui, "Actividad", true, |ui| {
+            if self.mcp.log.is_empty() {
+                theme::hint(ui, "Aún no hay operaciones de agentes.");
             }
+            egui::ScrollArea::vertical().max_height(360.0).stick_to_bottom(true).show(ui, |ui| {
+                for l in &self.mcp.log {
+                    ui.label(RichText::new(l).monospace().size(11.0).color(theme::MUTED));
+                }
+            });
         });
     }
 
     fn toolbar(&mut self, ui: &mut egui::Ui) {
-        egui::Frame::new().fill(Color32::from_rgb(24, 26, 30)).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
+        theme::bar(ui, |ui| {
             ui.horizontal(|ui| {
-                for (t, label, tip) in [
-                    (Tool::Move, "Move", "W · drag the arrows, or drag objects directly"),
-                    (Tool::Rotate, "Rotate", "E · drag a ring"),
-                    (Tool::Measure, "Measure", "M · click two points on surfaces or the floor"),
-                ] {
-                    if ui.selectable_label(self.tool == t, label).on_hover_text(tip).clicked() {
-                        self.tool = t;
-                    }
+                let mut t = self.tool;
+                let tools = [
+                    (Tool::Move, "Mover", "W · arrastra las flechas o el propio objeto"),
+                    (Tool::Rotate, "Rotar", "E · arrastra un anillo"),
+                    (Tool::Measure, "Medir", "M · haz clic en dos puntos"),
+                ];
+                if theme::segmented(ui, &mut t, &tools) {
+                    self.tool = t;
                 }
-                ui.separator();
-                for v in View::ALL {
-                    if ui.selectable_label(self.orbit.view == v && self.look_through.is_none(), v.label()).clicked() {
-                        self.orbit.view = v;
-                        self.look_through = None;
-                    }
+                ui.add_space(4.0);
+                let mut v = if self.look_through.is_some() { None } else { Some(self.orbit.view) };
+                let views: Vec<_> = View::ALL.iter().map(|&w| (Some(w), view_name(w), "")).collect();
+                if theme::segmented(ui, &mut v, &views)
+                    && let Some(w) = v
+                {
+                    self.orbit.view = w;
+                    self.look_through = None;
                 }
-                ui.separator();
-                ui.toggle_value(&mut self.work_light, "Work light")
-                    .on_hover_text("White downlight above the stage to work by. Simulation only: not DMX, not lit in haze.");
+                ui.add_space(4.0);
+                theme::toggle(ui, &mut self.work_light, "Luz de trabajo")
+                    .on_hover_text("Luz blanca cenital para trabajar. Solo simulación: no es DMX y no brilla en el haze.");
+                ui.spacing_mut().slider_width = 80.0;
+                ui.label(RichText::new("Haze").color(theme::MUTED));
                 let mut atm = self.scene().atmosphere;
-                ui.label("Haze");
                 if ui.add(egui::Slider::new(&mut atm.density, 0.0..=0.1).show_value(false)).changed() {
                     self.exec_gesture("atmosphere".into(), Command::SetAtmosphere { atmosphere: atm });
                 }
-                ui.separator();
-                if ui.add_enabled(!self.selection.is_empty(), egui::Button::new("Focus")).clicked() {
-                    self.focus_selection();
+                ui.label(RichText::new("Exposición").color(theme::MUTED));
+                let mut ev = (self.exposure / DEFAULT_EXPOSURE).log2();
+                let r = ui
+                    .add(egui::Slider::new(&mut ev, -4.0..=4.0).step_by(0.1).custom_formatter(|v, _| format!("{v:+.1} EV")))
+                    .on_hover_text("Doble clic: volver a 0 EV");
+                if r.double_clicked() {
+                    ev = 0.0;
                 }
-                if self.look_through.is_some() && ui.button("Exit camera").clicked() {
-                    self.look_through = None;
-                }
+                self.exposure = DEFAULT_EXPOSURE * ev.exp2();
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(RichText::new(" ? ").strong().background_color(Color32::from_gray(50))).on_hover_text(HELP);
+                    ui.add(egui::Button::new(RichText::new("?").strong()).frame(false)).on_hover_text(HELP);
+                    if self.look_through.is_some() && ui.button("Salir de la cámara").clicked() {
+                        self.look_through = None;
+                    }
+                    if ui.add_enabled(!self.selection.is_empty(), egui::Button::new("Encuadrar")).on_hover_text("F").clicked() {
+                        self.focus_selection();
+                    }
                 });
             });
         });
@@ -2055,8 +2144,7 @@ impl App {
             for (k, &(axis, color)) in AXES.iter().enumerate() {
                 let active = hovered_handle == Some(k)
                     || matches!(&self.drag, Some(Drag::Axis { axis: a, .. } | Drag::Rotate { axis: a, .. }) if *a == axis);
-                let stroke =
-                    egui::Stroke::new(if active { 4.0 } else { 2.5 }, if active { Color32::from_rgb(255, 220, 80) } else { color });
+                let stroke = egui::Stroke::new(if active { 4.0 } else { 2.5 }, if active { theme::OVERLAY } else { color });
                 match self.tool {
                     Tool::Move => {
                         if let (Some(a), Some(b)) = (to_screen(pivot), to_screen(pivot + axis * len)) {
@@ -2080,16 +2168,12 @@ impl App {
             painter.rect_filled(r, 0.0, ACCENT.gamma_multiply(0.12));
             painter.rect_stroke(r, 0.0, egui::Stroke::new(1.0, ACCENT), egui::StrokeKind::Inside);
         }
-        let view_label = match self.look_through.and_then(|id| self.scene().get(id)) {
-            Some(c) => format!("Camera: {} (navigate to return to orbit)", c.name),
-            None => self.orbit.view.label().to_string(),
-        };
         let pts: Vec<_> = self.measure.iter().filter_map(|&p| to_screen(p)).collect();
         for &p in &pts {
-            painter.circle_filled(p, 4.0, Color32::from_rgb(255, 220, 80));
+            painter.circle_filled(p, 4.0, theme::OVERLAY);
         }
         if let ([a, b], [pa, pb]) = (self.measure.as_slice(), pts.as_slice()) {
-            painter.line_segment([*pa, *pb], egui::Stroke::new(2.0, Color32::from_rgb(255, 220, 80)));
+            painter.line_segment([*pa, *pb], egui::Stroke::new(2.0, theme::OVERLAY));
             let (f, u) = (self.units.factor(), self.units.suffix());
             let d = *b - *a;
             painter.text(
@@ -2097,21 +2181,24 @@ impl App {
                 egui::Align2::CENTER_BOTTOM,
                 format!("{:.3}{u}  (Δx {:.2} Δy {:.2} Δz {:.2})", d.length() * f, d.x * f, d.y * f, d.z * f),
                 egui::FontId::proportional(14.0),
-                Color32::from_rgb(255, 220, 80),
+                theme::OVERLAY,
             );
         }
-        let gizmo_label = match self.tool {
-            Tool::Move => "Move (W)",
-            Tool::Rotate => "Rotate (E)",
-            Tool::Measure => "Measure (M): click two points",
+        // Only what the toolbar does not already say: the camera being looked through, or how to measure.
+        let note = match self.look_through.and_then(|id| self.scene().get(id)) {
+            Some(c) => Some(format!("Mirando por {} · navega para volver a la órbita", c.name)),
+            None if matches!(self.tool, Tool::Measure) && self.measure.len() < 2 => Some("Medir: haz clic en dos puntos".to_owned()),
+            None => None,
         };
-        painter.text(
-            rect.left_top() + egui::vec2(8.0, 6.0),
-            egui::Align2::LEFT_TOP,
-            format!("{view_label} · {} · {gizmo_label}", self.quality.label()),
-            egui::FontId::proportional(12.0),
-            Color32::from_gray(150),
-        );
+        if let Some(note) = note {
+            painter.text(
+                rect.left_top() + egui::vec2(10.0, 8.0),
+                egui::Align2::LEFT_TOP,
+                note,
+                egui::FontId::proportional(12.0),
+                theme::MUTED,
+            );
+        }
     }
 
     fn recovery_window(&mut self, ctx: &egui::Context) {
@@ -2120,17 +2207,18 @@ impl App {
             .and_then(|m| m.modified())
             .ok()
             .and_then(|t| t.elapsed().ok())
-            .map(|e| format!("{} min ago", e.as_secs() / 60))
-            .unwrap_or_else(|| "unknown time".into());
+            .map(|e| format!("{} min", e.as_secs() / 60))
+            .unwrap_or_else(|| "un tiempo desconocido".into());
         let mut choice = None;
         egui::Modal::new(egui::Id::unique("recovery")).show(ctx, |ui| {
-            ui.heading("Recover unsaved work?");
-            ui.label(format!("GNOM3D found an autosave from {when} that was never saved to a project file."));
+            theme::title(ui, "¿Recuperar el trabajo sin guardar?", None);
+            ui.label(format!("Hay un autoguardado de hace {when} que nunca se guardó en un proyecto."));
+            ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if ui.button("Recover").clicked() {
+                if theme::primary(ui, "Recuperar").clicked() {
                     choice = Some(true);
                 }
-                if ui.button("Discard").clicked() {
+                if theme::danger(ui, "Descartar").clicked() {
                     choice = Some(false);
                 }
             });
@@ -2144,10 +2232,10 @@ impl App {
                     self.mcp.session = s;
                     self.select(None);
                     self.recovery = None;
-                    self.status = "Recovered autosave. Save it to keep it.".into();
+                    self.status = "Autoguardado recuperado. Guárdalo para conservarlo.".into();
                 }
                 Err(e) => {
-                    self.status = format!("Error: recovery failed: {e}");
+                    self.status = format!("Error: no se pudo recuperar: {e}");
                     self.recovery = None;
                 }
             },
@@ -2162,22 +2250,23 @@ impl App {
     fn confirm_window(&mut self, ctx: &egui::Context) {
         let Some(action) = &self.pending else { return };
         let what = match action {
-            Pending::New(_) => "create a new project",
-            Pending::Open => "open another project",
-            Pending::Quit => "quit",
+            Pending::New(_) => "crear un proyecto nuevo",
+            Pending::Open => "abrir otro proyecto",
+            Pending::Quit => "salir",
         };
         let mut choice = None;
         egui::Modal::new(egui::Id::unique("unsaved")).show(ctx, |ui| {
-            ui.heading("Unsaved changes");
-            ui.label(format!("Save changes to \"{}\" before you {what}?", self.mcp.session.name));
+            theme::title(ui, "Cambios sin guardar", None);
+            ui.label(format!("¿Guardar los cambios de «{}» antes de {what}?", self.mcp.session.name));
+            ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if ui.button("Save").clicked() {
+                if theme::primary(ui, "Guardar").clicked() {
                     choice = Some(1);
                 }
-                if ui.button("Discard").clicked() {
+                if theme::danger(ui, "Descartar").clicked() {
                     choice = Some(2);
                 }
-                if ui.button("Cancel").clicked() {
+                if ui.button("Cancelar").clicked() {
                     choice = Some(0);
                 }
             });
@@ -2255,15 +2344,37 @@ fn serde_issue_list(issues: &[dmx::PatchIssue], scene: &Scene) -> String {
         .join("; ")
 }
 
-fn style(ctx: &egui::Context) {
-    ctx.set_theme(egui::Theme::Dark);
-    let mut v = egui::Visuals::dark();
-    v.selection.bg_fill = ACCENT.gamma_multiply(0.55);
-    v.hyperlink_color = ACCENT;
-    v.panel_fill = Color32::from_rgb(18, 20, 23);
-    v.window_fill = Color32::from_rgb(24, 26, 30);
-    v.extreme_bg_color = Color32::from_rgb(10, 11, 13);
-    ctx.set_visuals(v);
+fn quality_name(q: Quality) -> &'static str {
+    match q {
+        Quality::UltraLow => "Mínima",
+        Quality::Low => "Baja",
+        Quality::Medium => "Media",
+        Quality::High => "Alta",
+        Quality::Ultra => "Ultra",
+    }
+}
+
+fn view_name(v: View) -> &'static str {
+    match v {
+        View::Perspective => "Perspectiva",
+        View::Top => "Planta",
+        View::Front => "Alzado",
+        View::Side => "Perfil",
+    }
+}
+
+/// Singular and plural display names for an object kind (`ObjectKind::label`).
+fn kind_names(label: &str) -> (&'static str, &'static str) {
+    match label {
+        "stage" => ("Escenario", "Escenarios"),
+        "truss" => ("Truss", "Truss"),
+        "block" => ("Bloque", "Bloques"),
+        "fixture" => ("Foco", "Focos"),
+        "model" => ("Modelo", "Modelos"),
+        "steps" => ("Escalones", "Escalones"),
+        "camera" => ("Cámara", "Cámaras"),
+        _ => ("Objeto", "Objetos"),
+    }
 }
 
 impl eframe::App for App {
@@ -2294,20 +2405,16 @@ impl eframe::App for App {
 
         egui::Panel::top("top").show(ui, |ui| self.top_bar(ui));
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
-        egui::Panel::left("explorer").resizable(true).default_size(260.0).show(ui, |ui| self.explorer(ui));
-        egui::Panel::right("inspector").resizable(true).default_size(330.0).show(ui, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                if self.mode == Mode::Ai {
-                    self.ai_panel(ui);
-                } else {
-                    if self.mode == Mode::Lighting || self.selection.is_empty() {
-                        self.lighting_panel(ui);
-                        ui.separator();
-                        self.cues_panel(ui);
-                        ui.separator();
-                    }
-                    self.inspector(ui);
+        egui::Panel::left("explorer").resizable(true).default_size(270.0).show(ui, |ui| self.explorer(ui));
+        egui::Panel::right("inspector").resizable(true).default_size(340.0).show(ui, |ui| {
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match self.mode {
+                Mode::Ai => self.ai_panel(ui),
+                Mode::Lighting => {
+                    self.lighting_panel(ui);
+                    self.cues_panel(ui);
+                    self.atmosphere_section(ui);
                 }
+                Mode::Design | Mode::Patch => self.inspector(ui),
             });
         });
         if self.mode == Mode::Patch {

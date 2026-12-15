@@ -29,11 +29,11 @@ pub enum Filter {
 }
 
 pub const FILTERS: [(Filter, &str); 5] = [
-    (Filter::All, "All"),
-    (Filter::Moving, "Moving heads"),
-    (Filter::Static, "PARs & battens"),
-    (Filter::Structures, "Structures"),
-    (Filter::Models, "Models"),
+    (Filter::All, "Todo"),
+    (Filter::Moving, "Cabezas móviles"),
+    (Filter::Static, "PAR y barras"),
+    (Filter::Structures, "Estructuras"),
+    (Filter::Models, "Modelos"),
 ];
 
 pub struct Structure {
@@ -45,29 +45,29 @@ pub struct Structure {
 
 pub const STRUCTURES: &[Structure] = &[
     Structure {
-        name: "Stage",
-        hint: "12 × 8 m deck, 1.2 m high",
+        name: "Escenario",
+        hint: "Tarima de 12 × 8 m, 1,2 m de alto",
         make: || (0.0, ObjectKind::Stage { width: 12.0, depth: 8.0, height: 1.2 }),
     },
-    Structure { name: "Truss", hint: "6 m box truss, flown at 6 m", make: || (6.0, ObjectKind::Truss { length: 6.0 }) },
+    Structure { name: "Truss", hint: "Truss cuadrado de 6 m, colgado a 6 m", make: || (6.0, ObjectKind::Truss { length: 6.0 }) },
     Structure {
-        name: "Block",
-        hint: "1 m cube: plinths, cases, set pieces",
+        name: "Bloque",
+        hint: "Cubo de 1 m: peanas, flight cases, escenografía",
         make: || (0.5, ObjectKind::Block { size: Vec3::ONE, color: [0.4, 0.4, 0.42] }),
     },
     Structure {
-        name: "Wall",
-        hint: "6 × 3 m, 20 cm thick",
+        name: "Pared",
+        hint: "6 × 3 m, 20 cm de grosor",
         make: || (1.5, ObjectKind::Block { size: Vec3::new(6.0, 3.0, 0.2), color: [0.2, 0.19, 0.22] }),
     },
     Structure {
-        name: "Stairs",
-        hint: "6 steps, 1.2 m wide",
+        name: "Escalera",
+        hint: "6 peldaños, 1,2 m de ancho",
         make: || (0.0, ObjectKind::Steps { width: 1.2, count: 6, step_depth: 0.3, step_height: 0.2 }),
     },
     Structure {
-        name: "Risers",
-        hint: "Audience seating, 6 rows",
+        name: "Gradas",
+        hint: "Gradas de público, 6 filas",
         make: || (0.0, ObjectKind::Steps { width: 10.0, count: 6, step_depth: 0.9, step_height: 0.35 }),
     },
 ];
@@ -100,19 +100,27 @@ pub fn items(scene: &Scene, filter: Filter, query: &str) -> Vec<Item> {
 
 pub fn category(c: Category) -> &'static str {
     match c {
-        Category::MovingSpot => "Moving spot",
-        Category::MovingBeam => "Moving beam",
-        Category::MovingWash => "Moving wash",
+        Category::MovingSpot => "Cabeza móvil spot",
+        Category::MovingBeam => "Cabeza móvil beam",
+        Category::MovingWash => "Cabeza móvil wash",
         Category::Par => "PAR",
-        Category::LedBar => "LED batten",
+        Category::LedBar => "Barra LED",
+    }
+}
+
+pub fn source_short(d: DataSource) -> &'static str {
+    match d {
+        DataSource::Estimated => "Estimados",
+        DataSource::Manufacturer => "Fabricante",
+        DataSource::Measured => "Medidos",
     }
 }
 
 pub fn source(d: DataSource) -> &'static str {
     match d {
-        DataSource::Estimated => "Estimated class values, not a specific product",
-        DataSource::Manufacturer => "Manufacturer data",
-        DataSource::Measured => "Measured",
+        DataSource::Estimated => "Valores estimados de la clase, no de un producto concreto",
+        DataSource::Manufacturer => "Datos del fabricante",
+        DataSource::Measured => "Medidos",
     }
 }
 
@@ -126,14 +134,14 @@ pub fn caption(scene: &Scene, item: &Item) -> (String, String) {
         Item::Structure(i) => (STRUCTURES[*i].name.to_owned(), STRUCTURES[*i].hint.to_owned()),
         Item::Model(k) => {
             let tris = scene.assets.get(k).map_or(0, |m| m.indices.len() / 3);
-            (k.split('#').next().unwrap_or(k).to_owned(), format!("Imported model · {tris} triangles"))
+            (k.split('#').next().unwrap_or(k).to_owned(), format!("Modelo importado · {tris} triángulos"))
         }
     }
 }
 
 pub fn beam(t: &FixtureType) -> String {
     let (a, b) = t.beam_angle_deg;
-    if b > a { format!("{a:.0}–{b:.0}° zoom") } else { format!("{a:.0}° beam") }
+    if b > a { format!("zoom {a:.0}–{b:.0}°") } else { format!("haz {a:.0}°") }
 }
 
 /// The object the item adds, at the origin (structures at their usual height).
@@ -256,7 +264,7 @@ mod tests {
         assert!(
             items(&scene, Filter::Moving, "").iter().all(|i| matches!(i, Item::Fixture(id) if fixtures::find(id).unwrap().is_moving()))
         );
-        assert_eq!(items(&scene, Filter::Structures, "riser"), vec![Item::Structure(5)]);
+        assert_eq!(items(&scene, Filter::Structures, "grada"), vec![Item::Structure(5)]);
         // Imported models appear under Models and preview alone, with their mesh.
         let mut doc = gnom3d_core::Document::default();
         let glb = gnom3d_core::model::sample_triangle_glb();

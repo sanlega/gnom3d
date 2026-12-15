@@ -13,14 +13,6 @@ pub enum View {
 
 impl View {
     pub const ALL: [View; 4] = [View::Perspective, View::Top, View::Front, View::Side];
-    pub fn label(self) -> &'static str {
-        match self {
-            View::Perspective => "Persp",
-            View::Top => "Top",
-            View::Front => "Front",
-            View::Side => "Side",
-        }
-    }
 }
 
 pub struct Orbit {

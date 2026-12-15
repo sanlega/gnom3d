@@ -2,14 +2,21 @@
 
 ## 0.3.0 — 2026-12-15 — usabilidad y editor (Fase 2, parte 1)
 
+- Interfaz rehecha con el sistema visual de DMX-GNOME (`theme.rs` + guía STYLE.md): fondo casi
+  negro, grises neutros y naranja solo para lo activo; toda la interfaz en español. Barra superior
+  con menús, espacios de trabajo (1–4), nombre del proyecto e insignia SIMULACIÓN; inspector por
+  secciones plegables con valores en % y unidades; panel de patch con monitor DMX en 000–255;
+  barra de estado coloreada. Los atajos ya no se bloquean tras pulsar un botón (solo al escribir);
+  Esc cierra la Biblioteca.
+
 - Biblioteca (tecla L): ventana con miniaturas 3D reales de cada foco, estructura y modelo importado,
-  vista previa 3D giratoria con el haz en niebla, especificaciones y una acción principal: «Add to
-  scene» o «Hang on <truss>», que rellena el siguiente hueco libre de 60 cm del truss.
-- Programación: lista de cues (Record, GO con fundido de pan/tilt/dimmer/color/zoom, Space = GO
-  siguiente, Update, Del). Se guarda en el proyecto. MCP: `cue_record`, `cue_go`.
+  vista previa 3D giratoria con el haz en niebla, especificaciones y una acción principal: «Añadir a
+  la escena» o «Colgar en <truss>», que rellena el siguiente hueco libre de 60 cm del truss.
+- Programación: lista de cues (Grabar, GO con fundido de pan/tilt/dimmer/color/zoom, Space = GO
+  siguiente, Actualizar, Borrar). Se guarda en el proyecto. MCP: `cue_record`, `cue_go`.
 - Visor: luz de sala de 12 lux con contorno suave y fondo gris azulado oscuro; truss, escenario y
   cuerpos de focos se leen sin lavar los haces.
-- Explorador de escena agrupado por tipo (plegable, con contador, «Select all» y búsqueda).
+- Explorador de escena agrupado por tipo (plegable, con contador, «Seleccionar los N» y búsqueda).
 - Bloom: las lentes brillantes generan un halo suave (cadena de mips HDR con ponderación Karis para
   que un emisor muy intenso no vele la imagen).
 - Luz de trabajo: ahora es un downlight blanco real sobre el escenario (caída física, sin brillo en
