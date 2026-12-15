@@ -218,16 +218,8 @@ fn shutter_effect(f: &ChannelFunction, set: Option<&str>, _: Option<usize>) -> R
 /// Images of the wheel the `Gobo1` channel uses, for slots 2, 3… (slot 1 is open), stopping at
 /// the first slot without a readable picture so gobo index n keeps meaning image n - 1.
 fn gobo_images(g: &GdtfFixture) -> Vec<Vec<u8>> {
-    let wheel = g
-        .modes
-        .iter()
-        .flat_map(|m| &m.channels)
-        .filter(|c| c.attribute == "Gobo1")
-        .flat_map(|c| &c.functions)
-        .find_map(|f| f.wheel.as_deref())
-        .and_then(|name| g.wheels.iter().find(|w| w.name == name));
-    let Some(wheel) = wheel else { return Vec::new() };
-    wheel.slots.iter().skip(1).map_while(|s| s.image.clone()).take(fixtures::MAX_GOBO_IMAGES).collect()
+    let Some(w) = crate::gobo_wheel(g) else { return Vec::new() };
+    g.wheels[w].slots.iter().skip(1).map_while(|s| s.image.clone()).take(fixtures::MAX_GOBO_IMAGES).collect()
 }
 
 fn gobo_effect(f: &ChannelFunction, _: Option<&str>, slot: Option<usize>) -> RangeEffect {

@@ -46,12 +46,26 @@ pub fn load(path: &Path) -> Result<ProjectFile, String> {
     }
     // Migrations from older versions go here, one step per version.
     p.scene.validate_hierarchy().map_err(|e| format!("{}: invalid hierarchy: {e}", path.display()))?;
-    for t in &p.scene.fixture_types {
-        crate::fixtures::register(t.clone()).map_err(|e| format!("{}: fixture type: {e}", path.display()))?;
+    for t in &mut p.scene.fixture_types {
+        crate::fixtures::migrate(t);
     }
-    // Same limits as the commands: a file must not be able to ask for millions of people, an
-    // unusable patch or NaN geometry.
-    crate::command::validate_loaded(&mut p.scene).map_err(|e| format!("{}: {e}", path.display()))?;
+    // The types must be registered to check the fixtures that use them; if the file is refused,
+    // the registry goes back to what the open show had.
+    let previous: Vec<_> = p.scene.fixture_types.iter().map(|t| (t.id.clone(), crate::fixtures::find(&t.id))).collect();
+    let checked = p
+        .scene
+        .fixture_types
+        .iter()
+        .try_for_each(|t| crate::fixtures::register(t.clone()).map(|_| ()).map_err(|e| format!("fixture type: {e}")))
+        // Same limits as the commands: a file must not be able to ask for millions of people, an
+        // unusable patch or NaN geometry.
+        .and_then(|()| crate::command::validate_loaded(&mut p.scene));
+    if let Err(e) = checked {
+        for (id, old) in previous {
+            crate::fixtures::restore(&id, old);
+        }
+        return Err(format!("{}: {e}", path.display()));
+    }
     Ok(p)
 }
 
@@ -142,6 +156,46 @@ mod tests {
         }
         assert_eq!(chain.world_transforms().len(), 10_000);
         assert!(try_load(chain).unwrap_err().contains("deeper"));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_refused_file_leaves_registered_types_alone_and_old_tables_migrate() {
+        let dir = std::env::temp_dir().join(format!("gnom3d-registry-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("x.g3d");
+        let mut t = crate::fixtures::find("generic.spot").unwrap().clone();
+        t.id = "test.registry_restore".into();
+        crate::fixtures::register(t.clone()).unwrap();
+        // Same id, different data, in a file that is refused (an audience far too big).
+        let mut other = t.clone();
+        other.model = "Other".into();
+        let mut s = Scene::default();
+        s.fixture_types.push(other);
+        let mut crowd = crate::SceneObject::new(
+            "x",
+            crate::Transform::default(),
+            crate::ObjectKind::Audience { width: 8000.0, depth: 8000.0, spacing: 0.4 },
+        );
+        crowd.id = crate::ObjectId(1);
+        s.objects.push(crowd);
+        save(&path, &ProjectFile::new("Bad", s)).unwrap();
+        assert!(load(&path).is_err());
+        assert_eq!(crate::fixtures::find("test.registry_restore").unwrap().model, t.model, "the open show keeps its type");
+        // A table saved by an older build with its first range above 0 opens, starting at 0.
+        let mut old = crate::fixtures::find("generic.spot").unwrap().clone();
+        old.id = "test.old_table".into();
+        use crate::fixtures::{Attribute, DmxRange, RangeEffect};
+        old.modes[0].channels[0].attribute = Attribute::ShutterTable {
+            ranges: vec![DmxRange { start_dmx: 10, effect: RangeEffect::Closed }, DmxRange { start_dmx: 20, effect: RangeEffect::Open }],
+        };
+        let mut s = Scene::default();
+        s.fixture_types.push(old);
+        save(&path, &ProjectFile::new("Old", s)).unwrap();
+        let p = load(&path).unwrap();
+        assert!(
+            matches!(&p.scene.fixture_types[0].modes[0].channels[0].attribute, Attribute::ShutterTable { ranges } if ranges[0].start_dmx == 0)
+        );
         std::fs::remove_dir_all(dir).ok();
     }
 }

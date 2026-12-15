@@ -99,6 +99,8 @@ pub const MAX_NESTING_DEPTH: usize = 64;
 
 /// Default truss length (metres) used by [`to_commands`] for imported MVR `<Truss>` nodes.
 pub const DEFAULT_TRUSS_LENGTH_M: f32 = 4.0;
+/// Embedded GDTF files whose gobo pictures are read; the rest get the generic gobos.
+pub const MAX_GDTF_WITH_GOBO_IMAGES: usize = 32;
 
 const DEFAULT_SCENE_OBJECT_COLOR: [f32; 3] = [0.22, 0.22, 0.25];
 const MAX_ZIP_PREALLOC_BYTES: usize = 1024 * 1024;
@@ -401,8 +403,13 @@ pub fn import_commands(bytes: &[u8]) -> Result<(Vec<Command>, Vec<String>), Stri
     let mut commands = Vec::new();
     let mut warnings = Vec::new();
     let mut embedded = std::collections::BTreeMap::new();
-    for g in &mvr.gdtf_files {
-        match gnom3d_gdtf::import_command(&g.bytes) {
+    for (i, g) in mvr.gdtf_files.iter().enumerate() {
+        // Gobo pictures only for the first types: decoding is the slow part of a hostile file.
+        let images = i < MAX_GDTF_WITH_GOBO_IMAGES;
+        if i == MAX_GDTF_WITH_GOBO_IMAGES {
+            warnings.push(format!("Más de {MAX_GDTF_WITH_GOBO_IMAGES} GDTF: los siguientes usan los gobos genéricos"));
+        }
+        match gnom3d_gdtf::import_command_with(&g.bytes, images) {
             Ok((cmd, id, w)) => {
                 // Registered now so `to_commands` can resolve modes; the command embeds it in the show.
                 if let Command::SetFixtureType { fixture_type: Some(t), .. } = &cmd {

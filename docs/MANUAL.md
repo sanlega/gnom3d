@@ -597,7 +597,7 @@ Si `gnom3d-cli artnet-test` funciona en el mismo ordenador pero los paquetes des
 Según `FEATURES.md` y `ROADMAP.md`, estas capacidades aún no están disponibles o son parciales en esta versión:
 
 - **Óptica y color:** colores partidos o giro continuo en ruedas de color, máquinas de haze (el haze no se mueve con el tiempo). En barras multipíxel con más de 16 celdas, los segmentos emisivos se dibujan todos pero las luces proyectadas se agrupan en 16 emisores.
-- **Focos GDTF:** al exportar GDTF no se escriben las imágenes de gobo.
+- **Focos GDTF:** al exportar GDTF no se escriben las imágenes de gobo. No se ha comprobado con un foco real si la imagen del gobo se proyecta espejada (la especificación no deja clara la orientación).
 - **Fotometría y render:** el haz medido IES/LDT usa el perfil axial medio (sin asimetrías horizontales); el sombreado de superficies es Lambert + Blinn-Phong sin IBL ni texturas en `.glb`; solo las primeras 48 luces en orden de escena proyectan sombras y ocluyen haces en la niebla; el cálculo de lux es directo sin oclusión; sin light culling clustered.
 - **Intercambio y 3D:** MVR solo lleva cajas con las medidas (no la forma real de cada objeto) y no lee modelos `.3ds`; en modelos 3D solo se importa `.glb` (sin OBJ, FBX ni STEP).
 - **Editor:** sin capas y sin piezas de esquina o unión para truss.

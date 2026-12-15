@@ -30,11 +30,13 @@ fn movable<'a>(scene: &'a Scene, ids: &[ObjectId]) -> Result<Vec<&'a SceneObject
         .map(|&id| scene.get(id).ok_or_else(|| format!("object {id} not found")))
         .filter(|o| o.as_ref().map_or(true, |o| !o.locked))
         .collect::<Result<_, _>>()?;
+    // A locked parent stays put, so its children still move on their own.
+    let moving: Vec<ObjectId> = picked.iter().map(|o| o.id).collect();
     let has_picked_ancestor = |o: &SceneObject| {
         let mut cur = o.parent;
         for _ in 0..crate::scene::MAX_HIERARCHY_DEPTH {
             let Some(pid) = cur else { return false };
-            if ids.contains(&pid) {
+            if moving.contains(&pid) {
                 return true;
             }
             cur = scene.get(pid).and_then(|p| p.parent);
@@ -178,5 +180,15 @@ mod tests {
         d.execute(Command::Batch { commands: align(&d.scene, &ids, Axis::X).unwrap() }).unwrap();
         let x = |id| d.scene.world_transform(id).unwrap().position.x;
         assert_eq!((x(ids[1]), x(ids[2])), (5.0, 6.0), "the child rides along with its parent");
+    }
+
+    #[test]
+    fn children_of_a_locked_parent_still_align() {
+        let (mut d, ids) = doc_with(&[5.0, 0.0, 1.0]);
+        d.execute(Command::SetParent { id: ids[2], parent: Some(ids[1]), keep_world: true }).unwrap();
+        d.execute(Command::SetLocked { id: ids[1], locked: true }).unwrap();
+        d.execute(Command::Batch { commands: align(&d.scene, &ids, Axis::X).unwrap() }).unwrap();
+        let x = |id| d.scene.world_transform(id).unwrap().position.x;
+        assert_eq!((x(ids[1]), x(ids[2])), (0.0, 5.0), "the locked truss stays, its fixture aligns");
     }
 }

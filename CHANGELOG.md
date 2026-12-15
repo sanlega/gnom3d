@@ -8,6 +8,13 @@
 - Rendimiento: culling de luces por mosaicos de pantalla. Cada píxel solo calcula las luces cuyo cono
   (recortado en el suelo) cubre su mosaico; con 1000 luces a 1080p, de 23,5 a 11,4 ms por frame.
 - Correcciones tras revisión:
+  - GDTF: solo se decodifican las imágenes de la rueda de gobos (hasta 16, cada fichero una vez, como
+    mucho 1024 px de lado), y en un MVR solo para los primeros 32 GDTF.
+  - Alinear con un padre bloqueado vuelve a mover a sus hijos.
+  - Si un `.g3d` no se puede abrir, los tipos de foco del show abierto quedan como estaban.
+  - Las tablas de funciones de proyectos antiguos se migran (el primer rango pasa a empezar en 0)
+    en lugar de impedir que el proyecto se abra.
+  - `fixture_get_specifications` ya no vuelca los píxeles de los gobos al agente.
   - Al abrir un `.g3d` se aplican los mismos límites que a los comandos: público, haze, patch de focos
     (una dirección 0 ya no rompe el decodificado) y jerarquías de más de 64 niveles.
   - Las transformadas de la jerarquía ya no son recursivas.

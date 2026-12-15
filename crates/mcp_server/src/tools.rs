@@ -754,6 +754,8 @@ fn run(s: &mut Server, name: &str, a: &Value) -> ToolResult {
             let t = fixtures::find(&id).ok_or_else(|| format!("unknown fixture type '{id}'"))?;
             let mut v = serde_json::to_value(t).expect("serializable");
             v["footprints"] = json!(t.modes.iter().map(|m| m.footprint()).collect::<Vec<_>>());
+            // The pixels would flood the agent's context: say how many there are instead.
+            v["gobo_images"] = json!(t.gobo_images.len());
             Ok(v)
         }
         "fixture_add" => {

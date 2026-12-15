@@ -492,7 +492,7 @@ pub fn decode_into(scene: &mut Scene, universes: &Universes) {
                         }
                         Attribute::Iris => s.iris = n,
                         Attribute::Frost => s.frost = n,
-                        Attribute::Gobo => s.gobo = (((n * 255.0).round() as u16 / 10) as u8).min(fixtures::GOBO_COUNT),
+                        Attribute::Gobo => s.gobo = (((n * 255.0).round() as u16 / 10) as u8).min(t.max_gobo()),
                         Attribute::GoboRotation => {
                             let v = (n * 255.0).round();
                             s.gobo_rpm = if (v - 128.0).abs() <= 3.0 { 0.0 } else { (n - 0.5) * 2.0 * fixtures::MAX_GOBO_RPM };

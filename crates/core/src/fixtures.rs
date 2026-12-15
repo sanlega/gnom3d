@@ -508,6 +508,29 @@ pub fn register(t: FixtureType) -> Result<&'static FixtureType, String> {
     Ok(t)
 }
 
+/// Puts back what `find(id)` returned before a `register` (removing `id` if it was `None`), so a
+/// file that fails to load leaves the open show's types as they were.
+pub(crate) fn restore(id: &str, previous: Option<&'static FixtureType>) {
+    if is_built_in(id) {
+        return;
+    }
+    let Ok(mut list) = IMPORTED.write() else { return };
+    list.retain(|o| o.id != id);
+    list.extend(previous);
+}
+
+/// Older builds accepted function tables whose first range started above DMX 0; such a range now
+/// starts at 0 (values below it used to pick nothing).
+pub(crate) fn migrate(t: &mut FixtureType) {
+    for c in t.modes.iter_mut().flat_map(|m| m.channels.iter_mut()) {
+        if let Attribute::ShutterTable { ranges } | Attribute::GoboTable { ranges } | Attribute::PrismTable { ranges } = &mut c.attribute
+            && let Some(first) = ranges.first_mut()
+        {
+            first.start_dmx = 0;
+        }
+    }
+}
+
 /// Case-insensitive search over id, manufacturer, model and category.
 pub fn search(query: &str) -> Vec<&'static FixtureType> {
     let q = query.to_lowercase();

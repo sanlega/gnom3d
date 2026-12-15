@@ -47,7 +47,13 @@ pub use export::to_gdtf;
 /// Reads a `.gdtf` file and returns the command that embeds its type in a show, the type id and
 /// what was not simulated.
 pub fn import_command(bytes: &[u8]) -> Result<(gnom3d_core::Command, String, Vec<String>), String> {
-    let (t, warnings) = to_fixture_type(&read_gdtf(bytes)?)?;
+    import_command_with(bytes, true)
+}
+
+/// [`import_command`], optionally skipping the gobo pictures (an MVR with many GDTF files reads
+/// them only for the first few, to bound decoding time).
+pub fn import_command_with(bytes: &[u8], gobo_images: bool) -> Result<(gnom3d_core::Command, String, Vec<String>), String> {
+    let (t, warnings) = to_fixture_type(&read_gdtf_with(bytes, gobo_images)?)?;
     let id = t.id.clone();
     Ok((gnom3d_core::Command::SetFixtureType { id: id.clone(), fixture_type: Some(Box::new(t)) }, id, warnings))
 }
@@ -175,8 +181,26 @@ pub struct Wheel {
     pub slots: Vec<WheelSlot>,
 }
 
-/// Reads a `.gdtf` ZIP archive from memory and parses its root `description.xml`.
+/// Reads a `.gdtf` ZIP archive from memory and parses its root `description.xml`, with the
+/// pictures of its gobo wheel.
 pub fn read_gdtf(bytes: &[u8]) -> Result<GdtfFixture, String> {
+    read_gdtf_with(bytes, true)
+}
+
+/// Index into `wheels` of the wheel the `Gobo1` channel uses, if any.
+pub fn gobo_wheel(g: &GdtfFixture) -> Option<usize> {
+    let name = g
+        .modes
+        .iter()
+        .flat_map(|m| &m.channels)
+        .filter(|c| c.attribute == "Gobo1")
+        .flat_map(|c| &c.functions)
+        .find_map(|f| f.wheel.as_deref())?;
+    g.wheels.iter().position(|w| w.name == name)
+}
+
+/// [`read_gdtf`], optionally without decoding any picture.
+pub fn read_gdtf_with(bytes: &[u8], gobo_images: bool) -> Result<GdtfFixture, String> {
     let cursor = Cursor::new(bytes);
     let mut archive = ZipArchive::new(cursor).map_err(|e| format!("failed to open GDTF zip archive: {e}"))?;
 
@@ -202,24 +226,24 @@ pub fn read_gdtf(bytes: &[u8]) -> Result<GdtfFixture, String> {
 
     let xml = std::str::from_utf8(&buf).map_err(|e| format!("description.xml is not valid UTF-8: {e}"))?;
     let mut fixture = parse_description(xml)?;
-    let mut loaded = 0;
-    for slot in fixture.wheels.iter_mut().flat_map(|w| w.slots.iter_mut()) {
-        let Some(media) = slot.media_file.as_deref() else { continue };
-        if loaded >= MAX_WHEEL_IMAGES {
+    let Some(w) = gobo_wheel(&fixture).filter(|_| gobo_images) else { return Ok(fixture) };
+    // Only the gobo wheel's pictures are used: slots 2.. (slot 1 is open), each file decoded once,
+    // stopping at the first slot without one (gobo n must stay image n - 1).
+    let mut decoded: std::collections::HashMap<String, Option<Vec<u8>>> = Default::default();
+    for slot in fixture.wheels[w].slots.iter_mut().skip(1).take(gnom3d_core::fixtures::MAX_GOBO_IMAGES) {
+        let Some(media) = slot.media_file.clone() else { break };
+        // A missing or unreadable picture only loses the image, not the fixture.
+        slot.image = decoded.entry(media).or_insert_with_key(|m| wheel_image(&mut archive, m)).clone();
+        if slot.image.is_none() {
             break;
         }
-        // A missing or unreadable picture only loses the image, not the fixture.
-        slot.image = wheel_image(&mut archive, media);
-        loaded += slot.image.is_some() as usize;
     }
     Ok(fixture)
 }
 
-/// Wheel pictures read from one archive, at most.
-const MAX_WHEEL_IMAGES: usize = 64;
 /// Compressed and decoded size limits for one wheel picture.
 const MAX_WHEEL_IMAGE_BYTES: u64 = 4 * 1024 * 1024;
-const MAX_WHEEL_IMAGE_SIDE: u32 = 2048;
+const MAX_WHEEL_IMAGE_SIDE: u32 = 1024;
 
 /// Reads `wheels/<media>.png` and turns it into a gobo mask: luminance × alpha, resized to
 /// `GOBO_IMAGE_SIZE`², so black or transparent blocks the light and white lets it through.
