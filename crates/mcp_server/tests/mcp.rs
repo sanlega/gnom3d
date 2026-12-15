@@ -264,3 +264,25 @@ fn reports_mvr_and_gdtf_stay_inside_the_root() {
     assert_eq!(call(&mut ro, "report_export", json!({ "path": "ro.md" }))["isError"], true, "read-only refuses writes");
     std::fs::remove_dir_all(root).ok();
 }
+
+#[test]
+fn cmy_cto_and_color_wheel_types_are_exposed_in_mcp() {
+    let root = temp_root("color-types");
+    let mut s = server(root.clone(), false);
+    let cmy = ok(&mut s, "fixture_get_specifications", json!({ "type_id": "generic.cmy_spot" }));
+    assert_eq!(cmy["color"]["kind"], "cmy");
+    let attrs: Vec<&str> = cmy["modes"][0]["channels"].as_array().unwrap().iter().filter_map(|c| c["attribute"].as_str()).collect();
+    assert!(attrs.contains(&"cyan") && attrs.contains(&"magenta") && attrs.contains(&"yellow") && attrs.contains(&"cto"), "{attrs:?}");
+
+    let wheel = ok(&mut s, "fixture_get_specifications", json!({ "type_id": "generic.wheel_spot" }));
+    assert_eq!(wheel["color"]["kind"], "color_wheel");
+    let slots = wheel["modes"][0]["channels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|c| c["attribute"]["color_wheel"]["slots"].as_array())
+        .expect("color_wheel slots present");
+    assert_eq!(slots.len(), 8);
+    assert_eq!(slots[0]["start_dmx"], 0);
+    std::fs::remove_dir_all(root).ok();
+}
