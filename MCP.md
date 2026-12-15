@@ -34,10 +34,11 @@ Nombres `area_accion` (los clientes rechazan puntos). Todas devuelven `structure
 | atmosphere.set_density / configure_haze | `atmosphere_set` |
 | render.capture_view | `render_capture_view` (devuelve imagen PNG; cámara por parámetros o `camera_id`) |
 | camera.create | `camera_create` (cámara persistente en la escena) |
+| scene.align / distribute / create_array | `scene_arrange` (align, distribute), `scene_array` (lineal o circular) |
 | import de modelos | `scene_import_model` (`.glb` dentro de la raíz; geometría embebida y validada) |
 
 **No implementadas todavía** (ver ROADMAP.md): project.list/snapshot/restore/export/get_statistics,
-scene.group/align/distribute/find/get_bounds, venue.* (paredes, gradas, escaleras, import de planos,
+scene.group/find/get_bounds, venue.* (paredes, gradas, escaleras, import de planos,
 colisiones), fixture.import_gdtf/replace/create_group, lighting.create_look/analyse_coverage/heatmap,
 atmosphere volúmenes locales y airflow, audio.*, video.*, show.*, camera.set/list,
 render.export_video/set_quality global, rider.*, report.*.

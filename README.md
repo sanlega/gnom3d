@@ -10,8 +10,9 @@ DMX-GNOME. Funciona 100 % en local; la IA (vía MCP) es opcional.
 
 ## Qué hace hoy
 
-- Editor 3D nativo (`gnom3d`): escenarios, truss, luminarias, modelos GLB y cámaras; selección
-  múltiple y por rectángulo, gizmos mover/rotar, edición numérica en m/cm/mm/ft/in,
+- Editor 3D nativo (`gnom3d`): escenarios, truss, escaleras, gradas, paredes, luminarias, modelos
+  GLB y cámaras; selección múltiple y por rectángulo, gizmos mover/rotar, medición, alinear,
+  distribuir, arrays lineales y circulares, panel de iluminación multi-aparato, edición numérica en m/cm/mm/ft/in,
   deshacer/rehacer, autoguardado con recuperación, vistas Persp/Top/Front/Side, perfiles gráficos.
 - Motor GNOM3D Engine (wgpu): forward HDR, haces volumétricos (single scattering, Beer-Lambert,
   Henyey-Greenstein) por intersección analítica rayo-cono, tone mapping ACES.
@@ -19,7 +20,7 @@ DMX-GNOME. Funciona 100 % en local; la IA (vía MCP) es opcional.
   del cuadrado, cálculo de lux. Datos de aparatos **estimados** y etiquetados como tal.
 - Patch DMX: universos, auto-patch, detección de solapes, monitor DMX, mapeo DMX ↔ atributos
   (16 bit pan/tilt). Entrada Art-Net (gemelo digital) y dispositivo virtual de prueba.
-- Servidor MCP (`gnom3d-mcp`, stdio y HTTP) con 32 herramientas, recursos `gnom3d://`,
+- Servidor MCP (`gnom3d-mcp`, stdio y HTTP) con 34 herramientas, recursos `gnom3d://`,
   transacciones y captura de imagen. Integrado también en la app de escritorio.
 - Proyectos `.g3d` (JSON versionado, guardado atómico con `.bak`).
 

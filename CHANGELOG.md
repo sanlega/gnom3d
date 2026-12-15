@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.0 — 2026-12-15 — usabilidad y editor (Fase 2, parte 1)
+
+- Luz de trabajo: ahora es un downlight blanco real sobre el escenario (caída física, sin brillo en
+  la niebla) en vez de una luz ambiente que lavaba toda la escena y apagaba los haces.
+- Escritorio: barra de herramientas del viewport, ayuda «?», menú contextual, Ctrl+A, panel de
+  iluminación para la selección o todos los aparatos (dimmer, zoom, pan, tilt, color, presets),
+  edición de un aparato aplicada a toda la selección, herramienta de medición (M).
+- Editor: alinear/distribuir, arrays lineales y circulares, escaleras y gradas (`steps`), paredes,
+  unión magnética de extremos de truss, plantilla de teatro.
+- MCP: `scene_arrange`, `scene_array`, plantilla `theatre` (34 herramientas).
+
 ## 0.2.0 — 2026-12-15 — cierre de la Fase 1
 
 - Importación GLB (`gnom3d_core::model`): jerarquía de nodos con transformaciones horneadas,
