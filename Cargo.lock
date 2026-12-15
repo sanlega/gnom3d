@@ -1360,6 +1360,7 @@ version = "0.4.0"
 dependencies = [
  "glam",
  "gltf",
+ "image",
  "serde",
  "serde_json",
 ]

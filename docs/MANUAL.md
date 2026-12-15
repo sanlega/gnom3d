@@ -343,6 +343,7 @@ El objeto **Pantalla LED** (`led_screen`) representa un muro de vídeo alimentad
 - **Geometría y resolución:** ancho y alto en metros, y rejilla de píxeles acotada de `1×1` hasta `64×36` píxeles (configurable en el inspector o mediante MCP `venue_create_led_screen` / `scene_update_object`). La cara emisiva mira hacia el `+Z` local (hacia el público) sobre una carcasa oscura de 10 cm.
 - **Disposición DMX:** 3 canales consecutivos (`R`, `G`, `B`) por píxel en orden de filas (de arriba abajo, de izquierda a derecha), empezando en el universo y canal indicados (`@ 1..510`). **Ningún píxel se parte entre universos:** el universo inicial lleva `(513 - dirección) / 3` píxeles y cada universo consecutivo siguiente lleva hasta `512 / 3 = 170` píxeles empezando en el canal `1` (los canales `511–512` quedan libres).
 - **Rendimiento:** la textura RGBA8 sRGB se sube a la GPU únicamente en los fotogramas en los que cambia algún píxel.
+- **Contenido (imagen o clip):** en el inspector, sección **Contenido**, pulsa **Imagen o clip (PNG)…** y elige uno o varios PNG. Uno es una imagen fija; varios son los fotogramas de un clip en orden alfabético, que se repite en bucle a la **Velocidad** indicada (fps, 25 por defecto). Se escalan a la rejilla de píxeles de la pantalla y se guardan dentro del `.g3d` (como máximo 24 MiB de fotogramas, unos 2 min a 25 fps en 64×36). El contenido solo se ve mientras **no llega DMX** a la pantalla: en cuanto llega DMX, manda el DMX. **Quitar** lo borra. Para sacar los fotogramas de un vídeo: `ffmpeg -i clip.mp4 -vf fps=25 f%05d.png`. Por MCP: `venue_set_screen_media`. Los renders fijos (CLI y MCP) muestran el primer fotograma.
 
 ### Público
 
@@ -497,14 +498,14 @@ GNOM3D incluye un servidor Model Context Protocol (`gnom3d-mcp`) que permite a c
 - **Red HTTP:** por defecto solo acepta direcciones loopback (`127.*`, `localhost:*`, `[::1]:*`); escuchar en otra dirección exige `--token` (`Authorization: Bearer <token>`). Valida la cabecera `Origin` permitiendo solo orígenes locales.
 - **Sin salida física ni ejecución de órdenes:** no existe ninguna herramienta para ejecutar comandos del sistema ni para emitir DMX a equipos reales. El texto contenido en archivos importados se declara como dato, nunca como instrucción.
 
-### Herramientas disponibles (42)
+### Herramientas disponibles (44)
 
 | Grupo | Herramientas (`tools.rs`) | Para qué sirven |
 | --- | --- | --- |
 | Proyecto | `project_create`, `project_open`, `project_save`, `project_get_info`, `project_validate` | Crear (con plantillas), abrir y guardar `.g3d`, consultar resumen y comprobar conflictos de patch. |
 | Escena y edición | `scene_list_objects`, `scene_get_object`, `scene_create_object`, `scene_update_object`, `scene_set_parent`, `scene_delete_objects`, `scene_duplicate_object`, `scene_arrange`, `scene_array`, `scene_batch_execute`, `scene_undo`, `scene_redo` | Listar, consultar, crear, editar, colgar/soltar jerarquía (`scene_set_parent`), borrar (`confirm:true`), duplicar, alinear/repartir, crear matrices lineales o circulares, ejecutar lotes atómicos y deshacer/rehacer. |
 | Transacciones | `transaction_begin`, `transaction_diff`, `transaction_commit`, `transaction_rollback` | Agrupar varios pasos, inspeccionar qué cambió y confirmar o revertir todo el bloque. |
-| Recinto | `venue_create_stage`, `venue_create_truss`, `venue_create_led_screen` | Crear un escenario rectangular, un truss recto genérico o una pantalla LED DMX. |
+| Recinto | `venue_create_stage`, `venue_create_truss`, `venue_create_led_screen`, `venue_set_screen_media` | Crear un escenario rectangular, un truss recto genérico o una pantalla LED DMX, y ponerle una imagen o clip PNG. |
 | Focos, luz y DMX | `fixture_search_library`, `fixture_get_specifications`, `fixture_add`, `fixture_set_attributes`, `fixture_set_patch`, `fixture_auto_patch`, `fixture_get_dmx_state`, `lighting_calculate_illuminance`, `atmosphere_set` | Buscar y consultar la biblioteca, añadir/colgar focos, ajustar luz y óptica, patchear, leer canales DMX, calcular lux en puntos y configurar haze. |
 | Informes | `report_get`, `report_export` | Rider, hoja de patch, plano en planta y comprobaciones; exportarlos dentro de la raíz. |
 | Importar y exportar | `fixture_type_import_gdtf`, `fixture_type_export_gdtf`, `fixture_apply_photometry`, `scene_import_mvr`, `project_export_mvr`, `scene_import_model` | Importar focos `.gdtf`, importar/exportar escenas `.mvr` e importar modelos `.glb` dentro de la raíz. |

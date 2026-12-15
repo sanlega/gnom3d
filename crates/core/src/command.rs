@@ -210,7 +210,7 @@ fn validate_kind(scene: &Scene, kind: &mut ObjectKind) -> Result<Vec<String>, Co
                 return err("camera fov_y_deg must be within 1..170");
             }
         }
-        ObjectKind::LedScreen { width, height, pixels_x, pixels_y, patch, pixels } => {
+        ObjectKind::LedScreen { width, height, pixels_x, pixels_y, patch, pixels, media } => {
             pos(*width, "width")?;
             pos(*height, "height")?;
             if !(1..=MAX_LED_SCREEN_WIDTH).contains(pixels_x) {
@@ -225,6 +225,15 @@ fn validate_kind(scene: &Scene, kind: &mut ObjectKind) -> Result<Vec<String>, Co
             let expected = *pixels_x as usize * *pixels_y as usize * 4;
             if !pixels.is_empty() && pixels.len() != expected {
                 pixels.clear();
+            }
+            if let Some(m) = media {
+                if m.frames(*pixels_x, *pixels_y) == 0 {
+                    // A new pixel grid no longer fits the clip: drop it rather than refuse the resize.
+                    *media = None;
+                    warnings.push("the screen's picture or clip was removed: it was made for another pixel grid".into());
+                } else {
+                    m.validate(*pixels_x, *pixels_y).map_err(CommandError)?;
+                }
             }
         }
     }
@@ -816,7 +825,7 @@ mod tests {
             SceneObject::new(
                 "LED",
                 Transform::default(),
-                ObjectKind::LedScreen { width: w, height: h, pixels_x: px, pixels_y: py, patch, pixels: Vec::new() },
+                ObjectKind::LedScreen { width: w, height: h, pixels_x: px, pixels_y: py, patch, pixels: Vec::new(), media: None },
             )
         };
         assert!(d.execute(Command::Insert { object: make(0.0, 2.0, 16, 9, None), index: None }).is_err());

@@ -222,6 +222,22 @@ const TOOLS: &[Tool] = &[
         },
     },
     Tool {
+        name: "venue_set_screen_media",
+        description: "Show a picture or clip on an LED screen while no DMX reaches it: 'paths' lists PNG frames (inside the allowed root) in play order, one for a still; they are scaled to the screen's pixel grid and stored in the project (at most 24 MiB of frames). 'fps' (default 25) sets the loop speed. An empty list removes the media. Visual only. One undo step.",
+        read_only: false,
+        destructive: false,
+        schema: || {
+            obj(
+                json!({
+                    "id": {"type": "integer"},
+                    "paths": {"type": "array", "items": {"type": "string"}, "maxItems": 20000},
+                    "fps": {"type": "number", "minimum": 0, "maximum": 120}
+                }),
+                &["id", "paths"],
+            )
+        },
+    },
+    Tool {
         name: "venue_create_led_screen",
         description: "Add a DMX-driven LED video wall (width × height m, pixel grid 1..=64 × 1..=36) centred on 'position' facing local +Z. Pixels are RGB row-major spanning consecutive universes (170 px/universe) from optional universe/address.",
         read_only: false,
@@ -612,7 +628,15 @@ fn run(s: &mut Server, name: &str, a: &Value) -> ToolResult {
             let next = (offset + page.len() < matching.len()).then_some(offset + page.len());
             Ok(json!({ "total": matching.len(), "offset": offset, "next_offset": next, "objects": page }))
         }
-        "scene_get_object" => Ok(serde_json::to_value(get(s, req(a, "id")?)?).expect("serializable")),
+        "scene_get_object" => {
+            let o = get(s, req(a, "id")?)?;
+            let mut v = serde_json::to_value(o).expect("serializable");
+            // Megabytes of frames are no use to an agent: summarise them (venue_set_screen_media sets them).
+            if let ObjectKind::LedScreen { pixels_x, pixels_y, media: Some(m), .. } = &o.kind {
+                v["kind"]["media"] = json!({ "fps": m.fps, "frames": m.frames(*pixels_x, *pixels_y) });
+            }
+            Ok(v)
+        }
         "scene_create_object" => {
             let kind: ObjectKind = req(a, "kind")?;
             let t =
@@ -642,7 +666,21 @@ fn run(s: &mut Server, name: &str, a: &Value) -> ToolResult {
             if let Some(layer) = opt::<String>(a, "layer")? {
                 cmds.push(Command::SetLayer { id, layer });
             }
-            if let Some(k) = opt(a, "kind")? {
+            if let Some(mut raw) = opt::<Value>(a, "kind")? {
+                // A screen's frames only change through venue_set_screen_media: when the kind comes
+                // back as scene_get_object summarised it (or without media), keep the stored frames.
+                let summary = raw.as_object_mut().and_then(|obj| match obj.get("media") {
+                    Some(m) if m.get("rgb").is_none() => obj.remove("media").map(Some),
+                    None => Some(None),
+                    Some(_) => None,
+                });
+                let mut k: ObjectKind = serde_json::from_value(raw).map_err(|e| format!("invalid argument 'kind': {e}"))?;
+                if let (Some(summary), ObjectKind::LedScreen { media: Some(old), .. }, ObjectKind::LedScreen { media, .. }) =
+                    (summary, &o.kind, &mut k)
+                {
+                    let fps = summary.as_ref().and_then(|v| v.get("fps")).and_then(Value::as_f64).map_or(old.fps, |f| f as f32);
+                    *media = Some(gnom3d_core::media::ScreenMedia { fps, ..old.clone() });
+                }
                 cmds.push(Command::SetKind { id, kind: k });
             }
             if cmds.is_empty() {
@@ -748,8 +786,34 @@ fn run(s: &mut Server, name: &str, a: &Value) -> ToolResult {
                 pixels_y: req(a, "pixels_y")?,
                 patch,
                 pixels: Vec::new(),
+                media: None,
             };
             exec(s, insert(opt(a, "name")?.unwrap_or("LED Screen".into()), t, kind))
+        }
+        "venue_set_screen_media" => {
+            let id = ObjectId(req(a, "id")?);
+            let obj = s.session.doc.scene.get(id).ok_or_else(|| format!("object {id} not found"))?;
+            let ObjectKind::LedScreen { pixels_x, pixels_y, .. } = obj.kind else {
+                return Err(format!("object {id} is not an LED screen"));
+            };
+            let mut kind = obj.kind.clone();
+            let paths: Vec<String> = req(a, "paths")?;
+            let media = if paths.is_empty() {
+                None
+            } else {
+                let pngs = paths
+                    .iter()
+                    .map(|p| {
+                        let path = s.resolve(p, "png")?;
+                        std::fs::read(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))
+                    })
+                    .collect::<Result<Vec<_>, String>>()?;
+                Some(gnom3d_core::media::from_pngs(&pngs, pixels_x, pixels_y, opt(a, "fps")?.unwrap_or(25.0))?)
+            };
+            if let ObjectKind::LedScreen { media: m, .. } = &mut kind {
+                *m = media;
+            }
+            exec(s, Command::SetKind { id, kind })
         }
         "fixture_search_library" => {
             let q: String = opt(a, "query")?.unwrap_or_default();
@@ -1038,6 +1102,7 @@ fn capture(s: &mut Server, a: &Value) -> Result<Value, String> {
     let mut scene = s.session.doc.scene.clone();
     // A still has no clock: show haze machines as they settle at their output.
     gnom3d_core::haze::settle(&mut scene);
+    gnom3d_core::media::apply(&mut scene, 0.0); // stills show each clip's first frame
     let (img, stats) = s.renderer()?.capture(&scene, &cam, &opts)?;
     let mut png = Vec::new();
     img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).map_err(|e| e.to_string())?;

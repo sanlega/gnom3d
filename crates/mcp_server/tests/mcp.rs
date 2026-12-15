@@ -427,3 +427,28 @@ fn led_screen_and_pixel_bar_mcp_flow() {
 
     std::fs::remove_dir_all(root).ok();
 }
+
+#[test]
+fn screen_media_is_set_summarised_kept_and_removed() {
+    let root = temp_root("screen-media");
+    for (i, c) in [[255u8, 0, 0], [0, 0, 255]].iter().enumerate() {
+        image::RgbImage::from_pixel(8, 4, image::Rgb(*c)).save(root.join(format!("f{i}.png"))).unwrap();
+    }
+    let mut s = server(root.clone(), false);
+    let screen =
+        ok(&mut s, "venue_create_led_screen", json!({ "width": 4, "height": 2, "pixels_x": 16, "pixels_y": 9 }))["affected"][0].clone();
+    assert_eq!(call(&mut s, "venue_set_screen_media", json!({ "id": screen, "paths": ["missing.png"] }))["isError"], true);
+    ok(&mut s, "venue_set_screen_media", json!({ "id": screen, "paths": ["f0.png", "f1.png"], "fps": 10 }));
+    let got = ok(&mut s, "scene_get_object", json!({ "id": screen }));
+    assert_eq!(got["kind"]["media"], json!({ "fps": 10.0, "frames": 2 }));
+
+    // Sending the summarised kind back (as an agent would) keeps the frames and may change the speed.
+    let mut kind = got["kind"].clone();
+    kind["media"]["fps"] = json!(5);
+    ok(&mut s, "scene_update_object", json!({ "id": screen, "kind": kind }));
+    assert_eq!(ok(&mut s, "scene_get_object", json!({ "id": screen }))["kind"]["media"], json!({ "fps": 5.0, "frames": 2 }));
+
+    ok(&mut s, "venue_set_screen_media", json!({ "id": screen, "paths": [] }));
+    assert!(ok(&mut s, "scene_get_object", json!({ "id": screen }))["kind"].get("media").is_none());
+    let _ = std::fs::remove_dir_all(root);
+}

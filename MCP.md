@@ -13,7 +13,7 @@ Servidor Model Context Protocol del núcleo GNOM3D. Versiones negociadas: 2025-1
 
 Endpoint HTTP: `POST /mcp` (JSON-RPC, respuesta `application/json`; notificaciones → 202).
 
-## Herramientas (42)
+## Herramientas (44)
 
 Nombres `area_accion` (los clientes rechazan puntos). Todas devuelven `structuredContent` con
 `status`, `affected`, `warnings`, `undo_available`, `transaction` cuando modifican.
@@ -27,7 +27,7 @@ Nombres `area_accion` (los clientes rechazan puntos). Todas devuelven `structure
 | scene.duplicate_object / create_array | `scene_duplicate_object` (count + offset = array lineal) |
 | scene.batch_execute / undo / redo | `scene_batch_execute` (atómico), `scene_undo`, `scene_redo` |
 | transacciones | `transaction_begin`, `transaction_diff`, `transaction_commit`, `transaction_rollback` |
-| venue.create_stage / create_truss / create_led_screen | `venue_create_stage`, `venue_create_truss`, `venue_create_led_screen` (pantalla LED DMX hasta 64×36 px) |
+| venue.create_stage / create_truss / create_led_screen | `venue_create_stage`, `venue_create_truss`, `venue_create_led_screen` (pantalla LED DMX hasta 64×36 px), `venue_set_screen_media` (imagen o clip PNG que se ve mientras no llega DMX; `scene_get_object` lo resume como `{fps, frames}` y `scene_update_object` conserva los fotogramas) |
 | fixture.search_library / get_specifications / add | `fixture_search_library`, `fixture_get_specifications`, `fixture_add` (count, spacing, hung) |
 | fixture.set_attributes / lighting.set_color / set_intensity | `fixture_set_attributes` (ids o `all`; también `cell_colors`, `strobe_hz`, `iris`, `frost`, `gobo`, `gobo_rpm`, `prism`, `prism_rpm`) |
 | fixture.auto_patch / get_dmx_state | `fixture_auto_patch`, `fixture_set_patch`, `fixture_get_dmx_state` |

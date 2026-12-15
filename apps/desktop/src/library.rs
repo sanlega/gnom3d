@@ -98,7 +98,12 @@ pub const STRUCTURES: &[Structure] = &[
     Structure {
         name: "Pantalla LED",
         hint: "Pantalla LED DMX de 4 × 2,25 m (16 × 9 px)",
-        make: || (2.5, ObjectKind::LedScreen { width: 4.0, height: 2.25, pixels_x: 16, pixels_y: 9, patch: None, pixels: Vec::new() }),
+        make: || {
+            (
+                2.5,
+                ObjectKind::LedScreen { width: 4.0, height: 2.25, pixels_x: 16, pixels_y: 9, patch: None, pixels: Vec::new(), media: None },
+            )
+        },
     },
 ];
 

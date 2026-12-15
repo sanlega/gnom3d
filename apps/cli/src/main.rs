@@ -197,6 +197,7 @@ fn run(args: &[String]) -> Result<(), String> {
             // A still has no clock: show haze machines as they settle at their output.
             let mut scene = p.scene.clone();
             gnom3d_core::haze::settle(&mut scene);
+            gnom3d_core::media::apply(&mut scene, 0.0); // stills show each clip's first frame
             let (img, stats) = r.capture(&scene, &cam, &opts)?;
             img.save(out).map_err(|e| e.to_string())?;
             println!(

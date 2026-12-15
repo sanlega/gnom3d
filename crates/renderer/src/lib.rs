@@ -1798,6 +1798,7 @@ mod tests {
                 pixels_y: 2,
                 patch: Some(DmxAddress { universe: 1, address: 1 }),
                 pixels: Vec::new(),
+                media: None,
             },
         );
         doc.execute(Command::Insert { object: screen, index: None }).unwrap();

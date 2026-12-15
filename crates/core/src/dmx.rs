@@ -1021,7 +1021,7 @@ mod tests {
         let mut screen = SceneObject::new(
             "Wall",
             Transform::default(),
-            ObjectKind::LedScreen { width: 4.0, height: 4.0, pixels_x: 16, pixels_y: 16, patch: Some(p), pixels: Vec::new() },
+            ObjectKind::LedScreen { width: 4.0, height: 4.0, pixels_x: 16, pixels_y: 16, patch: Some(p), pixels: Vec::new(), media: None },
         );
         screen.id = s.alloc_id();
         let screen_id = screen.id;

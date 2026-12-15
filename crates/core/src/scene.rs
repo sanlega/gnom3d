@@ -197,6 +197,9 @@ pub enum ObjectKind {
         /// Live RGBA8 pixels (sRGB, row-major top-to-bottom), decoded from DMX; not persisted.
         #[serde(skip)]
         pixels: Vec<u8>,
+        /// Picture or clip shown while no DMX reaches the screen (`media`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        media: Option<crate::media::ScreenMedia>,
     },
     /// Standing audience on a `width` × `depth` floor area centred on the origin, one person every
     /// `spacing` metres (deterministic jitter), facing local -Z. Visual only: no light, no DMX.

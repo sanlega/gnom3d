@@ -317,6 +317,8 @@ struct App {
     /// A loaded recording; while it exists it replaces the network input.
     playback: Option<Playback>,
     audio: Option<ShowAudio>,
+    /// Clock LED screen clips loop on.
+    media_clock: Instant,
     /// DMX-GNOME `GET /api/status` answers, filled by background threads (read only).
     node_status: Arc<Mutex<BTreeMap<Ipv4Addr, Result<NodeStatus, String>>>>,
     /// Last mDNS search (`None` before the first; cleared when a new one starts).
@@ -398,6 +400,7 @@ impl App {
             recorder: None,
             playback: None,
             audio: None,
+            media_clock: Instant::now(),
             node_status: Arc::default(),
             mdns_nodes: Arc::default(),
             mdns_busy: Arc::default(),
@@ -1889,7 +1892,57 @@ impl App {
                     self.look_through = Some(id);
                 }
             }),
-            ObjectKind::LedScreen { width, height, pixels_x, pixels_y, patch, .. } => {
+            ObjectKind::LedScreen { width, height, pixels_x, pixels_y, patch, media, .. } => {
+                theme::section(ui, "Contenido", true, |ui| {
+                    ui.horizontal(|ui| {
+                        if ui
+                            .button("Imagen o clip (PNG)…")
+                            .on_hover_text("Una imagen, o varios PNG en orden como fotogramas de un clip")
+                            .clicked()
+                            && let Some(mut files) = rfd::FileDialog::new().add_filter("PNG", &["png", "PNG"]).pick_files()
+                        {
+                            files.sort();
+                            let fps = media.as_ref().map_or(25.0, |m| m.fps);
+                            let loaded = files
+                                .iter()
+                                .map(|f| std::fs::read(f).map_err(|e| format!("{}: {e}", f.display())))
+                                .collect::<Result<Vec<_>, String>>()
+                                .and_then(|pngs| gnom3d_core::media::from_pngs(&pngs, *pixels_x, *pixels_y, fps));
+                            match loaded {
+                                Ok(m) => {
+                                    *media = Some(m);
+                                    kind_changed = true;
+                                }
+                                Err(e) => self.status = format!("Error: no se pudo cargar el contenido: {e}"),
+                            }
+                        }
+                        if media.is_some() && ui.button("Quitar").clicked() {
+                            *media = None;
+                            kind_changed = true;
+                        }
+                    });
+                    match media {
+                        Some(m) => {
+                            let n = m.frames(*pixels_x, *pixels_y);
+                            if n > 1 {
+                                theme::props(ui, "led-media", |ui| {
+                                    theme::prop(ui, "Velocidad", |ui| {
+                                        kind_changed |=
+                                            ui.add(egui::DragValue::new(&mut m.fps).range(1.0..=120.0).suffix(" fps")).changed();
+                                    });
+                                });
+                            }
+                            theme::hint(
+                                ui,
+                                &format!(
+                                    "{n} fotograma(s) a {}×{} px. Se ve en bucle mientras no llega DMX a la pantalla.",
+                                    pixels_x, pixels_y
+                                ),
+                            );
+                        }
+                        None => theme::hint(ui, "Sin contenido: la pantalla solo muestra lo que llega por DMX."),
+                    }
+                });
                 theme::section(ui, "Pantalla LED", true, |ui| {
                     theme::props(ui, "led-screen", |ui| {
                         theme::prop(ui, "Ancho", |ui| kind_changed |= self.len_edit(ui, width));
@@ -3389,6 +3442,10 @@ impl App {
                 a.out.sync(false, a.out.position_s(), f64::INFINITY);
             }
         }
+        gnom3d_core::media::apply(&mut view_scene, self.media_clock.elapsed().as_secs_f64());
+        live |= view_scene.objects.iter().any(|o| {
+            matches!(&o.kind, ObjectKind::LedScreen { pixels_x, pixels_y, media: Some(m), .. } if o.visible && m.frames(*pixels_x, *pixels_y) > 1)
+        });
         let moving = self.motion.step(&mut view_scene, dt);
         let hazing = self.haze.step(&mut view_scene, dt);
         self.haze_fill = view_scene

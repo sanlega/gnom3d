@@ -10,6 +10,7 @@ pub mod fixtures;
 pub mod geometry;
 pub mod haze;
 pub mod ies;
+pub mod media;
 pub mod model;
 pub mod motion;
 pub mod photometry;

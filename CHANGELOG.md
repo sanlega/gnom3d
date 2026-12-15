@@ -2,6 +2,8 @@
 
 ## Sin publicar
 
+- Pantallas LED con contenido: una imagen o un clip de PNG (en bucle a N fps) que se ve mientras no
+  llega DMX. Se guarda en el `.g3d` (máx. 24 MiB). Inspector › **Contenido** y MCP `venue_set_screen_media`.
 - Informes: alzado frontal (`elevation.svg`) además de la planta; **Archivo › Exportar informes…** en el
   escritorio; las comprobaciones dan la carga colgada en cada truss (kg y kg/m, para comparar con la tabla
   del fabricante) y avisan de pantallas LED y máquinas sin patch. MCP: `report_get` `elevation_svg`,

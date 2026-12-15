@@ -835,7 +835,7 @@ mod tests {
         let mut screen = SceneObject::new(
             "Pantalla",
             Transform::default(),
-            ObjectKind::LedScreen { width: 4.0, height: 2.0, pixels_x: 8, pixels_y: 4, patch: None, pixels: Vec::new() },
+            ObjectKind::LedScreen { width: 4.0, height: 2.0, pixels_x: 8, pixels_y: 4, patch: None, pixels: Vec::new(), media: None },
         );
         screen.id = scene.alloc_id();
         scene.objects.push(screen);
@@ -901,6 +901,7 @@ mod tests {
                     pixels_y: 9,
                     patch: Some(DmxAddress { universe: 3, address: 1 }),
                     pixels: Vec::new(),
+                    media: None,
                 },
             );
             wall.id = scene.alloc_id();
