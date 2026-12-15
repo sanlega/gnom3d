@@ -210,7 +210,11 @@ pub fn export_mvr(scene: &Scene, name: &str) -> Result<Vec<u8>, String> {
                 let _ = writeln!(xml, "            <Matrix>{mat_str}</Matrix>");
                 xml.push_str("          </Truss>\n");
             }
-            ObjectKind::Stage { .. } | ObjectKind::Block { .. } | ObjectKind::Steps { .. } | ObjectKind::Model { .. } => {
+            ObjectKind::Stage { .. }
+            | ObjectKind::Block { .. }
+            | ObjectKind::Steps { .. }
+            | ObjectKind::Model { .. }
+            | ObjectKind::LedScreen { .. } => {
                 let uuid = object_uuid(obj.id.0, idx);
                 let mat = gnom3d_to_mvr_matrix(&world).map_err(|e| format!("scene object '{}': {e}", obj.name))?;
                 let mat_str = format_mvr_matrix(&mat);

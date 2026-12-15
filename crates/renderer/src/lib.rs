@@ -180,6 +180,24 @@ struct Instance {
     material: [f32; 4],
 }
 
+/// Emitted white luminance (cd/m²) of a lit LED screen face at full DMX (255).
+const LED_SCREEN_LUMINANCE: f32 = 80.0;
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct ScreenUniform {
+    model: [[f32; 4]; 4],
+    params: [f32; 4],
+}
+
+struct ScreenGpu {
+    size: (u16, u16),
+    texture: wgpu::Texture,
+    uniform_buf: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+    last_pixels: Vec<u8>,
+}
+
 struct Shadows {
     size: u32,
     layers: u32,
@@ -204,6 +222,13 @@ pub struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
     scene_pipeline: wgpu::RenderPipeline,
+    screen_pipeline: wgpu::RenderPipeline,
+    screen_layout: wgpu::BindGroupLayout,
+    screen_sampler: wgpu::Sampler,
+    screen_gpus: std::collections::HashMap<ObjectId, ScreenGpu>,
+    screen_draws: Vec<ObjectId>,
+    /// Number of RGBA texture uploads performed for LED screens (increases only when pixels change).
+    pub screen_texture_uploads: u64,
     volume_pipeline: wgpu::RenderPipeline,
     tonemap_pipeline: wgpu::RenderPipeline,
     downsample_pipeline: wgpu::RenderPipeline,
@@ -271,6 +296,7 @@ impl Renderer {
             })
         };
         let scene_sm = module("scene.wgsl", include_str!("../../../shaders/scene.wgsl"));
+        let screen_sm = module("screen.wgsl", include_str!("../../../shaders/screen.wgsl"));
         let volume_sm = module("volume.wgsl", include_str!("../../../shaders/volume.wgsl"));
         let tonemap_sm = module("tonemap.wgsl", include_str!("../../../shaders/tonemap.wgsl"));
         let downsample_sm = module("downsample.wgsl", include_str!("../../../shaders/downsample.wgsl"));
@@ -388,11 +414,43 @@ impl Renderer {
                 },
             ],
         });
+        let screen_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("led screen"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: vf,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: wgpu::BufferSize::new(std::mem::size_of::<ScreenUniform>() as u64),
+                    },
+                    count: None,
+                },
+            ],
+        });
 
         let layout = |groups: &[Option<&wgpu::BindGroupLayout>]| {
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: groups, immediate_size: 0 })
         };
         let scene_layout = layout(&[Some(&group0_layout)]);
+        let screen_pipeline_layout = layout(&[Some(&group0_layout), Some(&screen_layout)]);
         let volume_layout = layout(&[Some(&group0_layout), Some(&depth_layout)]);
         let tonemap_layout = layout(&[Some(&group0_layout), Some(&hdr_layout)]);
         let shadow_pipeline_layout = layout(&[Some(&shadow_layout)]);
@@ -436,6 +494,40 @@ impl Renderer {
             }),
             multiview_mask: None,
             cache: None,
+        });
+        let screen_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("led screen"),
+            layout: Some(&screen_pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &screen_sm,
+                entry_point: Some("vs_screen"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState { cull_mode: Some(wgpu::Face::Back), ..Default::default() },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &screen_sm,
+                entry_point: Some("fs_screen"),
+                compilation_options: Default::default(),
+                targets: &[Some(HDR_FORMAT.into())],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let screen_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("led screen nearest"),
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Nearest,
+            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+            ..Default::default()
         });
         let shadow_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("shadow"),
@@ -562,6 +654,12 @@ impl Renderer {
             device,
             queue,
             scene_pipeline,
+            screen_pipeline,
+            screen_layout,
+            screen_sampler,
+            screen_gpus: Default::default(),
+            screen_draws: Vec::new(),
+            screen_texture_uploads: 0,
             volume_pipeline,
             tonemap_pipeline,
             downsample_pipeline,
@@ -778,11 +876,83 @@ impl Renderer {
         let worlds = scene.world_transforms();
         let mut cylinders = Vec::new();
         let mut models: std::collections::BTreeMap<&str, Vec<Instance>> = Default::default();
+        self.screen_draws.clear();
+        let active_screens: std::collections::HashSet<ObjectId> =
+            scene.objects.iter().filter(|o| matches!(o.kind, gnom3d_core::ObjectKind::LedScreen { .. })).map(|o| o.id).collect();
+        self.screen_gpus.retain(|id, _| active_screens.contains(id));
         for o in scene.objects.iter().filter(|o| o.visible) {
             self.parts.clear();
             let world = worlds.get(&o.id).copied().unwrap_or(o.transform).matrix();
             geometry::parts_at(scene, o, world, &mut self.parts);
             let selected = opts.selected.contains(&o.id);
+            if let gnom3d_core::ObjectKind::LedScreen { width, height, pixels_x, pixels_y, pixels, .. } = &o.kind {
+                let (px, py) = (*pixels_x, *pixels_y);
+                if px > 0 && py > 0 {
+                    let needs_new = self.screen_gpus.get(&o.id).is_none_or(|g| g.size != (px, py));
+                    if needs_new {
+                        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+                            label: Some("led screen texture"),
+                            size: wgpu::Extent3d { width: px as u32, height: py as u32, depth_or_array_layers: 1 },
+                            mip_level_count: 1,
+                            sample_count: 1,
+                            dimension: wgpu::TextureDimension::D2,
+                            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                            view_formats: &[],
+                        });
+                        let tex_view = texture.create_view(&Default::default());
+                        let uniform_buf = self.device.create_buffer(&wgpu::BufferDescriptor {
+                            label: Some("led screen uniform"),
+                            size: std::mem::size_of::<ScreenUniform>() as u64,
+                            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                            mapped_at_creation: false,
+                        });
+                        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                            label: Some("led screen"),
+                            layout: &self.screen_layout,
+                            entries: &[
+                                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&tex_view) },
+                                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.screen_sampler) },
+                                wgpu::BindGroupEntry { binding: 2, resource: uniform_buf.as_entire_binding() },
+                            ],
+                        });
+                        self.screen_gpus
+                            .insert(o.id, ScreenGpu { size: (px, py), texture, uniform_buf, bind_group, last_pixels: Vec::new() });
+                    }
+                    let gpu = self.screen_gpus.get_mut(&o.id).expect("inserted above");
+                    let expected = px as usize * py as usize * 4;
+                    let fallback;
+                    let rgba: &[u8] = if pixels.len() == expected {
+                        pixels.as_slice()
+                    } else {
+                        fallback = [0u8, 0, 0, 255].repeat(px as usize * py as usize);
+                        &fallback
+                    };
+                    if gpu.last_pixels.as_slice() != rgba {
+                        self.queue.write_texture(
+                            wgpu::TexelCopyTextureInfo {
+                                texture: &gpu.texture,
+                                mip_level: 0,
+                                origin: wgpu::Origin3d::ZERO,
+                                aspect: wgpu::TextureAspect::All,
+                            },
+                            rgba,
+                            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(px as u32 * 4), rows_per_image: Some(py as u32) },
+                            wgpu::Extent3d { width: px as u32, height: py as u32, depth_or_array_layers: 1 },
+                        );
+                        gpu.last_pixels.clear();
+                        gpu.last_pixels.extend_from_slice(rgba);
+                        self.screen_texture_uploads += 1;
+                    }
+                    let face = world * Mat4::from_translation(Vec3::Z * 0.003) * Mat4::from_scale(Vec3::new(*width, *height, 1.0));
+                    let uniform = ScreenUniform {
+                        model: face.to_cols_array_2d(),
+                        params: [LED_SCREEN_LUMINANCE, if selected { 1.0 } else { 0.0 }, px as f32, py as f32],
+                    };
+                    self.queue.write_buffer(&gpu.uniform_buf, 0, bytemuck::bytes_of(&uniform));
+                    self.screen_draws.push(o.id);
+                }
+            }
             for p in &self.parts {
                 let kind = match p.surface {
                     Surface::Matte => 0.0,
@@ -1004,6 +1174,18 @@ impl Renderer {
                 stats.triangles += (m.index_count / 3) as u64 * range.len() as u64;
                 pass.draw_indexed(0..m.index_count, 0, range);
                 stats.draw_calls += 1;
+            }
+            if !self.screen_draws.is_empty() {
+                pass.set_pipeline(&self.screen_pipeline);
+                pass.set_bind_group(0, &self.group0, &[]);
+                for id in &self.screen_draws {
+                    if let Some(gpu) = self.screen_gpus.get(id) {
+                        pass.set_bind_group(1, &gpu.bind_group, &[]);
+                        pass.draw(0..6, 0..1);
+                        stats.triangles += 2;
+                        stats.draw_calls += 1;
+                    }
+                }
             }
         }
         if scene.atmosphere.density > 0.0 && self.beam_lights > 0 {
@@ -1336,5 +1518,109 @@ mod tests {
         doc.execute(gnom3d_core::command::Command::Batch { commands: cmds }).unwrap();
         let with_model = mean_luma(&r.capture(&doc.scene, &cam, &opts).unwrap().0);
         assert!(with_model > empty + 0.5, "the white triangle should brighten the frame: {with_model} vs {empty}");
+    }
+
+    #[test]
+    fn led_screen_uploads_texture_only_when_pixels_change() {
+        let mut r = match Renderer::headless() {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("SKIPPED: {e}");
+                return;
+            }
+        };
+        use gnom3d_core::dmx::{self, DmxAddress, Universes};
+        use gnom3d_core::{Command, Document, ObjectKind, SceneObject, Transform};
+
+        let mut doc = Document::default();
+        let screen = SceneObject::new(
+            "Wall",
+            Transform::at(Vec3::new(0.0, 2.0, 0.0)),
+            ObjectKind::LedScreen {
+                width: 4.0,
+                height: 2.0,
+                pixels_x: 4,
+                pixels_y: 2,
+                patch: Some(DmxAddress { universe: 1, address: 1 }),
+                pixels: Vec::new(),
+            },
+        );
+        doc.execute(Command::Insert { object: screen, index: None }).unwrap();
+
+        let cam = Camera { eye: Vec3::new(0.0, 2.0, 4.0), target: Vec3::new(0.0, 2.0, 0.0), fov_y_deg: 45.0, ortho_height: None };
+        let opts = RenderOptions { width: 128, height: 64, ambient_lux: 0.0, grid: false, bloom: 0.0, ..Default::default() };
+
+        // Frame 1: initial dark upload.
+        let (dark, _) = r.capture(&doc.scene, &cam, &opts).unwrap();
+        assert_eq!(r.screen_texture_uploads, 1, "initial dark texture uploaded once");
+        // Frame 2: unchanged pixels must not re-upload.
+        let _ = r.capture(&doc.scene, &cam, &opts).unwrap();
+        assert_eq!(r.screen_texture_uploads, 1, "unchanged screen skips texture upload");
+
+        // Feed DMX: left two columns pure red, right two columns pure blue.
+        let mut u = [0u8; 512];
+        for y in 0..2 {
+            for x in 0..4 {
+                let slot = (y * 4 + x) * 3;
+                if x < 2 {
+                    u[slot] = 255;
+                } else {
+                    u[slot + 2] = 255;
+                }
+            }
+        }
+        let mut unis = Universes::new();
+        unis.insert(1, u);
+        dmx::decode_into(&mut doc.scene, &unis);
+
+        // Frame 3: changed pixels trigger an upload and render red on left, blue on right.
+        let (lit, _) = r.capture(&doc.scene, &cam, &opts).unwrap();
+        assert_eq!(r.screen_texture_uploads, 2, "DMX pixel update uploads once");
+        let left = lit.get_pixel(40, 32).0;
+        let right = lit.get_pixel(88, 32).0;
+        assert!(left[0] > 180 && left[2] < 30, "left half must be red: {left:?}");
+        assert!(right[2] > 180 && right[0] < 30, "right half must be blue: {right:?}");
+        assert!(mean_luma(&lit) > mean_luma(&dark) + 10.0);
+
+        // Frame 4: identical DMX frame must not re-upload.
+        let _ = r.capture(&doc.scene, &cam, &opts).unwrap();
+        assert_eq!(r.screen_texture_uploads, 2, "repeated identical frame skips upload");
+    }
+
+    #[test]
+    fn pixel_bar_renders_per_cell_segments_and_lights() {
+        let mut r = match Renderer::headless() {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("SKIPPED: {e}");
+                return;
+            }
+        };
+        use gnom3d_core::{Command, Document, Fixture, FixtureState, ObjectKind, SceneObject, Transform};
+
+        let mut doc = Document::default();
+        let mut cells = vec![[1.0, 0.0, 0.0]; 4];
+        cells.extend_from_slice(&[[0.0, 0.0, 1.0]; 4]);
+        let bar = SceneObject::new(
+            "Pixel Bar",
+            Transform { position: Vec3::new(0.0, 1.5, 0.0), rotation_deg: Vec3::new(90.0, 0.0, 0.0) },
+            ObjectKind::Fixture(Fixture {
+                type_id: "generic.pixelbar".into(),
+                mode: 0,
+                patch: None,
+                state: FixtureState { dimmer: 1.0, zoom_deg: 25.0, cell_colors: cells, ..Default::default() },
+            }),
+        );
+        doc.execute(Command::Insert { object: bar, index: None }).unwrap();
+        doc.scene.atmosphere.density = 0.0;
+
+        let cam = Camera { eye: Vec3::new(0.0, 1.5, 1.2), target: Vec3::new(0.0, 1.5, 0.0), fov_y_deg: 40.0, ortho_height: None };
+        let opts = RenderOptions { width: 160, height: 80, ambient_lux: 0.0, grid: false, bloom: 0.0, ..Default::default() };
+        let (img, stats) = r.capture(&doc.scene, &cam, &opts).unwrap();
+        assert_eq!(stats.active_lights, 8, "each lit cell emits its own light");
+        let left = img.get_pixel(60, 40).0;
+        let right = img.get_pixel(100, 40).0;
+        assert!(left[0] > 150 && left[2] < 30, "left cells must glow red: {left:?}");
+        assert!(right[2] > 150 && right[0] < 30, "right cells must glow blue: {right:?}");
     }
 }

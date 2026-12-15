@@ -125,17 +125,18 @@ Pulsa `L`, el botón **Añadir desde la biblioteca** en el panel izquierdo o **V
 
 - Arriba tienes el campo **Buscar focos, estructuras, modelos…**, los filtros **Todo**, **Cabezas móviles**, **PAR y barras**, **Estructuras** y **Modelos**, y los botones **Importar GDTF…** e **Importar GLB…**.
 - A la izquierda aparecen las tarjetas con miniatura 3D. Al elegir una tarjeta, la columna derecha muestra una vista previa 3D giratoria (arrastra para girar, rueda para zoom, doble clic para reiniciar) y su ficha técnica (**Fabricante**, **Tipo**, **Potencia**, **Flujo**, **Haz**, **Pan / tilt**, **Velocidad**, **Color**, **Peso**, **Modos DMX** y **Datos**).
-- La biblioteca integrada incluye ocho tipos genéricos con valores marcados como **Estimados** (no corresponden a un modelo real de fabricante):
+- La biblioteca integrada incluye nueve tipos genéricos con valores marcados como **Estimados** (no corresponden a un modelo real de fabricante):
   - `LED Moving Spot (400 W class)`
   - `Discharge Moving Beam (300 W class)`
   - `LED Moving Wash (19x15 W class)`
   - `PAR 64 (1000 W tungsten, CP62)`
   - `LED PAR RGBW (7x10 W class)`
-  - `LED Batten RGB 1 m (single cell)`
+  - `LED Batten RGB 1 m (12 cells)` (modo de 1 celda o 12 celdas RGB individuales)
+  - `LED Pixel Bar RGBW 1 m (8 cells)` (8 celdas RGBW direccionables individualmente)
   - `CMY Moving Spot (600 W class)` (mezcla sustractiva CMY + CTO)
   - `Discharge Moving Spot, Colour Wheel (250 W class)` (rueda de color de 8 ranuras)
 
-En el panel izquierdo, debajo de **Añadir desde la biblioteca**, también tienes botones directos para insertar **Escenario**, **Truss**, **Bloque**, **Pared**, **Escalera**, **Gradas**, **Cámara** (crea una cámara fija desde el punto de vista actual) y **GLB…**.
+En el panel izquierdo, debajo de **Añadir desde la biblioteca**, también tienes botones directos para insertar **Escenario**, **Truss**, **Bloque**, **Pared**, **Escalera**, **Gradas**, **Pantalla LED**, **Cámara** (crea una cámara fija desde el punto de vista actual) y **GLB…**.
 
 ### Añadir y colgar focos
 
@@ -220,7 +221,7 @@ gnom3d-cli artnet-test show.g3d --sacn
 gnom3d-cli artnet-test show.g3d --target 127.0.0.1:6454 --seconds 120
 ```
 
-Anima pan, tilt y color con dimmer al 100 % y obturador abierto en todos los focos patcheados del archivo, a unos 40 Hz. Pulsa `Ctrl+C` para detenerlo.
+Anima pan, tilt y color con dimmer al 100 % y obturador abierto en todos los focos patcheados del archivo (incluidas celdas individuales en barras multipíxel y patrones animados en pantallas LED patcheadas), a unos 40 Hz. Pulsa `Ctrl+C` para detenerlo.
 
 ### Con un nodo DMX-GNOME
 
@@ -288,7 +289,8 @@ Los tipos genéricos arrancan en modo `Standard`, que no incluye canales de ópt
 | `LED Moving Wash (19x15 W class)` | `Standard 11ch` (Pan 16b, Tilt 16b, Dimmer, Shutter, R, G, B, W, Zoom) | `Extended 12ch` (+ Frost) |
 | `PAR 64 (1000 W tungsten, CP62)` | `Dimmer 1ch` (Dimmer) | — |
 | `LED PAR RGBW (7x10 W class)` | `Standard 6ch` (Dimmer, R, G, B, W, Shutter) | — |
-| `LED Batten RGB 1 m (single cell)` | `Standard 4ch` (Dimmer, R, G, B) | — |
+| `LED Batten RGB 1 m (12 cells)` | `Standard 4ch` (Dimmer, R, G, B) | `Pixel 12xRGB 36ch` · `Pixel 12xRGB+Dim 37ch` |
+| `LED Pixel Bar RGBW 1 m (8 cells)` | `Pixel 8xRGBW 32ch` (8 celdas R, G, B, W) | `Pixel 8xRGBW+Dim 33ch` · `Single-cell 5ch` |
 | `CMY Moving Spot (600 W class)` | `Standard 11ch` (Pan 16b, Tilt 16b, Dimmer, Shutter, C, M, Y, CTO, Zoom) | `Extended 16ch` (+ Iris, Frost, Gobo, GoboRotation, Prism) |
 | `Discharge Moving Spot, Colour Wheel (250 W class)` | `Standard 8ch` (Pan 16b, Tilt 16b, Dimmer, Shutter, ColorWheel, Zoom) | `Extended 13ch` (+ Iris, Frost, Gobo, GoboRotation, Prism) |
 
@@ -315,6 +317,15 @@ Esta convención es propia de GNOM3D para sus tipos genéricos (`crates/core/src
 | CMY (`Cyan`, `Magenta`, `Yellow`) | `0` → `255` | Mezcla sustractiva: `0` blanco (abierto) → `255` quita su componente complementario (`1 − v`) |
 | CTO (`Cto`) | `0` → `255` | `0` blanco de lámpara → `255` tinte cálido (~3200 K) |
 | Rueda de color genérica (`ColorWheel`) | Franjas de 32 (`0–31` … `224–255`) | Blanco, Rojo, Verde, Azul, Ámbar, Cian, Magenta, Amarillo (ranura discreta, sin colores partidos ni giro) |
+| Celdas de píxel (`CellRed`/`Green`/`Blue`/`White`) | `0` → `255` por celda | Cada celda controla su segmento emisivo y su haz. En modos sin canal `Dimmer`, los propios canales RGB(W) de celda determinan el brillo. |
+
+### Pantallas LED DMX
+
+El objeto **Pantalla LED** (`led_screen`) representa un muro de vídeo alimentado por DMX:
+
+- **Geometría y resolución:** ancho y alto en metros, y rejilla de píxeles acotada de `1×1` hasta `64×36` píxeles (configurable en el inspector o mediante MCP `venue_create_led_screen` / `scene_update_object`). La cara emisiva mira hacia el `+Z` local (hacia el público) sobre una carcasa oscura de 10 cm.
+- **Disposición DMX:** 3 canales consecutivos (`R`, `G`, `B`) por píxel en orden de filas (de arriba abajo, de izquierda a derecha), empezando en el universo y canal indicados (`@ 1..510`). **Ningún píxel se parte entre universos:** el universo inicial lleva `(513 - dirección) / 3` píxeles y cada universo consecutivo siguiente lleva hasta `512 / 3 = 170` píxeles empezando en el canal `1` (los canales `511–512` quedan libres).
+- **Rendimiento:** la textura RGBA8 sRGB se sube a la GPU únicamente en los fotogramas en los que cambia algún píxel.
 
 ---
 
@@ -452,14 +463,14 @@ GNOM3D incluye un servidor Model Context Protocol (`gnom3d-mcp`) que permite a c
 - **Red HTTP:** por defecto solo acepta direcciones loopback (`127.*`, `localhost:*`, `[::1]:*`); escuchar en otra dirección exige `--token` (`Authorization: Bearer <token>`). Valida la cabecera `Origin` permitiendo solo orígenes locales.
 - **Sin salida física ni ejecución de órdenes:** no existe ninguna herramienta para ejecutar comandos del sistema ni para emitir DMX a equipos reales. El texto contenido en archivos importados se declara como dato, nunca como instrucción.
 
-### Herramientas disponibles (41)
+### Herramientas disponibles (42)
 
 | Grupo | Herramientas (`tools.rs`) | Para qué sirven |
 | --- | --- | --- |
 | Proyecto | `project_create`, `project_open`, `project_save`, `project_get_info`, `project_validate` | Crear (con plantillas), abrir y guardar `.g3d`, consultar resumen y comprobar conflictos de patch. |
 | Escena y edición | `scene_list_objects`, `scene_get_object`, `scene_create_object`, `scene_update_object`, `scene_set_parent`, `scene_delete_objects`, `scene_duplicate_object`, `scene_arrange`, `scene_array`, `scene_batch_execute`, `scene_undo`, `scene_redo` | Listar, consultar, crear, editar, colgar/soltar jerarquía (`scene_set_parent`), borrar (`confirm:true`), duplicar, alinear/repartir, crear matrices lineales o circulares, ejecutar lotes atómicos y deshacer/rehacer. |
 | Transacciones | `transaction_begin`, `transaction_diff`, `transaction_commit`, `transaction_rollback` | Agrupar varios pasos, inspeccionar qué cambió y confirmar o revertir todo el bloque. |
-| Recinto | `venue_create_stage`, `venue_create_truss` | Crear un escenario rectangular o un truss recto genérico. |
+| Recinto | `venue_create_stage`, `venue_create_truss`, `venue_create_led_screen` | Crear un escenario rectangular, un truss recto genérico o una pantalla LED DMX. |
 | Focos, luz y DMX | `fixture_search_library`, `fixture_get_specifications`, `fixture_add`, `fixture_set_attributes`, `fixture_set_patch`, `fixture_auto_patch`, `fixture_get_dmx_state`, `lighting_calculate_illuminance`, `atmosphere_set` | Buscar y consultar la biblioteca, añadir/colgar focos, ajustar luz y óptica, patchear, leer canales DMX, calcular lux en puntos y configurar haze. |
 | Informes | `report_get`, `report_export` | Rider, hoja de patch, plano en planta y comprobaciones; exportarlos dentro de la raíz. |
 | Importar y exportar | `fixture_type_import_gdtf`, `fixture_apply_photometry`, `scene_import_mvr`, `project_export_mvr`, `scene_import_model` | Importar focos `.gdtf`, importar/exportar escenas `.mvr` e importar modelos `.glb` dentro de la raíz. |
@@ -569,7 +580,7 @@ Si `gnom3d-cli artnet-test` funciona en el mismo ordenador pero los paquetes des
 
 Según `FEATURES.md` y `ROADMAP.md`, estas capacidades aún no están disponibles o son parciales en esta versión:
 
-- **Óptica y color:** colores partidos o giro continuo en ruedas de color, gobos de imagen (atlas vía GDTF), aparatos multipíxel (la barra LED genérica se simula como una sola fuente) y niebla de densidad variable o volúmenes locales.
+- **Óptica y color:** colores partidos o giro continuo en ruedas de color, gobos de imagen (atlas vía GDTF) y niebla de densidad variable o volúmenes locales. En barras multipíxel con más de 16 celdas, los segmentos emisivos se dibujan todos pero las luces proyectadas se agrupan en 16 emisores.
 - **Focos GDTF:** aún no se simulan obturador, gobos ni prisma por tablas de funciones ni se exporta GDTF.
 - **Fotometría y render:** el haz medido IES/LDT usa el perfil axial medio (sin asimetrías horizontales); el sombreado de superficies es Lambert + Blinn-Phong sin IBL ni texturas en `.glb`; solo las primeras 48 luces en orden de escena proyectan sombras y ocluyen haces en la niebla; el cálculo de lux es directo sin oclusión; sin light culling clustered.
 - **Intercambio y 3D:** MVR no lee ni escribe geometría 3D (los trusses importan con 4 m y escenarios/bloques como cubos de 1 m); en modelos 3D solo se importa `.glb` (sin OBJ, FBX ni STEP).

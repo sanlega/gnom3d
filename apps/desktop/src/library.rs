@@ -70,6 +70,11 @@ pub const STRUCTURES: &[Structure] = &[
         hint: "Gradas de público, 6 filas",
         make: || (0.0, ObjectKind::Steps { width: 10.0, count: 6, step_depth: 0.9, step_height: 0.35 }),
     },
+    Structure {
+        name: "Pantalla LED",
+        hint: "Pantalla LED DMX de 4 × 2,25 m (16 × 9 px)",
+        make: || (2.5, ObjectKind::LedScreen { width: 4.0, height: 2.25, pixels_x: 16, pixels_y: 9, patch: None, pixels: Vec::new() }),
+    },
 ];
 
 /// Items shown for a search and filter, fixtures first.
@@ -184,10 +189,37 @@ pub fn preview_scene(scene: &Scene, item: &Item) -> Option<Scene> {
     let mut s = Scene { atmosphere: Atmosphere { density: 0.0, ..Default::default() }, next_id: 2, ..Default::default() };
     if let ObjectKind::Fixture(f) = &mut obj.kind {
         obj.transform = Transform { position: Vec3::Y * PREVIEW_HANG, rotation_deg: Vec3::new(180.0, 0.0, 0.0) };
-        if fixtures::find(&f.type_id).is_some_and(|t| t.is_moving()) {
-            f.state.tilt_deg = 30.0;
+        if let Some(t) = fixtures::find(&f.type_id) {
+            if t.is_moving() {
+                f.state.tilt_deg = 30.0;
+            }
+            let cells = t.mode_cell_count(f.mode);
+            if cells > 0 {
+                f.state.cell_colors = (0..cells)
+                    .map(|i| {
+                        let a = i as f32 / cells as f32 * std::f32::consts::TAU;
+                        [0.5 + 0.5 * a.sin(), 0.5 + 0.5 * (a + 2.094).sin(), 0.5 + 0.5 * (a + 4.189).sin()]
+                    })
+                    .collect();
+            }
         }
         s.atmosphere.density = 0.08;
+    }
+    if let ObjectKind::LedScreen { pixels_x, pixels_y, pixels, .. } = &mut obj.kind {
+        // Preview-only colour grid so the library card clearly reads as a lit LED screen.
+        let (w, h) = (*pixels_x as usize, *pixels_y as usize);
+        pixels.resize(w * h * 4, 255);
+        for y in 0..h {
+            for x in 0..w {
+                let u = x as f32 / w.max(1) as f32;
+                let v = y as f32 / h.max(1) as f32;
+                let i = (y * w + x) * 4;
+                pixels[i] = ((1.0 - u) * 230.0 + 25.0) as u8;
+                pixels[i + 1] = ((1.0 - v) * 200.0 + 30.0) as u8;
+                pixels[i + 2] = (u * 230.0 + 25.0) as u8;
+                pixels[i + 3] = 255;
+            }
+        }
     }
     if let ObjectKind::Model { asset, .. } = &obj.kind {
         s.assets.insert(asset.clone(), scene.assets[asset].clone());

@@ -17,4 +17,7 @@ pub mod scene;
 pub mod templates;
 
 pub use command::{Command, CommandError, Document, Outcome};
-pub use scene::{Atmosphere, Fixture, FixtureState, ObjectId, ObjectKind, Scene, SceneObject, Transform};
+pub use scene::{
+    Atmosphere, Fixture, FixtureState, LED_SCREEN_PIXELS_PER_UNIVERSE, MAX_LED_SCREEN_HEIGHT, MAX_LED_SCREEN_WIDTH, ObjectId, ObjectKind,
+    Scene, SceneObject, Transform,
+};

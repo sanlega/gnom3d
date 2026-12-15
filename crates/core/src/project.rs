@@ -46,6 +46,20 @@ pub fn load(path: &Path) -> Result<ProjectFile, String> {
     }
     // Migrations from older versions go here, one step per version.
     p.scene.validate_hierarchy().map_err(|e| format!("{}: invalid hierarchy: {e}", path.display()))?;
+    for o in &p.scene.objects {
+        if let crate::ObjectKind::LedScreen { width, height, pixels_x, pixels_y, patch, .. } = o.kind {
+            if !width.is_finite() || width <= 0.0 || !height.is_finite() || height <= 0.0 {
+                return Err(format!("{}: LED screen '{}' has invalid dimensions", path.display(), o.name));
+            }
+            if !(1..=crate::MAX_LED_SCREEN_WIDTH).contains(&pixels_x) || !(1..=crate::MAX_LED_SCREEN_HEIGHT).contains(&pixels_y) {
+                return Err(format!("{}: LED screen '{}' resolution {}x{} out of bounds", path.display(), o.name, pixels_x, pixels_y));
+            }
+            if let Some(patch) = patch {
+                crate::dmx::validate_led_screen_patch(patch, pixels_x, pixels_y)
+                    .map_err(|e| format!("{}: LED screen '{}': {e}", path.display(), o.name))?;
+            }
+        }
+    }
     for t in &p.scene.fixture_types {
         crate::fixtures::register(t.clone()).map_err(|e| format!("{}: fixture type: {e}", path.display()))?;
     }

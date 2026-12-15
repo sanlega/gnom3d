@@ -3,7 +3,7 @@
 use glam::Vec3;
 use gnom3d_core::camera::Camera;
 use gnom3d_core::project::{self, ProjectFile};
-use gnom3d_core::{ObjectKind, dmx, templates};
+use gnom3d_core::{ObjectKind, dmx, fixtures, templates};
 use gnom3d_renderer::{Quality, RenderOptions, Renderer};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -130,11 +130,12 @@ fn run(args: &[String]) -> Result<(), String> {
             let count = |k: &str| p.scene.objects.iter().filter(|o| o.kind.label() == k).count();
             println!("name: {}\nformat: {} v{}", p.name, p.format, p.version);
             println!(
-                "objects: {} (stages {}, trusses {}, fixtures {}, blocks {})",
+                "objects: {} (stages {}, trusses {}, fixtures {}, led_screens {}, blocks {})",
                 p.scene.objects.len(),
                 count("stage"),
                 count("truss"),
                 count("fixture"),
+                count("led_screen"),
                 count("block")
             );
             let universes = dmx::encode(&p.scene);
@@ -272,13 +273,49 @@ fn artnet_test(args: &[String]) -> Result<(), String> {
     while start.elapsed().as_secs_f32() < seconds {
         let t = start.elapsed().as_secs_f32();
         for (i, o) in scene.objects.iter_mut().enumerate() {
-            if let ObjectKind::Fixture(f) = &mut o.kind {
-                let ph = t * 0.6 + i as f32 * 0.35;
-                f.state.pan_deg = 60.0 * ph.sin();
-                f.state.tilt_deg = -30.0 + 25.0 * (ph * 0.7).cos();
-                f.state.dimmer = 1.0;
-                f.state.shutter_open = true;
-                f.state.color = [0.5 + 0.5 * ph.sin(), 0.5 + 0.5 * (ph + 2.1).sin(), 0.5 + 0.5 * (ph + 4.2).sin()];
+            match &mut o.kind {
+                ObjectKind::Fixture(f) => {
+                    let ph = t * 0.6 + i as f32 * 0.35;
+                    f.state.pan_deg = 60.0 * ph.sin();
+                    f.state.tilt_deg = -30.0 + 25.0 * (ph * 0.7).cos();
+                    f.state.dimmer = 1.0;
+                    f.state.shutter_open = true;
+                    f.state.color = [0.5 + 0.5 * ph.sin(), 0.5 + 0.5 * (ph + 2.1).sin(), 0.5 + 0.5 * (ph + 4.2).sin()];
+                    if let Some(ft) = fixtures::find(&f.type_id) {
+                        let cells = ft.mode_cell_count(f.mode);
+                        if cells > 0 {
+                            f.state.cell_colors = (0..cells)
+                                .map(|c| {
+                                    let cph = t * 2.4 + i as f32 * 0.4 + c as f32 * 0.65;
+                                    [
+                                        (0.5 + 0.5 * cph.sin()).powf(1.8),
+                                        (0.5 + 0.5 * (cph + 2.094).sin()).powf(1.8),
+                                        (0.5 + 0.5 * (cph + 4.189).sin()).powf(1.8),
+                                    ]
+                                })
+                                .collect();
+                        }
+                    }
+                }
+                ObjectKind::LedScreen { pixels_x, pixels_y, patch: Some(_), pixels, .. } => {
+                    let (w, h) = (*pixels_x as usize, *pixels_y as usize);
+                    pixels.resize(w * h * 4, 255);
+                    for y in 0..h {
+                        for x in 0..w {
+                            let u = x as f32 / w.max(1) as f32;
+                            let v = y as f32 / h.max(1) as f32;
+                            let wave = (u * std::f32::consts::TAU + t * 2.0).sin() + (v * 4.5 - t * 1.4).cos();
+                            let hue = u * std::f32::consts::TAU + v * 2.2 + t * 1.5;
+                            let glow = (0.65 + 0.35 * (wave * 0.5)).clamp(0.15, 1.0);
+                            let idx = (y * w + x) * 4;
+                            pixels[idx] = ((0.5 + 0.5 * hue.sin()) * glow * 255.0) as u8;
+                            pixels[idx + 1] = ((0.5 + 0.5 * (hue + 2.094).sin()) * glow * 255.0) as u8;
+                            pixels[idx + 2] = ((0.5 + 0.5 * (hue + 4.189).sin()) * glow * 255.0) as u8;
+                            pixels[idx + 3] = 255;
+                        }
+                    }
+                }
+                _ => {}
             }
         }
         for (u, data) in dmx::encode(&scene) {

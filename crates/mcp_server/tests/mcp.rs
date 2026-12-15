@@ -337,3 +337,78 @@ fn scene_set_parent_hierarchy_and_listings() {
 
     std::fs::remove_dir_all(root).ok();
 }
+
+#[test]
+fn led_screen_and_pixel_bar_mcp_flow() {
+    let root = temp_root("led-pixels");
+    let mut s = server(root.clone(), false);
+
+    // Pixel bar specs and per-cell colours.
+    let spec = ok(&mut s, "fixture_get_specifications", json!({ "type_id": "generic.pixelbar" }));
+    assert_eq!(spec["data_source"], "estimated");
+    assert_eq!(spec["footprints"][0], 32);
+    let bar = ok(&mut s, "fixture_add", json!({ "type_id": "generic.pixelbar", "name": "Bar 1", "position": [0, 1.2, -2] }))["affected"][0]
+        .clone();
+    ok(&mut s, "fixture_set_patch", json!({ "id": bar, "universe": 1, "address": 1 }));
+    ok(&mut s, "fixture_set_attributes", json!({ "ids": [bar], "dimmer": 1.0, "cell_colors": [[1, 0, 0], [0, 1, 0], [0, 0, 1]] }));
+    let got_bar = ok(&mut s, "scene_get_object", json!({ "id": bar }));
+    assert_eq!(got_bar["kind"]["state"]["cell_colors"].as_array().unwrap().len(), 3);
+    assert_eq!(got_bar["kind"]["state"]["cell_colors"][0], json!([1.0, 0.0, 0.0]));
+
+    // LED screen create, list, update and validation bounds.
+    assert_eq!(call(&mut s, "venue_create_led_screen", json!({ "width": 0, "height": 2, "pixels_x": 16, "pixels_y": 9 }))["isError"], true);
+    assert_eq!(call(&mut s, "venue_create_led_screen", json!({ "width": 4, "height": 2, "pixels_x": 65, "pixels_y": 9 }))["isError"], true);
+    assert_eq!(
+        call(&mut s, "venue_create_led_screen", json!({ "width": 4, "height": 2, "pixels_x": 16, "pixels_y": 37 }))["isError"],
+        true
+    );
+    assert_eq!(
+        call(
+            &mut s,
+            "venue_create_led_screen",
+            json!({ "width": 4, "height": 2, "pixels_x": 16, "pixels_y": 9, "universe": 2, "address": 511 })
+        )["isError"],
+        true
+    );
+    assert_eq!(
+        call(&mut s, "venue_create_led_screen", json!({ "width": 4, "height": 2, "pixels_x": 16, "pixels_y": 9, "address": 1 }))["isError"],
+        true
+    );
+
+    let screen = ok(
+        &mut s,
+        "venue_create_led_screen",
+        json!({ "name": "Upstage LED", "width": 6, "height": 3.375, "pixels_x": 16, "pixels_y": 16, "position": [0, 3.5, -4], "universe": 2, "address": 1 }),
+    )["affected"][0]
+        .clone();
+    let list = ok(&mut s, "scene_list_objects", json!({ "kind": "led_screen" }));
+    assert_eq!(list["total"], 1);
+    assert_eq!(list["objects"][0]["universes"], 2);
+    assert_eq!(ok(&mut s, "project_get_info", json!({}))["counts"]["led_screen"], 1);
+
+    // Update size, resolution and patch through scene_update_object (and reject out-of-bounds update).
+    assert_eq!(
+        call(
+            &mut s,
+            "scene_update_object",
+            json!({ "id": screen, "kind": { "type": "led_screen", "width": 8, "height": 4, "pixels_x": 100, "pixels_y": 10, "patch": null } })
+        )["isError"],
+        true
+    );
+    ok(
+        &mut s,
+        "scene_update_object",
+        json!({ "id": screen, "kind": { "type": "led_screen", "width": 8, "height": 4.5, "pixels_x": 32, "pixels_y": 18, "patch": { "universe": 2, "address": 1 } } }),
+    );
+    let updated = ok(&mut s, "scene_get_object", json!({ "id": screen }));
+    assert_eq!((updated["kind"]["pixels_x"].as_u64(), updated["kind"]["pixels_y"].as_u64()), (Some(32), Some(18)));
+    let u2 = ok(&mut s, "fixture_get_dmx_state", json!({ "universe": 2 }));
+    assert_eq!(u2["led_screens"][0]["first"], 1);
+    assert_eq!(u2["led_screens"][0]["last"], 510);
+
+    // Read-only server refuses creation.
+    let mut ro = server(root.clone(), true);
+    assert_eq!(call(&mut ro, "venue_create_led_screen", json!({ "width": 4, "height": 2, "pixels_x": 8, "pixels_y": 4 }))["isError"], true);
+
+    std::fs::remove_dir_all(root).ok();
+}

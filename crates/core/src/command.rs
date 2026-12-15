@@ -6,9 +6,11 @@ use std::sync::Arc;
 
 use crate::model::ModelMesh;
 
-use crate::dmx::DmxAddress;
+use crate::dmx::{self, DmxAddress};
 use crate::fixtures;
-use crate::scene::{Atmosphere, FixtureState, ObjectId, ObjectKind, Scene, SceneObject, Transform};
+use crate::scene::{
+    Atmosphere, FixtureState, MAX_LED_SCREEN_HEIGHT, MAX_LED_SCREEN_WIDTH, ObjectId, ObjectKind, Scene, SceneObject, Transform,
+};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -153,7 +155,7 @@ fn validate_kind(scene: &Scene, kind: &mut ObjectKind) -> Result<Vec<String>, Co
             if t.mode(f.mode).is_none() {
                 return err(format!("fixture type '{}' has no mode {}", f.type_id, f.mode));
             }
-            let before = f.state;
+            let before = f.state.clone();
             t.clamp_state(&mut f.state);
             if before != f.state {
                 warnings.push(format!("{}: state clamped to the fixture's mechanical/optical limits", t.id));
@@ -170,6 +172,23 @@ fn validate_kind(scene: &Scene, kind: &mut ObjectKind) -> Result<Vec<String>, Co
         ObjectKind::Camera { fov_y_deg } => {
             if !(fov_y_deg.is_finite() && (1.0..=170.0).contains(fov_y_deg)) {
                 return err("camera fov_y_deg must be within 1..170");
+            }
+        }
+        ObjectKind::LedScreen { width, height, pixels_x, pixels_y, patch, pixels } => {
+            pos(*width, "width")?;
+            pos(*height, "height")?;
+            if !(1..=MAX_LED_SCREEN_WIDTH).contains(pixels_x) {
+                return err(format!("pixels_x must be within 1..={MAX_LED_SCREEN_WIDTH}, got {pixels_x}"));
+            }
+            if !(1..=MAX_LED_SCREEN_HEIGHT).contains(pixels_y) {
+                return err(format!("pixels_y must be within 1..={MAX_LED_SCREEN_HEIGHT}, got {pixels_y}"));
+            }
+            if let Some(p) = *patch {
+                dmx::validate_led_screen_patch(p, *pixels_x, *pixels_y)?;
+            }
+            let expected = *pixels_x as usize * *pixels_y as usize * 4;
+            if !pixels.is_empty() && pixels.len() != expected {
+                pixels.clear();
             }
         }
     }
@@ -298,12 +317,22 @@ pub fn apply(scene: &mut Scene, cmd: Command) -> Result<(Command, Outcome), Comm
             (Command::SetFixtureState { id, state: old }, one(id))
         }
         Command::SetPatch { id, patch } => {
-            if let Some(p) = patch {
-                p.validate()?;
-            }
             let o = find_mut(scene, id)?;
-            let ObjectKind::Fixture(f) = &mut o.kind else { return err(format!("object {id} is not a fixture")) };
-            let old = std::mem::replace(&mut f.patch, patch);
+            let old = match &mut o.kind {
+                ObjectKind::Fixture(f) => {
+                    if let Some(p) = patch {
+                        p.validate()?;
+                    }
+                    std::mem::replace(&mut f.patch, patch)
+                }
+                ObjectKind::LedScreen { pixels_x, pixels_y, patch: screen_patch, .. } => {
+                    if let Some(p) = patch {
+                        dmx::validate_led_screen_patch(p, *pixels_x, *pixels_y)?;
+                    }
+                    std::mem::replace(screen_patch, patch)
+                }
+                _ => return err(format!("object {id} cannot be patched")),
+            };
             (Command::SetPatch { id, patch: old }, one(id))
         }
         Command::SetVisible { id, visible } => {
@@ -669,5 +698,36 @@ mod tests {
         assert!(d.scene.get(truss).is_none());
         assert_eq!(d.scene.get(child).unwrap().parent, None);
         assert!(d.scene.get(child).unwrap().transform.position.abs_diff_eq(world_before.position, 1e-4));
+    }
+
+    #[test]
+    fn led_screen_validation_enforces_size_resolution_and_patch_bounds() {
+        let mut d = Document::default();
+        let make = |w, h, px, py, patch| {
+            SceneObject::new(
+                "LED",
+                Transform::default(),
+                ObjectKind::LedScreen { width: w, height: h, pixels_x: px, pixels_y: py, patch, pixels: Vec::new() },
+            )
+        };
+        assert!(d.execute(Command::Insert { object: make(0.0, 2.0, 16, 9, None), index: None }).is_err());
+        assert!(d.execute(Command::Insert { object: make(4.0, -1.0, 16, 9, None), index: None }).is_err());
+        assert!(d.execute(Command::Insert { object: make(4.0, 2.0, 0, 9, None), index: None }).is_err());
+        assert!(d.execute(Command::Insert { object: make(4.0, 2.0, MAX_LED_SCREEN_WIDTH + 1, 9, None), index: None }).is_err());
+        assert!(d.execute(Command::Insert { object: make(4.0, 2.0, 16, MAX_LED_SCREEN_HEIGHT + 1, None), index: None }).is_err());
+        assert!(
+            d.execute(Command::Insert { object: make(4.0, 2.0, 16, 9, Some(DmxAddress { universe: 1, address: 511 })), index: None })
+                .is_err()
+        );
+        let id = d
+            .execute(Command::Insert { object: make(4.0, 2.25, 16, 9, Some(DmxAddress { universe: 1, address: 1 })), index: None })
+            .unwrap()
+            .affected[0];
+        // SetPatch works on LED screens and validates bounds too.
+        assert!(d.execute(Command::SetPatch { id, patch: Some(DmxAddress { universe: 1, address: 512 }) }).is_err());
+        d.execute(Command::SetPatch { id, patch: Some(DmxAddress { universe: 3, address: 1 }) }).unwrap();
+        d.undo().unwrap();
+        let ObjectKind::LedScreen { patch, .. } = d.scene.get(id).unwrap().kind else { unreachable!() };
+        assert_eq!(patch, Some(DmxAddress { universe: 1, address: 1 }));
     }
 }

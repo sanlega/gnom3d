@@ -989,6 +989,9 @@ impl App {
                     fixtures::ColorSystem::FixedCct { kelvin } => format!("Blanco, {kelvin:.0} K"),
                 };
                 row(ui, "Color", color);
+                if t.is_pixel() {
+                    row(ui, "Celdas", format!("{} celdas", t.cell_count()));
+                }
                 row(ui, "Peso", format!("{:.1} kg", t.weight_kg));
                 let modes: Vec<_> = t.modes.iter().map(|m| format!("{} ({} can.)", m.name, m.footprint())).collect();
                 row(ui, "Modos DMX", modes.join(", "));
@@ -1029,8 +1032,10 @@ impl App {
             } else {
                 o.transform.position.x += 1.0;
             }
-            if let ObjectKind::Fixture(f) = &mut o.kind {
-                f.patch = None;
+            match &mut o.kind {
+                ObjectKind::Fixture(f) => f.patch = None,
+                ObjectKind::LedScreen { patch, .. } => *patch = None,
+                _ => {}
             }
             commands.push(Command::Insert { object: o, index: None });
         }
@@ -1674,6 +1679,58 @@ impl App {
                     self.look_through = Some(id);
                 }
             }),
+            ObjectKind::LedScreen { width, height, pixels_x, pixels_y, patch, .. } => {
+                theme::section(ui, "Pantalla LED", true, |ui| {
+                    theme::props(ui, "led-screen", |ui| {
+                        theme::prop(ui, "Ancho", |ui| kind_changed |= self.len_edit(ui, width));
+                        theme::prop(ui, "Alto", |ui| kind_changed |= self.len_edit(ui, height));
+                        theme::prop(ui, "Resolución", |ui| {
+                            kind_changed |=
+                                ui.add(egui::DragValue::new(pixels_x).range(1..=gnom3d_core::MAX_LED_SCREEN_WIDTH).suffix(" px")).changed();
+                            ui.label("×");
+                            kind_changed |= ui
+                                .add(egui::DragValue::new(pixels_y).range(1..=gnom3d_core::MAX_LED_SCREEN_HEIGHT).suffix(" px"))
+                                .changed();
+                        });
+                    });
+                    let total_px = *pixels_x as usize * *pixels_y as usize;
+                    let total_ch = total_px * 3;
+                    let unis_needed = total_px.div_ceil(gnom3d_core::LED_SCREEN_PIXELS_PER_UNIVERSE);
+                    theme::hint(ui, &format!("{total_px} píxeles · {total_ch} canales RGB (170 px/universo, mín. {unis_needed} univ.)."));
+                });
+                theme::section(ui, "DMX", true, |ui| {
+                    let mut p = patch.unwrap_or(DmxAddress { universe: 1, address: 1 });
+                    let mut patched = patch.is_some();
+                    let mut pc = false;
+                    theme::props(ui, "led-screen-dmx", |ui| {
+                        theme::prop(ui, "Dirección", |ui| {
+                            pc |= ui.checkbox(&mut patched, "").on_hover_text("Patcheada").changed();
+                            ui.add_enabled_ui(patched, |ui| {
+                                pc |= ui.add(egui::DragValue::new(&mut p.universe).range(1..=63999).prefix("U ")).changed();
+                                pc |= ui.add(egui::DragValue::new(&mut p.address).range(1..=510).prefix("@ ")).changed();
+                            });
+                        });
+                    });
+                    if pc {
+                        *patch = patched.then_some(p);
+                        kind_changed = true;
+                    }
+                    if let Some(p) = *patch {
+                        let spans = dmx::led_screen_spans(p, *pixels_x, *pixels_y);
+                        if let (Some(&(u0, a0, _)), Some(&(u1, _, a1))) = (spans.first(), spans.last()) {
+                            theme::hint(
+                                ui,
+                                &format!(
+                                    "Ocupa U{u0}.{a0:03}–U{u1}.{a1:03} ({} universos, filas de arriba a abajo, sin partir píxeles).",
+                                    spans.len()
+                                ),
+                            );
+                        }
+                    } else {
+                        theme::hint(ui, "Sin patch DMX: asigna universo y dirección para mostrar contenido desde la consola.");
+                    }
+                });
+            }
         }
         if kind_changed {
             self.exec_gesture(format!("kind{id}"), Command::SetKind { id, kind });
@@ -1826,7 +1883,7 @@ impl App {
     fn set_fixtures(&mut self, ids: &[ObjectId], gesture: Option<&str>, f: impl Fn(&mut FixtureState)) {
         let commands: Vec<_> = ids
             .iter()
-            .filter_map(|&id| self.scene().get(id)?.fixture().map(|fx| (id, fx.state)))
+            .filter_map(|&id| self.scene().get(id)?.fixture().map(|fx| (id, fx.state.clone())))
             .map(|(id, mut state)| {
                 f(&mut state);
                 Command::SetFixtureState { id, state }
@@ -2205,7 +2262,7 @@ impl App {
             }
         });
         let snap = self.input.snapshot();
-        let rig: std::collections::BTreeSet<u16> = self.scene().fixtures().filter_map(|(_, f)| f.patch.map(|p| p.universe)).collect();
+        let rig = dmx::scene_universes(self.scene());
         let universes: std::collections::BTreeSet<u16> = rig.iter().copied().chain(snap.universe_ids()).collect();
         theme::section(ui, "Universos", true, |ui| {
             if universes.is_empty() {
@@ -2269,6 +2326,9 @@ impl App {
                 theme::prop(ui, "Modelo", |ui| ui.add(egui::Label::new(RichText::new(&t.model).color(theme::TEXT)).wrap()));
                 theme::prop(ui, "Tipo", |ui| ui.label(library::category(t.category)));
                 theme::prop(ui, "Salida", |ui| ui.label(format!("{:.0} W · {:.0} lm", t.power_w, t.luminous_flux_lm)));
+                if t.is_pixel() {
+                    theme::prop(ui, "Celdas", |ui| ui.label(format!("{} celdas", t.cell_count())));
+                }
                 theme::prop(ui, "Datos", |ui| {
                     ui.label(RichText::new(library::source_short(t.data_source)).color(theme::MUTED))
                         .on_hover_text(library::source(t.data_source))
@@ -2285,7 +2345,7 @@ impl App {
         if apply_ies {
             self.apply_photometry_dialog();
         }
-        let mut s = f.state;
+        let mut s = f.state.clone();
         let mut changed = false;
         let n = self.fixture_targets().0.len();
         theme::section(ui, "Luz", true, |ui| {
@@ -2331,6 +2391,12 @@ impl App {
                         }
                     }
                 });
+            }
+            if !f.state.cell_colors.is_empty() {
+                theme::hint(
+                    ui,
+                    &format!("Modo píxel: {} celdas con color propio. Elegir un color aquí las iguala.", f.state.cell_colors.len()),
+                );
             }
             if n > 1 {
                 theme::hint(ui, &format!("Los cambios se aplican a los {n} focos seleccionados (solo el valor que tocas)."));
@@ -2380,7 +2446,7 @@ impl App {
         }
         if changed {
             // Only the edited fields are copied, so other fixtures keep their own pan, colour, etc.
-            let old = f.state;
+            let old = f.state.clone();
             let mut ids = self.fixture_targets().0;
             if !ids.contains(&id) {
                 ids = vec![id];
@@ -2397,6 +2463,7 @@ impl App {
                 }
                 if s.color != old.color {
                     x.color = s.color;
+                    x.cell_colors.clear();
                 }
                 if s.zoom_deg != old.zoom_deg {
                     x.zoom_deg = s.zoom_deg;
@@ -2533,21 +2600,48 @@ impl App {
                     ui.end_row();
                     let rows: Vec<_> = self
                         .scene()
-                        .fixtures()
-                        .map(|(o, f)| {
-                            let ty = fixtures::find(&f.type_id).map_or(f.type_id.clone(), |t| t.model.to_owned());
-                            (o.id, o.name.clone(), ty, f.patch, dmx::footprint(f).unwrap_or(0))
+                        .objects
+                        .iter()
+                        .filter_map(|o| match &o.kind {
+                            ObjectKind::Fixture(f) => {
+                                let ty = fixtures::find(&f.type_id).map_or(f.type_id.clone(), |t| t.model.to_owned());
+                                let addr = f.patch.map(|p| p.to_string()).unwrap_or_else(|| "—".into());
+                                Some((o.id, o.name.clone(), ty, f.patch.map(|p| p.universe), addr, dmx::footprint(f).unwrap_or(0) as usize))
+                            }
+                            ObjectKind::LedScreen { pixels_x, pixels_y, patch, .. } => {
+                                let ty = format!("Pantalla LED {pixels_x}×{pixels_y} px");
+                                let addr = match patch {
+                                    Some(p) => {
+                                        let spans = dmx::led_screen_spans(*p, *pixels_x, *pixels_y);
+                                        match (spans.first(), spans.last()) {
+                                            (Some(&(u0, a0, _)), Some(&(u1, _, a1))) if u0 == u1 => format!("{u0}.{a0:03}–{a1:03}"),
+                                            (Some(&(u0, a0, _)), Some(&(u1, _, a1))) => format!("{u0}.{a0:03}–{u1}.{a1:03}"),
+                                            _ => p.to_string(),
+                                        }
+                                    }
+                                    None => "—".into(),
+                                };
+                                Some((
+                                    o.id,
+                                    o.name.clone(),
+                                    ty,
+                                    patch.map(|p| p.universe),
+                                    addr,
+                                    *pixels_x as usize * *pixels_y as usize * 3,
+                                ))
+                            }
+                            _ => None,
                         })
                         .collect();
-                    for (id, name, ty, patch, fp) in rows {
+                    for (id, name, ty, uni, addr, fp) in rows {
                         if ui.selectable_label(self.selection.contains(&id), name).clicked() {
                             self.select(Some(id));
-                            if let Some(p) = patch {
-                                self.monitor_universe = p.universe;
+                            if let Some(u) = uni {
+                                self.monitor_universe = u;
                             }
                         }
                         ui.label(RichText::new(ty).color(theme::MUTED));
-                        ui.label(RichText::new(patch.map(|p| p.to_string()).unwrap_or("—".into())).monospace());
+                        ui.label(RichText::new(addr).monospace());
                         ui.label(RichText::new(fp.to_string()).monospace().color(theme::MUTED));
                         ui.end_row();
                     }
@@ -2567,22 +2661,32 @@ impl App {
                 false => dmx::encode(self.scene()).get(&self.monitor_universe).copied(),
             }
             .unwrap_or([0; 512]);
-            let sel = self
+            let sel_fx = self
                 .primary()
                 .and_then(|id| self.scene().get(id))
                 .and_then(|o| o.fixture())
                 .and_then(|f| Some((f.patch?, dmx::footprint(f)?, fixtures::find(&f.type_id)?.mode(f.mode)?)));
+            let sel_screen = self.primary().and_then(|id| self.scene().get(id)).and_then(|o| match o.kind {
+                ObjectKind::LedScreen { pixels_x, pixels_y, patch: Some(p), .. } => dmx::led_screen_spans(p, pixels_x, pixels_y)
+                    .into_iter()
+                    .find(|&(u, _, _)| u == self.monitor_universe)
+                    .map(|(_, s, e)| (s, e)),
+                _ => None,
+            });
             egui::ScrollArea::vertical().id_salt("monitor").show(ui, |ui| {
                 egui::Grid::new("dmx").spacing([2.0, 2.0]).show(ui, |ui| {
                     for (i, v) in values.iter().enumerate() {
                         let ch = i as u16 + 1;
-                        let owned =
-                            sel.is_some_and(|(p, n, _)| p.universe == self.monitor_universe && ch >= p.address && ch < p.address + n);
-                        let hover = match sel {
-                            Some((p, _, m)) if owned => match channel_label_at(m, (ch - p.address) as usize) {
+                        let owned_fx =
+                            sel_fx.is_some_and(|(p, n, _)| p.universe == self.monitor_universe && ch >= p.address && ch < p.address + n);
+                        let owned_screen = sel_screen.is_some_and(|(s, e)| ch >= s && ch <= e);
+                        let owned = owned_fx || owned_screen;
+                        let hover = match sel_fx {
+                            Some((p, _, m)) if owned_fx => match channel_label_at(m, (ch - p.address) as usize) {
                                 Some(name) => format!("Canal {ch} · {name}"),
                                 None => format!("Canal {ch}"),
                             },
+                            _ if owned_screen => format!("Canal {ch} · Pantalla LED"),
                             _ => format!("Canal {ch}"),
                         };
                         let level = *v as f32 / 255.0;
@@ -2901,7 +3005,7 @@ impl App {
         let mut view_scene = self.scene().clone();
         let mut live = false;
         if let Some(Ok(rx)) = &self.input.sacn
-            && let Err(e) = rx.join(self.scene().fixtures().filter_map(|(_, f)| f.patch.map(|p| p.universe)))
+            && let Err(e) = rx.join(dmx::scene_universes(self.scene()))
         {
             self.status = format!("Aviso: sACN no puede unirse al multicast: {e}");
         }
@@ -3219,41 +3323,46 @@ fn kind_names(label: &str) -> (&'static str, &'static str) {
         "model" => ("Modelo", "Modelos"),
         "steps" => ("Escalones", "Escalones"),
         "camera" => ("Cámara", "Cámaras"),
+        "led_screen" => ("Pantalla LED", "Pantallas LED"),
         _ => ("Objeto", "Objetos"),
     }
 }
 
-fn attribute_name(a: &Attribute) -> &'static str {
+fn attribute_label(a: &Attribute) -> String {
     match a {
-        Attribute::Pan => "Pan",
-        Attribute::Tilt => "Tilt",
-        Attribute::Dimmer => "Dimmer",
-        Attribute::Shutter => "Obturador",
-        Attribute::Red => "Rojo",
-        Attribute::Green => "Verde",
-        Attribute::Blue => "Azul",
-        Attribute::White => "Blanco",
-        Attribute::Cyan => "Cian",
-        Attribute::Magenta => "Magenta",
-        Attribute::Yellow => "Amarillo",
-        Attribute::Cto => "CTO",
-        Attribute::ColorWheel { .. } => "Rueda de color",
-        Attribute::Zoom => "Zoom",
-        Attribute::Iris => "Iris",
-        Attribute::Frost => "Frost",
-        Attribute::Gobo => "Gobo",
-        Attribute::GoboRotation => "Giro gobo",
-        Attribute::Prism => "Prisma",
-        Attribute::Other => "Otro",
+        Attribute::Pan => "Pan".into(),
+        Attribute::Tilt => "Tilt".into(),
+        Attribute::Dimmer => "Dimmer".into(),
+        Attribute::Shutter => "Obturador".into(),
+        Attribute::Red => "Rojo".into(),
+        Attribute::Green => "Verde".into(),
+        Attribute::Blue => "Azul".into(),
+        Attribute::White => "Blanco".into(),
+        Attribute::Cyan => "Cian".into(),
+        Attribute::Magenta => "Magenta".into(),
+        Attribute::Yellow => "Amarillo".into(),
+        Attribute::Cto => "CTO".into(),
+        Attribute::ColorWheel { .. } => "Rueda de color".into(),
+        Attribute::Zoom => "Zoom".into(),
+        Attribute::Iris => "Iris".into(),
+        Attribute::Frost => "Frost".into(),
+        Attribute::Gobo => "Gobo".into(),
+        Attribute::GoboRotation => "Giro gobo".into(),
+        Attribute::Prism => "Prisma".into(),
+        Attribute::CellRed { cell } => format!("C{} Rojo", cell + 1),
+        Attribute::CellGreen { cell } => format!("C{} Verde", cell + 1),
+        Attribute::CellBlue { cell } => format!("C{} Azul", cell + 1),
+        Attribute::CellWhite { cell } => format!("C{} Blanco", cell + 1),
+        Attribute::Other => "Otro".into(),
     }
 }
 
 fn channel_label_at(m: &fixtures::DmxMode, offset: usize) -> Option<String> {
     let mut pos = 0usize;
     for c in &m.channels {
-        let name = attribute_name(&c.attribute);
+        let name = attribute_label(&c.attribute);
         if offset == pos {
-            return Some(name.to_owned());
+            return Some(name);
         }
         if c.fine && offset == pos + 1 {
             return Some(format!("{name} (fino)"));
@@ -3264,10 +3373,18 @@ fn channel_label_at(m: &fixtures::DmxMode, offset: usize) -> Option<String> {
 }
 
 fn mode_channels_summary(m: &fixtures::DmxMode) -> String {
+    let cell_max = m.channels.iter().filter_map(|c| c.attribute.cell_index()).max();
+    if let Some(last_cell) = cell_max {
+        let has_w = m.channels.iter().any(|c| matches!(c.attribute, Attribute::CellWhite { .. }));
+        let has_dim = m.channels.iter().any(|c| c.attribute == Attribute::Dimmer);
+        let prefix = if has_dim { "1 Dimmer · " } else { "" };
+        let kind = if has_w { "RGBW" } else { "RGB" };
+        return format!("{prefix}{} celdas {kind} ({} canales)", last_cell + 1, m.footprint());
+    }
     let mut out = Vec::with_capacity(m.channels.len());
     let mut ch = 1usize;
     for c in &m.channels {
-        let name = attribute_name(&c.attribute);
+        let name = attribute_label(&c.attribute);
         if c.fine {
             out.push(format!("{ch}–{} {name}", ch + 1));
             ch += 2;

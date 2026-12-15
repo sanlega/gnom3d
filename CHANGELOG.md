@@ -10,6 +10,21 @@
   con selector de origen (`Art-Net` por defecto, `MIDI`, `LTC` y `Ninguno`), lista de puertos MIDI /
   entradas de audio (solo se abren al elegir un dispositivo), lectura actual y avisos claros si no hay
   dispositivos o permisos. Las grabaciones `.g3drec` siguen guardando solo DMX (no timecode).
+- Focos multipíxel (Fase 3): soporte para luminarias con `N` celdas RGB/RGBW direccionables por
+  separado (`CellRed`/`CellGreen`/`CellBlue`/`CellWhite`, con límite de validación de 128 celdas y
+  `cell_colors` con `serde(default)` compatible con `.g3d` previos). Nuevo tipo genérico estimado
+  `LED Pixel Bar RGBW 1 m (8 cells)` (`generic.pixelbar`, modos de 32, 33 y 5 canales) y modos
+  píxel de 36 y 37 canales en `LED Batten RGB 1 m (12 cells)` (`generic.ledbar`). Cada celda se
+  dibuja como segmento emisivo propio y emite su propia luz conservando el flujo total (agrupando a
+  16 emisores si un tipo importado supera las 16 celdas).
+- Pantalla LED DMX (Fase 7): nuevo objeto de escena `led_screen` con ancho/alto en metros y rejilla
+  de píxeles acotada (hasta `64×36`). Recibe RGB por píxel en orden de filas a partir de su
+  dirección DMX, saltando automáticamente a universos consecutivos (`170` píxeles por universo sin
+  partir píxeles, canales 511–512 libres). Se dibuja como plano emisivo texturizado sobre carcasa
+  oscura, subiendo la textura RGBA8 sRGB a la GPU solo cuando cambian los píxeles. Integrada en los
+  botones de añadir y la Biblioteca, el inspector (tamaño, resolución y patch), el panel Patch, la
+  detección de conflictos, informes (`gnom3d-reports`), `gnom3d-cli artnet-test` y MCP
+  (`venue_create_led_screen`, `scene_create_object`/`scene_update_object`, 42 herramientas).
 - Color sustractivo y ruedas de color: nuevos atributos `Cyan`, `Magenta`, `Yellow`, `Cto` (mezcla
   lineal hacia blanco cálido ~3200 K) y `ColorWheel` (ranuras discretas validadas por rango DMX y
   color sRGB lineal, sin colores partidos ni giro continuo). Dos nuevos tipos genéricos estimados en

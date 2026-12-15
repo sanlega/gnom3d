@@ -73,8 +73,14 @@ impl Transform {
     }
 }
 
+/// Maximum pixel grid dimensions of a DMX-driven LED screen (untrusted data & bandwidth bound).
+pub const MAX_LED_SCREEN_WIDTH: u16 = 64;
+pub const MAX_LED_SCREEN_HEIGHT: u16 = 36;
+/// Whole RGB pixels packed per 512-channel DMX universe (`512 / 3 = 170`; channels 511–512 unused).
+pub const LED_SCREEN_PIXELS_PER_UNIVERSE: usize = 512 / 3;
+
 /// Live, controllable state of a luminaire. Values are always inside the type's mechanical range.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FixtureState {
     pub pan_deg: f32,
@@ -100,6 +106,10 @@ pub struct FixtureState {
     pub prism: bool,
     /// Prism rotation in revolutions per minute.
     pub prism_rpm: f32,
+    /// Per-cell linear RGB colours (0..1) for multi-cell pixel fixtures. Empty means every cell
+    /// uses `color` (single-cell mode).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cell_colors: Vec<[f32; 3]>,
 }
 
 impl Default for FixtureState {
@@ -118,6 +128,7 @@ impl Default for FixtureState {
             gobo_rpm: 0.0,
             prism: false,
             prism_rpm: 0.0,
+            cell_colors: Vec::new(),
         }
     }
 }
@@ -170,6 +181,20 @@ pub enum ObjectKind {
     Camera {
         fov_y_deg: f32,
     },
+    /// DMX-driven LED video wall centred on the origin, facing local +Z (towards the audience),
+    /// with a thin dark cabinet behind it. Pixels are RGB in row-major order (top-left to
+    /// bottom-right), spanning consecutive DMX universes from `patch` (`170` pixels per universe).
+    LedScreen {
+        width: f32,
+        height: f32,
+        pixels_x: u16,
+        pixels_y: u16,
+        #[serde(default)]
+        patch: Option<DmxAddress>,
+        /// Live RGBA8 pixels (sRGB, row-major top-to-bottom), decoded from DMX; not persisted.
+        #[serde(skip)]
+        pixels: Vec<u8>,
+    },
 }
 
 impl ObjectKind {
@@ -182,6 +207,7 @@ impl ObjectKind {
             ObjectKind::Model { .. } => "model",
             ObjectKind::Steps { .. } => "steps",
             ObjectKind::Camera { .. } => "camera",
+            ObjectKind::LedScreen { .. } => "led_screen",
         }
     }
 }

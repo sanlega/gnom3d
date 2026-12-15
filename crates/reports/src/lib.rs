@@ -27,6 +27,7 @@ pub enum EquipmentKind {
     Fixture,
     Stage,
     Truss,
+    LedScreen,
     Block,
     Steps,
     Model,
@@ -39,6 +40,7 @@ impl EquipmentKind {
             EquipmentKind::Fixture => "Luminaria",
             EquipmentKind::Stage => "Escenario",
             EquipmentKind::Truss => "Truss",
+            EquipmentKind::LedScreen => "Pantalla LED",
             EquipmentKind::Block => "Muro / bloque",
             EquipmentKind::Steps => "Escalera / grada",
             EquipmentKind::Model => "Modelo 3D",
@@ -120,8 +122,16 @@ pub fn equipment(scene: &Scene) -> Vec<EquipmentLine> {
         depth: f32,
         height: f32,
     }
+    struct ScreenGroup {
+        count: usize,
+        width: f32,
+        height: f32,
+        pixels_x: u16,
+        pixels_y: u16,
+    }
     let mut fixture_counts: BTreeMap<&str, usize> = BTreeMap::new();
     let mut stages: BTreeMap<[i32; 3], StageGroup> = BTreeMap::new();
+    let mut screens: BTreeMap<[i32; 4], ScreenGroup> = BTreeMap::new();
     let mut truss_count = 0usize;
     let mut truss_length = 0.0f32;
     let mut block_count = 0usize;
@@ -142,6 +152,17 @@ pub fn equipment(scene: &Scene) -> Vec<EquipmentLine> {
             ObjectKind::Truss { length } => {
                 truss_count += 1;
                 truss_length += *length;
+            }
+            ObjectKind::LedScreen { width, height, pixels_x, pixels_y, .. } => {
+                let key = [(width * 1000.0).round() as i32, (height * 1000.0).round() as i32, *pixels_x as i32, *pixels_y as i32];
+                let entry = screens.entry(key).or_insert(ScreenGroup {
+                    count: 0,
+                    width: *width,
+                    height: *height,
+                    pixels_x: *pixels_x,
+                    pixels_y: *pixels_y,
+                });
+                entry.count += 1;
             }
             ObjectKind::Block { .. } => block_count += 1,
             ObjectKind::Steps { .. } => steps_count += 1,
@@ -202,6 +223,20 @@ pub fn equipment(scene: &Scene) -> Vec<EquipmentLine> {
             model: format!("Truss ({} m totales)", fmt_num(truss_length)),
             manufacturer: None,
             total_length_m: Some(truss_length),
+            total_power_w: None,
+            total_weight_kg: None,
+            estimated: false,
+        });
+    }
+
+    for g in screens.into_values() {
+        out.push(EquipmentLine {
+            kind: EquipmentKind::LedScreen,
+            type_id: None,
+            count: g.count,
+            model: format!("Pantalla LED {} × {} m ({}×{} px)", fmt_num(g.width), fmt_num(g.height), g.pixels_x, g.pixels_y),
+            manufacturer: None,
+            total_length_m: None,
             total_power_w: None,
             total_weight_kg: None,
             estimated: false,
@@ -333,6 +368,7 @@ fn is_structure(kind: &ObjectKind) -> bool {
             | ObjectKind::Block { .. }
             | ObjectKind::Steps { .. }
             | ObjectKind::Model { .. }
+            | ObjectKind::LedScreen { .. }
     )
 }
 
@@ -404,7 +440,7 @@ pub fn checks(scene: &Scene) -> Vec<Check> {
     let mut total_power_w = 0.0f32;
     let mut any_estimated = false;
     let mut unpatched: Vec<(ObjectId, String)> = Vec::new();
-    let mut universes: BTreeSet<u16> = BTreeSet::new();
+    let mut universes: BTreeSet<u16> = dmx::scene_universes(scene);
 
     for (obj, f) in scene.fixtures() {
         if let Some(p) = f.patch {
@@ -713,6 +749,24 @@ mod tests {
             );
             bar.id = scene.alloc_id();
             scene.objects.push(bar);
+
+            let mut wall = SceneObject::new(
+                "Pantalla fondo",
+                Transform::at(Vec3::new(0.0, 3.0, -4.0)),
+                ObjectKind::LedScreen {
+                    width: 6.0,
+                    height: 3.0,
+                    pixels_x: 16,
+                    pixels_y: 9,
+                    patch: Some(DmxAddress { universe: 3, address: 1 }),
+                    pixels: Vec::new(),
+                },
+            );
+            wall.id = scene.alloc_id();
+            scene.objects.push(wall);
+
+            let equip = equipment(&scene);
+            assert!(equip.iter().any(|l| l.kind == EquipmentKind::LedScreen && l.model.contains("16×9 px")));
 
             let svg = plot_svg(&scene);
             assert_svg_balanced(&svg);

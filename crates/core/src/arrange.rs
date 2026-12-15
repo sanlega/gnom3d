@@ -102,8 +102,10 @@ pub fn array(scene: &Scene, ids: &[ObjectId], count: usize, offset: Vec3, rotate
                 o.transform.position = center + q * (src.transform.position - center) + offset * k as f32;
                 o.transform.rotation_deg.y += rotate_deg * k as f32;
             }
-            if let ObjectKind::Fixture(f) = &mut o.kind {
-                f.patch = None;
+            match &mut o.kind {
+                ObjectKind::Fixture(f) => f.patch = None,
+                ObjectKind::LedScreen { patch, .. } => *patch = None,
+                _ => {}
             }
             cmds.push(Command::Insert { object: o, index: None });
         }
