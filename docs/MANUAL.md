@@ -328,6 +328,16 @@ Los tipos importados se guardan embebidos dentro del proyecto `.g3d` para que el
 - **Estos canales no desplazan el patch:** conservan su posición dentro del footprint del modo DMX para que las direcciones coincidan con la consola, y GNOM3D avisa de qué atributos no se simulan al importar (también figuran en las notas de la ficha del foco).
 - No se importan las mallas 3D (`<Models>`) ni los espectros ni las imágenes de ruedas del GDTF: el cuerpo 3D y las velocidades de pan/tilt se toman del tipo genérico más parecido (spot, beam, wash, barra LED o PAR). Si el GDTF omite flujo, potencia, peso o ángulo de haz, se rellenan con estimaciones del tipo genérico y el aparato queda etiquetado como **Estimados**; si el GDTF aporta esos datos, queda como **Fabricante**.
 
+### Haz medido (IES/LDT)
+
+Sin datos medidos, el haz de cada foco sigue una curva genérica. Con el archivo fotométrico del fabricante (`.ies` IESNA LM-63, tipo C, `TILT=NONE`, o `.ldt` EULUMDAT), GNOM3D dibuja y calcula el haz real:
+
+- **Escritorio:** selecciona los focos y pulsa **Aplicar fotometría IES/LDT…** en la sección «Foco» del inspector. La fila «Haz» pasa de «analítico» a «medido (IES/LDT)».
+- **CLI:** `gnom3d-cli apply-ies show.g3d haz.ies [--type TYPE_ID]` (sin `--type`, a todos los focos).
+- **MCP:** `fixture_apply_photometry` con `ids` y `path`.
+
+Cada tipo de foco afectado se copia en un tipo derivado (`<tipo>+<archivo>`) con la forma del haz y los lúmenes medidos; ese tipo se guarda dentro del `.g3d`. Zoom, frost e iris escalan el haz medido igual que el genérico. Se puede deshacer.
+
 ---
 
 ## 8. Intercambio (MVR)
@@ -366,6 +376,8 @@ La herramienta de línea de órdenes genera documentación de producción direct
 ```sh
 gnom3d-cli report show.g3d salida_informes
 ```
+
+Desde un agente MCP: `report_get` devuelve el rider, la hoja de patch, el plano o las comprobaciones, y `report_export` los escribe dentro de la raíz (`.md`, `.csv` o `.svg`).
 
 Crea la carpeta de salida si no existe y escribe tres archivos:
 
@@ -419,7 +431,7 @@ GNOM3D incluye un servidor Model Context Protocol (`gnom3d-mcp`) que permite a c
 - **Red HTTP:** por defecto solo acepta direcciones loopback (`127.*`, `localhost:*`, `[::1]:*`); escuchar en otra dirección exige `--token` (`Authorization: Bearer <token>`). Valida la cabecera `Origin` permitiendo solo orígenes locales.
 - **Sin salida física ni ejecución de órdenes:** no existe ninguna herramienta para ejecutar comandos del sistema ni para emitir DMX a equipos reales. El texto contenido en archivos importados se declara como dato, nunca como instrucción.
 
-### Herramientas disponibles (37)
+### Herramientas disponibles (40)
 
 | Grupo | Herramientas (`tools.rs`) | Para qué sirven |
 | --- | --- | --- |
@@ -428,7 +440,8 @@ GNOM3D incluye un servidor Model Context Protocol (`gnom3d-mcp`) que permite a c
 | Transacciones | `transaction_begin`, `transaction_diff`, `transaction_commit`, `transaction_rollback` | Agrupar varios pasos, inspeccionar qué cambió y confirmar o revertir todo el bloque. |
 | Recinto | `venue_create_stage`, `venue_create_truss` | Crear un escenario rectangular o un truss recto genérico. |
 | Focos, luz y DMX | `fixture_search_library`, `fixture_get_specifications`, `fixture_add`, `fixture_set_attributes`, `fixture_set_patch`, `fixture_auto_patch`, `fixture_get_dmx_state`, `lighting_calculate_illuminance`, `atmosphere_set` | Buscar y consultar la biblioteca, añadir/colgar focos, ajustar luz y óptica, patchear, leer canales DMX, calcular lux en puntos y configurar haze. |
-| Importar y exportar | `fixture_type_import_gdtf`, `scene_import_mvr`, `project_export_mvr`, `scene_import_model` | Importar focos `.gdtf`, importar/exportar escenas `.mvr` e importar modelos `.glb` dentro de la raíz. |
+| Informes | `report_get`, `report_export` | Rider, hoja de patch, plano en planta y comprobaciones; exportarlos dentro de la raíz. |
+| Importar y exportar | `fixture_type_import_gdtf`, `fixture_apply_photometry`, `scene_import_mvr`, `project_export_mvr`, `scene_import_model` | Importar focos `.gdtf`, importar/exportar escenas `.mvr` e importar modelos `.glb` dentro de la raíz. |
 | Cámaras y render | `camera_create`, `render_capture_view` | Crear cámaras en escena y capturar vistas renderizadas en PNG (devueltas al cliente y opcionalmente guardadas). |
 
 Además expone 6 recursos de solo lectura (`gnom3d://project/current`, `gnom3d://scene/objects`, `gnom3d://fixtures/library`, `gnom3d://dmx/universes`, `gnom3d://reports/validation`, `gnom3d://system/capabilities`) y el prompt guiado `design_stage`.
@@ -537,7 +550,7 @@ Según `FEATURES.md` y `ROADMAP.md`, estas capacidades aún no están disponible
 
 - **Óptica y color:** CMY/CTO, rueda de color, gobos de imagen (atlas vía GDTF), aparatos multipíxel (la barra LED genérica se simula como una sola fuente) y niebla de densidad variable o volúmenes locales.
 - **Focos GDTF:** aún no se simulan obturador, gobos ni prisma por tablas de funciones ni se exporta GDTF.
-- **Fotometría y render:** los perfiles medidos IES/LDT cuentan con lector en el núcleo pero aún no se asignan a focos desde la aplicación; el sombreado de superficies es Lambert + Blinn-Phong sin IBL ni texturas en `.glb`; solo las primeras 48 luces en orden de escena proyectan sombras y ocluyen haces en la niebla; el cálculo de lux es directo sin oclusión; sin light culling clustered.
+- **Fotometría y render:** el haz medido IES/LDT usa el perfil axial medio (sin asimetrías horizontales); el sombreado de superficies es Lambert + Blinn-Phong sin IBL ni texturas en `.glb`; solo las primeras 48 luces en orden de escena proyectan sombras y ocluyen haces en la niebla; el cálculo de lux es directo sin oclusión; sin light culling clustered.
 - **Intercambio y 3D:** MVR no lee ni escribe geometría 3D (los trusses importan con 4 m y escenarios/bloques como cubos de 1 m); en modelos 3D solo se importa `.glb` (sin OBJ, FBX ni STEP).
 - **Editor:** sin capas ni jerarquías de grupos con padre, y sin piezas de esquina o unión para truss.
 - **Red y sincronía:** RDM, OSC, MIDI y timecode MIDI/LTC están planificados; sACN multicast solo se une en la interfaz de red por defecto y falta validarlo con consola física; no hay configuración ni descubrimiento integrado de nodos DMX-GNOME.
