@@ -11,10 +11,11 @@ no es una consola. Funciona 100 % en local; la IA (vía MCP) es opcional.
 
 ## Qué hace hoy
 
-- Editor 3D nativo (`gnom3d`): escenarios, truss, escaleras, gradas, paredes, luminarias, modelos
-  GLB y cámaras; selección múltiple y por rectángulo, gizmos mover/rotar, medición, alinear,
-  distribuir, arrays lineales y circulares, ajuste manual de focos (también en grupo), edición numérica en m/cm/mm/ft/in,
-  deshacer/rehacer, autoguardado con recuperación, vistas Persp/Top/Front/Side, perfiles gráficos.
+- Editor 3D nativo (`gnom3d`): escenarios, truss, escaleras, gradas, paredes, pantallas LED DMX,
+  luminarias (incluidas barras multipíxel), modelos GLB y cámaras; selección múltiple y por
+  rectángulo, gizmos mover/rotar, medición, alinear, distribuir, arrays lineales y circulares,
+  ajuste manual de focos (también en grupo), edición numérica en m/cm/mm/ft/in, deshacer/rehacer,
+  autoguardado con recuperación, vistas Persp/Top/Front/Side, perfiles gráficos.
 - Motor GNOM3D Engine (wgpu): forward HDR, haces volumétricos (single scattering, Beer-Lambert,
   Henyey-Greenstein) por intersección analítica rayo-cono, tone mapping ACES.
 - Fotometría: candelas derivadas del flujo (lm) conservando lúmenes al hacer zoom, ley del inverso
@@ -22,7 +23,7 @@ no es una consola. Funciona 100 % en local; la IA (vía MCP) es opcional.
 - Patch DMX: universos, auto-patch, detección de solapes, monitor DMX, mapeo DMX ↔ atributos
   (16 bit pan/tilt). Entrada Art-Net y sACN (E1.31, multicast y unicast, prioridades) activa al
   arrancar, espacio «En vivo» con el estado de cada universo y dispositivo virtual de prueba.
-- Servidor MCP (`gnom3d-mcp`, stdio y HTTP) con 41 herramientas, recursos `gnom3d://`,
+- Servidor MCP (`gnom3d-mcp`, stdio y HTTP) con 42 herramientas, recursos `gnom3d://`,
   transacciones y captura de imagen. Integrado también en la app de escritorio.
 - Proyectos `.g3d` (JSON versionado, guardado atómico con `.bak`).
 
