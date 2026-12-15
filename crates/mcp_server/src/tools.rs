@@ -773,8 +773,9 @@ fn run(s: &mut Server, name: &str, a: &Value) -> ToolResult {
             let targets: Vec<ObjectId> =
                 if opt(a, "all")?.unwrap_or(false) { s.session.doc.scene.fixtures().map(|(o, _)| o.id).collect() } else { req(a, "ids")? };
             let (pan, tilt, dim): (Option<f32>, Option<f32>, Option<f32>) = (opt(a, "pan_deg")?, opt(a, "tilt_deg")?, opt(a, "dimmer")?);
-            let (color, cell_colors, zoom, shutter): (Option<[f32; 3]>, Option<Vec<[f32; 3]>>, Option<f32>, Option<bool>) =
-                (opt(a, "color")?, opt(a, "cell_colors")?, opt(a, "zoom_deg")?, opt(a, "shutter_open")?);
+            let (color, zoom, shutter): (Option<[f32; 3]>, Option<f32>, Option<bool>) =
+                (opt(a, "color")?, opt(a, "zoom_deg")?, opt(a, "shutter_open")?);
+            let cell_colors: Option<Vec<[f32; 3]>> = opt(a, "cell_colors")?;
             let (strobe, iris, frost, gobo): (Option<f32>, Option<f32>, Option<f32>, Option<u8>) =
                 (opt(a, "strobe_hz")?, opt(a, "iris")?, opt(a, "frost")?, opt(a, "gobo")?);
             let (gobo_rpm, prism, prism_rpm): (Option<f32>, Option<bool>, Option<f32>) =

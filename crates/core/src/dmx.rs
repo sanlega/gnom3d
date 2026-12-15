@@ -554,7 +554,7 @@ pub fn decode_into(scene: &mut Scene, universes: &Universes) {
                 }
                 if pixels.len() != total * 4 {
                     pixels.resize(total * 4, 0);
-                    for px in pixels.chunks_exact_mut(4) {
+                    for px in pixels.as_chunks_mut::<4>().0 {
                         px[3] = 255;
                     }
                 }

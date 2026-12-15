@@ -304,8 +304,8 @@ fn artnet_test(args: &[String]) -> Result<(), String> {
                         for x in 0..w {
                             let u = x as f32 / w.max(1) as f32;
                             let v = y as f32 / h.max(1) as f32;
-                            let wave = (u * 6.283 + t * 2.0).sin() + (v * 4.5 - t * 1.4).cos();
-                            let hue = u * 6.283 + v * 2.2 + t * 1.5;
+                            let wave = (u * std::f32::consts::TAU + t * 2.0).sin() + (v * 4.5 - t * 1.4).cos();
+                            let hue = u * std::f32::consts::TAU + v * 2.2 + t * 1.5;
                             let glow = (0.65 + 0.35 * (wave * 0.5)).clamp(0.15, 1.0);
                             let idx = (y * w + x) * 4;
                             pixels[idx] = ((0.5 + 0.5 * hue.sin()) * glow * 255.0) as u8;
