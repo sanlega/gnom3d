@@ -92,12 +92,39 @@ impl UniverseSource {
     }
 }
 
+/// How sources of equal priority on one universe combine (same choices as the DMX-GNOME node).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Merge {
+    /// Highest value per channel wins.
+    #[default]
+    Htp,
+    /// Per channel, the source that changed it last wins.
+    Ltp,
+}
+
+/// Most senders kept per universe; more are ignored (the network is untrusted input).
+pub const MAX_SOURCES_PER_UNIVERSE: usize = 8;
+
+#[derive(Debug, Clone)]
+struct Frame {
+    info: UniverseSource,
+    data: [u8; 512],
+    /// Per channel: input tick of the last change (LTP).
+    changed: [u64; 512],
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct InputState {
+    /// Merged levels. They are kept when every source stops (hold the last look, like the
+    /// DMX-GNOME node) until [`InputState::clear`].
     pub universes: Universes,
-    pub sources: BTreeMap<u16, UniverseSource>,
+    pub merge: Merge,
     pub packets: u64,
     pub last_packet: Option<Instant>,
+    /// Senders ignored because a universe already had `MAX_SOURCES_PER_UNIVERSE`.
+    pub dropped: u64,
+    frames: BTreeMap<u16, Vec<Frame>>,
+    tick: u64,
 }
 
 impl InputState {
@@ -106,30 +133,83 @@ impl InputState {
         self.last_packet.is_some_and(|t| t.elapsed() < Duration::from_secs(3))
     }
 
-    /// Apply one received DMX frame. The highest priority live source owns a universe; among equal
-    /// priorities the newest packet wins.
-    /// shortcut: no HTP/LTP merge of equal-priority sources; add it when two desks must share a universe.
-    pub fn accept(&mut self, universe: u16, data: &[u8], src: UniverseSource) -> bool {
-        if let Some(cur) = self.sources.get(&universe)
-            && cur.is_live()
-            && src.priority < cur.priority
-        {
-            return false;
-        }
-        let uni = self.universes.entry(universe).or_insert([0; 512]);
-        let n = data.len().min(512);
-        uni[..n].copy_from_slice(&data[..n]);
-        let packets = self.sources.get(&universe).filter(|c| c.from == src.from).map_or(0, |c| c.packets) + 1;
-        self.last_packet = Some(src.last);
-        self.sources.insert(universe, UniverseSource { packets, ..src });
-        self.packets += 1;
-        true
+    /// Every sender seen on `universe`, contributing ones first.
+    pub fn sources(&self, universe: u16) -> Vec<&UniverseSource> {
+        let mut v: Vec<_> = self.frames.get(&universe).into_iter().flatten().map(|f| &f.info).collect();
+        let top = Self::top_priority(self.frames.get(&universe));
+        v.sort_by_key(|s| std::cmp::Reverse((s.is_live() && Some(s.priority) == top, s.last)));
+        v
     }
 
-    /// A source said it stopped (sACN stream terminated): it no longer owns the universe.
+    /// Universes that ever received data.
+    pub fn universe_ids(&self) -> impl Iterator<Item = u16> + '_ {
+        self.frames.keys().copied()
+    }
+
+    /// Forget everything received: the scene goes back to its own state.
+    pub fn clear(&mut self) {
+        let merge = self.merge;
+        *self = Self { merge, ..Default::default() };
+    }
+
+    fn top_priority(frames: Option<&Vec<Frame>>) -> Option<u8> {
+        frames?.iter().filter(|f| f.info.is_live()).map(|f| f.info.priority).max()
+    }
+
+    /// Apply one received DMX frame. Only the highest priority live sources count; equal
+    /// priorities combine by `merge`. Returns whether this source contributes.
+    pub fn accept(&mut self, universe: u16, data: &[u8], src: UniverseSource) -> bool {
+        self.tick += 1;
+        let tick = self.tick;
+        let frames = self.frames.entry(universe).or_default();
+        let n = data.len().min(512);
+        match frames.iter_mut().find(|f| f.info.from == src.from && f.info.protocol == src.protocol) {
+            Some(f) => {
+                for (i, &v) in data[..n].iter().enumerate() {
+                    if f.data[i] != v {
+                        f.data[i] = v;
+                        f.changed[i] = tick;
+                    }
+                }
+                f.info = UniverseSource { packets: f.info.packets + 1, ..src };
+            }
+            None => {
+                // A silent sender gives its place to a new one before anyone is dropped.
+                frames.retain(|f| f.info.is_live());
+                if frames.len() >= MAX_SOURCES_PER_UNIVERSE {
+                    self.dropped += 1;
+                    return false;
+                }
+                let mut d = [0; 512];
+                d[..n].copy_from_slice(&data[..n]);
+                frames.push(Frame { info: UniverseSource { packets: 1, ..src }, data: d, changed: [tick; 512] });
+            }
+        }
+        self.packets += 1;
+        self.last_packet = Some(Instant::now());
+        let contributes = Self::top_priority(self.frames.get(&universe)) == Some(src.priority);
+        self.remix(universe);
+        contributes
+    }
+
+    fn remix(&mut self, universe: u16) {
+        let Some(frames) = self.frames.get(&universe) else { return };
+        let Some(top) = Self::top_priority(Some(frames)) else { return };
+        let live: Vec<&Frame> = frames.iter().filter(|f| f.info.is_live() && f.info.priority == top).collect();
+        let out = self.universes.entry(universe).or_insert([0; 512]);
+        for (ch, slot) in out.iter_mut().enumerate() {
+            *slot = match self.merge {
+                Merge::Htp => live.iter().map(|f| f.data[ch]).max().unwrap_or(0),
+                Merge::Ltp => live.iter().max_by_key(|f| (f.changed[ch], f.info.last)).map_or(0, |f| f.data[ch]),
+            };
+        }
+    }
+
+    /// A source said it stopped (sACN stream terminated): it leaves the mix at once.
     fn release(&mut self, universe: u16, from: SocketAddr) {
-        if self.sources.get(&universe).is_some_and(|c| c.from == from) {
-            self.sources.remove(&universe);
+        if let Some(frames) = self.frames.get_mut(&universe) {
+            frames.retain(|f| f.info.from != from);
+            self.remix(universe);
         }
     }
 }
@@ -245,37 +325,64 @@ mod tests {
         tx.send_to(&sacn::encode(7, 100, 1, "desk", false, &[0, 128, 255]), rx.local_addr).unwrap();
         let s = wait_for(&state, 1);
         assert_eq!(s.universes[&7][..3], [0, 128, 255], "sACN universe 7 is GNOM3D universe 7");
-        assert_eq!(s.sources[&7].name, "desk");
-        assert_eq!(s.sources[&7].protocol, Protocol::Sacn);
+        assert_eq!(s.sources(7)[0].name, "desk");
+        assert_eq!(s.sources(7)[0].protocol, Protocol::Sacn);
         tx.send_to(&sacn::encode(7, 100, 2, "desk", true, &[0; 3]), rx.local_addr).unwrap();
         let t = Instant::now();
-        while state.lock().unwrap().sources.contains_key(&7) && t.elapsed() < Duration::from_secs(2) {
+        while !state.lock().unwrap().sources(7).is_empty() && t.elapsed() < Duration::from_secs(2) {
             std::thread::sleep(Duration::from_millis(10));
         }
         let s = state.lock().unwrap().clone();
-        assert!(!s.sources.contains_key(&7), "terminated stream releases the universe");
+        assert!(s.sources(7).is_empty(), "terminated stream leaves the mix");
         assert_eq!(s.universes[&7][1], 128, "levels hold after the source stops");
     }
 
-    #[test]
-    fn higher_priority_source_owns_the_universe() {
-        let mut s = InputState::default();
-        let src = |port: u16, priority: u8| UniverseSource {
+    fn src(port: u16, priority: u8) -> UniverseSource {
+        UniverseSource {
             protocol: Protocol::Sacn,
             from: SocketAddr::from(([10, 0, 0, 1], port)),
             name: String::new(),
             priority,
             last: Instant::now(),
             packets: 0,
-        };
+        }
+    }
+
+    #[test]
+    fn higher_priority_sources_own_the_universe() {
+        let mut s = InputState::default();
         assert!(s.accept(1, &[10], src(1, 150)));
-        assert!(!s.accept(1, &[20], src(2, 100)), "lower priority is ignored while the owner is live");
+        assert!(!s.accept(1, &[20], src(2, 100)), "lower priority is ignored while a higher one is live");
         assert_eq!(s.universes[&1][0], 10);
-        assert!(s.accept(1, &[30], src(3, 150)), "equal priority: newest wins");
-        assert_eq!(s.universes[&1][0], 30);
-        let mut stale = src(3, 150);
-        stale.last = Instant::now() - SOURCE_TIMEOUT * 2;
-        s.sources.insert(1, stale);
-        assert!(s.accept(1, &[40], src(2, 100)), "a silent owner times out");
+        // The owner goes silent: the lower priority source takes over.
+        s.frames.get_mut(&1).unwrap()[0].info.last = Instant::now() - SOURCE_TIMEOUT * 2;
+        assert!(s.accept(1, &[40], src(2, 100)));
+        assert_eq!(s.universes[&1][0], 40);
+    }
+
+    #[test]
+    fn equal_priorities_merge_htp_or_ltp() {
+        let mut s = InputState::default();
+        s.accept(1, &[200, 0], src(1, 100));
+        s.accept(1, &[50, 90], src(2, 100));
+        assert_eq!(s.universes[&1][..2], [200, 90], "HTP: highest per channel");
+        let mut l = InputState { merge: Merge::Ltp, ..Default::default() };
+        l.accept(1, &[200, 0], src(1, 100));
+        l.accept(1, &[200, 90], src(2, 100));
+        l.accept(1, &[10, 0], src(1, 100)); // source 1 moves channel 1 only
+        assert_eq!(l.universes[&1][..2], [10, 90], "LTP: per channel, the latest change wins");
+        assert_eq!(l.sources(1).len(), 2);
+    }
+
+    #[test]
+    fn too_many_senders_are_dropped_and_clear_forgets() {
+        let mut s = InputState::default();
+        for p in 0..MAX_SOURCES_PER_UNIVERSE as u16 + 3 {
+            s.accept(1, &[1], src(p, 100));
+        }
+        assert_eq!(s.sources(1).len(), MAX_SOURCES_PER_UNIVERSE);
+        assert_eq!(s.dropped, 3);
+        s.clear();
+        assert!(s.universes.is_empty() && s.sources(1).is_empty());
     }
 }

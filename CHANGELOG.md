@@ -1,5 +1,11 @@
 # Changelog
 
+## Sin publicar
+
+- Entrada DMX: varias fuentes en el mismo universo se mezclan HTP (por defecto) o LTP, siempre dentro
+  de la prioridad más alta; como mucho 8 fuentes por universo. Al perder la señal se mantiene el
+  último look, igual que un nodo DMX-GNOME; «Soltar el último look» vuelve al estado del show.
+
 ## 0.4.0 — 2026-12-15 — óptica (Fase 3, parte 1)
 
 - Estrobo, iris, frost, gobos con rotación y prisma de 3 caras, dibujados en superficies y en los

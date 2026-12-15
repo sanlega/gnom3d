@@ -7,7 +7,7 @@ mod theme;
 use eframe::egui::{self, Color32, Key, KeyboardShortcut, Modifiers, RichText, Sense};
 use eframe::egui_wgpu;
 use glam::{EulerRot, Quat, Vec2, Vec3};
-use gnom3d_artnet::{InputState, Protocol, Receiver};
+use gnom3d_artnet::{InputState, Merge, Protocol, Receiver};
 use gnom3d_core::arrange::{self, Axis};
 use gnom3d_core::camera::Camera;
 use gnom3d_core::command::Command;
@@ -1014,7 +1014,7 @@ impl App {
                 }
                 let st = self.input.snapshot();
                 for p in [Protocol::Sacn, Protocol::ArtNet] {
-                    let live = st.sources.values().filter(|s| s.protocol == p && s.is_live()).count();
+                    let live = st.universe_ids().filter(|&u| st.sources(u).iter().any(|s| s.protocol == p && s.is_live())).count();
                     match self.input.slot(p) {
                         Some(Err(e)) => {
                             theme::badge(ui, &format!("{}: ERROR", p.name().to_uppercase()), theme::DANGER).on_hover_text(e.as_str());
@@ -1027,8 +1027,13 @@ impl App {
                     }
                 }
                 if self.input.listening() && !st.is_live() {
-                    ui.label(RichText::new("Sin señal DMX").small().color(theme::FAINT))
-                        .on_hover_text("Escuchando Art-Net (UDP 6454) y sACN (UDP 5568). Nada recibido en los últimos 3 s.");
+                    if st.universes.is_empty() {
+                        ui.label(RichText::new("Sin señal DMX").small().color(theme::FAINT))
+                            .on_hover_text("Escuchando Art-Net (UDP 6454) y sACN (UDP 5568). Nada recibido todavía.");
+                    } else {
+                        ui.label(RichText::new("Sin señal · mantiene el último look").small().color(WARN))
+                            .on_hover_text("La red dejó de mandar DMX. Se queda el último look, como un nodo DMX-GNOME. Suéltalo en «En vivo».");
+                    }
                 }
             });
         });
@@ -1446,9 +1451,34 @@ impl App {
                 "sACN: multicast de los universos que usa el rig, o unicast a este equipo. Si llegan los dos, manda la prioridad más alta (Art-Net cuenta como 100).",
             );
         });
+        theme::section(ui, "Mezcla", true, |ui| {
+            let mut merge = self.input.state.lock().map(|s| s.merge).unwrap_or_default();
+            let options = [(Merge::Htp, "HTP", "El valor más alto de cada canal"), (Merge::Ltp, "LTP", "El último valor que cambió")];
+            if theme::segmented(ui, &mut merge, &options)
+                && let Ok(mut s) = self.input.state.lock()
+            {
+                s.merge = merge;
+            }
+            theme::hint(
+                ui,
+                "Con varias fuentes en un universo: HTP se queda con el valor más alto de cada canal; LTP con el último que cambió. Siempre gana la prioridad más alta.",
+            );
+            let holding = {
+                let s = self.input.snapshot();
+                !s.is_live() && !s.universes.is_empty()
+            };
+            if holding {
+                theme::warn(ui, "Sin señal: se mantiene el último look.");
+            }
+            if ui.add_enabled(holding, egui::Button::new("Soltar el último look")).clicked()
+                && let Ok(mut s) = self.input.state.lock()
+            {
+                s.clear();
+            }
+        });
         let snap = self.input.snapshot();
         let rig: std::collections::BTreeSet<u16> = self.scene().fixtures().filter_map(|(_, f)| f.patch.map(|p| p.universe)).collect();
-        let universes: std::collections::BTreeSet<u16> = rig.iter().copied().chain(snap.sources.keys().copied()).collect();
+        let universes: std::collections::BTreeSet<u16> = rig.iter().copied().chain(snap.universe_ids()).collect();
         theme::section(ui, "Universos", true, |ui| {
             if universes.is_empty() {
                 theme::empty(ui, "Nada patcheado", "Patchea los focos (espacio Patch) y envía DMX a esos universos.");
@@ -1461,16 +1491,25 @@ impl App {
                 ui.end_row();
                 for u in universes {
                     ui.label(RichText::new(u.to_string()).monospace());
-                    match snap.sources.get(&u) {
-                        Some(src) => {
+                    let sources = snap.sources(u);
+                    match sources.first() {
+                        Some(&src) => {
                             let who = if src.name.is_empty() { src.from.ip().to_string() } else { src.name.clone() };
-                            ui.label(format!("{} · {who}", src.protocol.name()))
-                                .on_hover_text(format!("{} · {} paquetes", src.from, src.packets));
+                            let mixing = sources.iter().filter(|s| s.is_live() && s.priority == src.priority).count();
+                            let origin = match mixing {
+                                0 | 1 => format!("{} · {who}", src.protocol.name()),
+                                n => format!("{n} fuentes · {}", if snap.merge == Merge::Htp { "HTP" } else { "LTP" }),
+                            };
+                            let detail: Vec<String> = sources
+                                .iter()
+                                .map(|s| format!("{} {} · prio {} · {} paquetes", s.protocol.name(), s.from, s.priority, s.packets))
+                                .collect();
+                            ui.label(origin).on_hover_text(detail.join("\n"));
                             ui.label(RichText::new(src.priority.to_string()).monospace().color(theme::MUTED));
                             if src.is_live() {
                                 ui.label(RichText::new("en vivo").color(theme::SUCCESS));
                             } else {
-                                ui.label(RichText::new("parado").color(theme::FAINT));
+                                ui.label(RichText::new("parado · mantiene").color(WARN));
                             }
                         }
                         None => {
@@ -1485,7 +1524,7 @@ impl App {
                     ui.end_row();
                 }
             });
-            if snap.sources.is_empty() {
+            if snap.universes.is_empty() {
                 theme::hint(ui, "Para probar sin consola: gnom3d-cli artnet-test show.g3d (añade --sacn para sACN).");
             }
         });
@@ -1777,11 +1816,11 @@ impl App {
                 ui.label(RichText::new("MONITOR DMX").size(11.0).strong().color(theme::MUTED));
                 ui.label(RichText::new("universo").color(theme::MUTED));
                 ui.add(egui::DragValue::new(&mut self.monitor_universe).range(1..=63999));
-                let live = self.input.snapshot().is_live();
-                theme::hint(ui, if live { "lo que llega por la red" } else { "calculado del estado de los focos" });
+                let net = !self.input.snapshot().universes.is_empty();
+                theme::hint(ui, if net { "lo que llega por la red" } else { "calculado del estado de los focos" });
             });
             let snap = self.input.snapshot();
-            let values = match snap.is_live() {
+            let values = match !snap.universes.is_empty() {
                 true => snap.universes.get(&self.monitor_universe).copied(),
                 false => dmx::encode(self.scene()).get(&self.monitor_universe).copied(),
             }
@@ -2118,9 +2157,10 @@ impl App {
             self.status = format!("Aviso: sACN no puede unirse al multicast: {e}");
         }
         let st = self.input.snapshot();
-        if st.is_live() {
+        // The last look stays after the network goes quiet, like a DMX-GNOME node.
+        if !st.universes.is_empty() {
             dmx::decode_into(&mut view_scene, &st.universes);
-            live = true;
+            live = st.is_live();
         }
         let moving = self.motion.step(&mut view_scene, dt);
         let opts = RenderOptions { width: w, height: h, ..self.render_options() };
