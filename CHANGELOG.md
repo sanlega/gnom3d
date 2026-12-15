@@ -12,6 +12,8 @@
 - GDTF: lector (`gnom3d-gdtf`) e importación de focos reales desde la biblioteca («Importar GDTF…»),
   `gnom3d-cli import-gdtf` y la herramienta MCP `fixture_type_import_gdtf`. Se simulan pan, tilt,
   dimmer, RGB(W), zoom y frost; los demás canales conservan su dirección y se avisa de ellos.
+- Grabación de sesiones DMX: «Grabar» en En vivo guarda lo que llega por la red (`.g3drec`, solo
+  cambios) y «Abrir grabación…» lo reproduce con barra de tiempo, sin consola.
 - Informes: `gnom3d-cli report` genera rider (Markdown), hoja de patch (CSV) y plano en planta (SVG).
 - Fotometría medida (`gnom3d_core::ies`): lectores para IESNA LM-63 (`.ies`, 1986 sin cabecera, 1991,
   1995 y 2002; tipo C, `TILT=NONE`) y EULUMDAT (`.ldt`, `Isym` 0–4) con validación estricta de entrada

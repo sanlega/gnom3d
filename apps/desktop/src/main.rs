@@ -7,6 +7,7 @@ mod theme;
 use eframe::egui::{self, Color32, Key, KeyboardShortcut, Modifiers, RichText, Sense};
 use eframe::egui_wgpu;
 use glam::{EulerRot, Quat, Vec2, Vec3};
+use gnom3d_artnet::recording::{self, Player, Recorder};
 use gnom3d_artnet::{InputState, Merge, Protocol, Receiver};
 use gnom3d_core::arrange::{self, Axis};
 use gnom3d_core::camera::Camera;
@@ -124,6 +125,12 @@ fn autosave_path() -> PathBuf {
 }
 
 /// Network DMX input: Art-Net and sACN listen from launch (receive only) into one shared state.
+struct Playback {
+    player: Player,
+    playing: bool,
+    name: String,
+}
+
 struct Input {
     state: Arc<Mutex<InputState>>,
     artnet: Option<Result<Receiver, String>>,
@@ -199,6 +206,10 @@ struct App {
     stats: FrameStats,
     frame_ms: f32,
     input: Input,
+    /// Recording what arrives from the network.
+    recorder: Option<Recorder>,
+    /// A loaded recording; while it exists it replaces the network input.
+    playback: Option<Playback>,
     status: String,
     drag: Option<Drag>,
     library_filter: String,
@@ -270,6 +281,8 @@ impl App {
             stats: FrameStats::default(),
             frame_ms: 0.0,
             input: Input::new(),
+            recorder: None,
+            playback: None,
             status,
             drag: None,
             library_filter: String::new(),
@@ -1042,6 +1055,12 @@ impl App {
                 if let Some(h) = &self.http {
                     theme::badge(ui, "MCP", theme::SUCCESS).on_hover_text(format!("Servidor MCP en http://{}/mcp", h.addr));
                 }
+                if let Some(r) = &self.recorder {
+                    theme::badge(ui, &format!("REC {}", clock(r.elapsed_ms())), theme::DANGER);
+                }
+                if let Some(pb) = &self.playback {
+                    theme::badge(ui, "GRABACIÓN", WARN).on_hover_text(format!("Reproduciendo {} en lugar de la red", pb.name));
+                }
                 let st = self.input.snapshot();
                 for p in [Protocol::Sacn, Protocol::ArtNet] {
                     let live = st.universe_ids().filter(|&u| st.sources(u).iter().any(|s| s.protocol == p && s.is_live())).count();
@@ -1458,6 +1477,79 @@ impl App {
         }
     }
 
+    fn recording_section(&mut self, ui: &mut egui::Ui) {
+        if let Some(pb) = &mut self.playback {
+            ui.label(RichText::new(&pb.name).color(theme::TEXT));
+            ui.horizontal(|ui| {
+                let label = if pb.playing { "Pausa" } else { "Reproducir" };
+                if ui.button(label).clicked() {
+                    if !pb.playing && pb.player.position_ms >= pb.player.duration_ms {
+                        pb.player.seek(0);
+                    }
+                    pb.playing = !pb.playing;
+                }
+                ui.label(RichText::new(format!("{} / {}", clock(pb.player.position_ms), clock(pb.player.duration_ms))).monospace());
+            });
+            let mut pos = pb.player.position_ms;
+            let slider = egui::Slider::new(&mut pos, 0..=pb.player.duration_ms.max(1)).show_value(false);
+            if ui.add(slider).changed() {
+                pb.player.seek(pos);
+            }
+            if ui.button("Cerrar la grabación").clicked() {
+                self.playback = None;
+            }
+            theme::hint(ui, "Mientras hay una grabación abierta, la escena la sigue a ella y no a la red.");
+            return;
+        }
+        ui.horizontal(|ui| {
+            match &self.recorder {
+                None => {
+                    if ui.button("Grabar").on_hover_text("Graba lo que llega por Art-Net y sACN").clicked() {
+                        self.recorder = Some(Recorder::default());
+                    }
+                }
+                Some(_) => {
+                    if ui.button("Parar y guardar…").clicked() {
+                        self.save_recording();
+                    }
+                }
+            }
+            if ui.add_enabled(self.recorder.is_none(), egui::Button::new("Abrir grabación…")).clicked() {
+                self.open_recording();
+            }
+        });
+        match &self.recorder {
+            Some(r) => theme::hint(ui, &format!("Grabando {} · {} cambios", clock(r.elapsed_ms()), r.frames())),
+            None => theme::hint(ui, "Graba una sesión con la consola y repásala después sin ella."),
+        }
+    }
+
+    fn save_recording(&mut self) {
+        let Some(r) = self.recorder.take() else { return };
+        let frames = r.frames();
+        let Some(p) =
+            rfd::FileDialog::new().add_filter("Grabación DMX", &[recording::EXTENSION]).set_file_name("sesion.g3drec").save_file()
+        else {
+            self.status = format!("Aviso: grabación descartada ({frames} cambios)");
+            return;
+        };
+        self.status = match std::fs::write(&p, r.finish()) {
+            Ok(()) => format!("Grabación guardada en {}", p.display()),
+            Err(e) => format!("Error: no se pudo guardar la grabación: {e}"),
+        };
+    }
+
+    fn open_recording(&mut self) {
+        let Some(p) = rfd::FileDialog::new().add_filter("Grabación DMX", &[recording::EXTENSION]).pick_file() else { return };
+        match std::fs::read(&p).map_err(|e| e.to_string()).and_then(Player::load) {
+            Ok(player) => {
+                let name = p.file_name().map_or("grabación".into(), |n| n.to_string_lossy().into_owned());
+                self.playback = Some(Playback { player, playing: true, name });
+            }
+            Err(e) => self.status = format!("Error: no se pudo abrir la grabación: {e}"),
+        }
+    }
+
     fn live_panel(&mut self, ui: &mut egui::Ui) {
         theme::title(ui, "En vivo", Some("GNOM3D dibuja lo que manda tu consola por la red. Solo escucha: nunca envía."));
         theme::section(ui, "Entradas", true, |ui| {
@@ -1481,6 +1573,7 @@ impl App {
                 "sACN: multicast de los universos que usa el rig, o unicast a este equipo. Si llegan los dos, manda la prioridad más alta (Art-Net cuenta como 100).",
             );
         });
+        theme::section(ui, "Grabación", true, |ui| self.recording_section(ui));
         theme::section(ui, "Mezcla", true, |ui| {
             let mut merge = self.input.state.lock().map(|s| s.merge).unwrap_or_default();
             let options = [(Merge::Htp, "HTP", "El valor más alto de cada canal"), (Merge::Ltp, "LTP", "El último valor que cambió")];
@@ -2187,10 +2280,22 @@ impl App {
             self.status = format!("Aviso: sACN no puede unirse al multicast: {e}");
         }
         let st = self.input.snapshot();
-        // The last look stays after the network goes quiet, like a DMX-GNOME node.
-        if !st.universes.is_empty() {
+        if let Some(r) = &mut self.recorder {
+            r.sample(&st.universes);
+            live = true; // keep the recording clock on screen ticking
+        }
+        if let Some(pb) = &mut self.playback {
+            if pb.playing {
+                let next = pb.player.position_ms.saturating_add((dt * 1000.0) as u32);
+                pb.player.seek(next.min(pb.player.duration_ms));
+                pb.playing = next < pb.player.duration_ms;
+                live = true;
+            }
+            dmx::decode_into(&mut view_scene, &pb.player.universes);
+        } else if !st.universes.is_empty() {
+            // The last look stays after the network goes quiet, like a DMX-GNOME node.
             dmx::decode_into(&mut view_scene, &st.universes);
-            live = st.is_live();
+            live |= st.is_live();
         }
         let moving = self.motion.step(&mut view_scene, dt);
         let opts = RenderOptions { width: w, height: h, ..self.render_options() };
@@ -2516,6 +2621,11 @@ impl eframe::App for App {
             self.mcp.session.doc.end_gesture();
         }
     }
+}
+
+/// m:ss.d for recording times.
+fn clock(ms: u32) -> String {
+    format!("{}:{:02}.{}", ms / 60_000, ms / 1000 % 60, ms / 100 % 10)
 }
 
 #[cfg(test)]
