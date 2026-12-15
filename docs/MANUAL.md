@@ -443,18 +443,19 @@ gnom3d-cli report show.g3d salida_informes
 
 En la app de escritorio: **Archivo › Exportar informes…** escribe los mismos cuatro archivos en la carpeta que elijas (pregunta antes de sobrescribir).
 
-Desde un agente MCP: `report_get` devuelve el rider, la hoja de patch, la planta (`plot_svg`), el alzado (`elevation_svg`) o las comprobaciones, y `report_export` los escribe dentro de la raíz (`.md`, `.csv` o `.svg`; con `view: "front"` el `.svg` es el alzado). Los prompts `review_show` y `show_paperwork` guían a un agente para revisar el show y para escribir toda la documentación.
+Desde un agente MCP: `report_get` devuelve el rider (Markdown), la hoja de patch, la planta (`plot_svg`), el alzado (`elevation_svg`) o las comprobaciones, y `report_export` los escribe dentro de la raíz: `.pdf` sin `view` es el dossier, con `view: "top"`/`"front"` la planta o el alzado; también `.svg`, `.md` y `.csv`. Los prompts `review_show` y `show_paperwork` guían a un agente para revisar el show y para escribir toda la documentación.
 
-Crea la carpeta de salida si no existe y escribe cuatro archivos:
+Crea la carpeta de salida si no existe y escribe cuatro archivos listos para imprimir o enviar:
 
-- **`rider.md`** (Markdown):
-  - **Resumen:** recuento de objetos, luminarias parcheadas y sin parchear, universos DMX en uso, estructuras y cámaras, potencia total de luminarias (en W y corriente lineal estimada `I = P / 230` en fase de 230 V) y peso total en kg. Los datos procedentes de tipos genéricos se marcan como estimados.
-  - **Listado de equipo:** tabla agrupada por tipo de foco (fabricante, potencia, peso y origen), escenarios por medidas, metros totales de truss, muros/bloques, escaleras/gradas, modelos 3D y cámaras.
-  - **Hoja de patch DMX:** tabla ordenada por universo y dirección (sin parchear al final), con modelo, modo, canales y conflictos.
-  - **Comprobaciones:** lista de `Error`, `Aviso` e `Info`: solapes DMX, focos que superan el canal 512, tipos desconocidos o modos inválidos, focos sin parchear, focos a más de `0,5 m` de cualquier estructura (posiblemente flotando), universos en uso, pantallas LED y máquinas sin parchear, **carga colgada en cada truss** (kg y kg/m de las luminarias colgadas de él; no suma pantallas, máquinas, cableado, accesorios ni luminarias de tipo desconocido, que se cuentan aparte: compárala con la tabla de carga del fabricante; GNOM3D no conoce el modelo de truss ni su luz) y potencia total estimada.
-- **`patch.csv`** (CSV RFC 4180): hoja de patch lista para hoja de cálculo con columnas `Dirección,Luminaria,Modelo,Modo,Canales,Conflicto`.
-- **`plot.svg`** (SVG autónomo, blanco y negro, 1600 px de ancho): planta en vista superior con cuadrícula de 1 m (etiquetas cada 5 m), indicación `Fondo (-Z) ↑ · Público (+Z) ↓`, escala gráfica y leyenda. Dibuja contornos de escenario/muros/escalones/modelos, líneas gruesas para trusses (cuadrados negros para torres verticales), luminarias orientadas con nombre y dirección DMX, y triángulos para cámaras.
-- **`elevation.svg`**: el mismo plano como **alzado frontal** visto desde el público (`+X` a la derecha, altura hacia arriba, cuadrícula de 1 m): alturas de trusses, focos colgados y escenario.
+- **`dossier.pdf`**: el documento completo. Páginas A4 con cabecera (show y sección) y pie (fecha, «Página n de N»):
+  - **Portada / resumen:** nombre del show, fecha y cuatro cifras: luminarias (y tipos), universos DMX, potencia (kW y amperios a 230 V) y peso. Los datos de tipos genéricos se marcan como estimados (`*`).
+  - **Equipo:** tabla por tipo de luminaria con su **letra de símbolo** (A, B, C…), cantidad, fabricante, potencia y peso; después escenarios, metros de truss, pantallas, muros, escaleras, cámaras y máquinas.
+  - **Hoja de patch DMX:** una tabla por universo («Universo N · X aparatos · usados de 512 canales») con dirección `U.CCC`, nombre, símbolo, modelo, modo, canales y posición (el truss del que cuelga); los conflictos van en rojo y los focos sin parchear al final. La cabecera de la tabla se repite en cada página.
+  - **Comprobaciones:** cada línea con su gravedad (`ERROR`, `AVISO`, `INFO`): solapes DMX, focos que superan el canal 512, tipos desconocidos o modos inválidos, focos sin parchear, focos a más de `0,5 m` de cualquier estructura, universos en uso, pantallas LED y máquinas sin parchear, **carga colgada en cada truss** (kg y kg/m de las luminarias; no suma pantallas, máquinas, cableado ni accesorios: compárala con la tabla de carga del fabricante) y potencia total estimada.
+  - Al final, la planta y el alzado en A3 apaisado.
+- **`planta.pdf`**: plano de planta en A3 apaisado a **escala normalizada** (1:20 a 1:2000, la mayor que cabe; se indica en el cajetín). Cuadrícula de 1 m, eje central (CL), trusses con su nombre y altura (una serie de 3 o más tramos numerados, como un halo, lleva una sola etiqueta), escenarios, pantallas, máquinas y cámaras, y cada luminaria con el símbolo de su tipo, su letra y su dirección DMX. Las direcciones que no caben sin solaparse se omiten y se avisa en la leyenda. A la derecha: leyenda con letra, modelo y cantidad, y cajetín (show, vista, escala, fecha, luminarias).
+- **`alzado.pdf`**: alzado frontal visto desde el público con la misma leyenda, línea de suelo, marcas de altura en el margen y la lista **ALTURAS** (qué está a cada cota).
+- **`patch.csv`**: hoja de patch para Excel en español: UTF-8 con BOM, separador `;`, columnas `Universo;Canal;Luminaria;Modelo;Modo;Canales;Posición;Conflicto`. Universo y canal van en columnas separadas para que Excel no lea `1.045` como 1045.
 
 ---
 
@@ -575,7 +576,7 @@ Formato binario compacto: cabecera de 8 bytes `G3DREC1\n` seguida de registros d
 | `.mvr` | Intercambio de escena MVR 1.6 | Importar y exportar en escritorio, CLI, MCP |
 | `.glb` | Modelo 3D glTF binario (solo geometría triangular, máx. 2 M triángulos, sin texturas) | Importación en escritorio y MCP (se incrusta en el `.g3d`) |
 | `.png` | Imagen renderizada (1920×1080 calidad alta desde el menú del escritorio) | Escritorio, CLI (`render`), MCP (`render_capture_view`) |
-| `.md`, `.csv`, `.svg` | Rider técnico (`rider.md`), hoja de patch (`patch.csv`) y plano en planta (`plot.svg`) | CLI (`gnom3d-cli report`) |
+| `.pdf`, `.csv` | Dossier técnico (`dossier.pdf`), planta y alzado en A3 (`planta.pdf`, `alzado.pdf`) y hoja de patch (`patch.csv`) | CLI (`gnom3d-cli report`), escritorio, MCP |
 
 ---
 

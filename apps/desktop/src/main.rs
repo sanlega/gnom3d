@@ -671,12 +671,13 @@ impl App {
     fn export_reports_dialog(&mut self) {
         let Some(dir) = rfd::FileDialog::new().set_title("Carpeta para los informes").pick_folder() else { return };
         let (name, scene) = (&self.mcp.session.name, &self.mcp.session.doc.scene);
-        let files = [
-            ("rider.md", gnom3d_reports::rider_markdown(name, scene)),
-            ("patch.csv", gnom3d_reports::patch_csv(scene)),
-            ("plot.svg", gnom3d_reports::plot_svg(scene)),
-            ("elevation.svg", gnom3d_reports::plot_svg_view(scene, gnom3d_reports::PlotView::Front)),
-        ];
+        let files = match gnom3d_reports::paperwork(&gnom3d_reports::DocInfo::today(name), scene) {
+            Ok(files) => files,
+            Err(e) => {
+                self.status = format!("Error: no se pudieron generar los informes: {e}");
+                return;
+            }
+        };
         let existing: Vec<&str> = files.iter().map(|(f, _)| *f).filter(|f| dir.join(f).exists()).collect();
         if !existing.is_empty()
             && rfd::MessageDialog::new()

@@ -12,9 +12,9 @@ fn md_cell(s: &str) -> String {
     s.replace('\\', "\\\\").replace('|', "\\|").replace('\r', "").replace('\n', " ")
 }
 
-/// Escape a single CSV field according to RFC 4180.
+/// Escape a single CSV field according to RFC 4180 (with `;` as the separator).
 pub(crate) fn csv_escape(field: &str) -> String {
-    if field.contains([',', '"', '\r', '\n']) { format!("\"{}\"", field.replace('"', "\"\"")) } else { field.to_owned() }
+    if field.contains([';', ',', '"', '\r', '\n']) { format!("\"{}\"", field.replace('"', "\"\"")) } else { field.to_owned() }
 }
 
 /// Generate a Spanish technical rider in Markdown from `scene` and project `name`.
@@ -185,19 +185,26 @@ pub fn rider_markdown(name: &str, scene: &Scene) -> String {
     out
 }
 
-/// Export the DMX patch sheet as RFC 4180 CSV with Spanish headers.
+/// Export the DMX patch sheet as CSV for spreadsheets and consoles: UTF-8 with BOM, `;`-separated
+/// (what Excel opens in columns with a Spanish locale), universe and channel in separate numeric
+/// columns (a `1.045` cell would be read as the number 1045), and the hang position.
 pub fn patch_csv(scene: &Scene) -> String {
-    let mut out = String::new();
-    let header = ["Dirección", "Luminaria", "Modelo", "Modo", "Canales", "Conflicto"];
-    out.push_str(&header.iter().map(|h| csv_escape(h)).collect::<Vec<_>>().join(","));
+    let mut out = String::from("\u{feff}");
+    let header = ["Universo", "Canal", "Luminaria", "Modelo", "Modo", "Canales", "Posición", "Conflicto"];
+    out.push_str(&header.iter().map(|h| csv_escape(h)).collect::<Vec<_>>().join(";"));
     out.push_str("\r\n");
 
     for line in patch_sheet(scene) {
-        let addr = line.address.as_deref().unwrap_or("Sin parchear");
+        let (universe, channel) = line.patch.map_or((String::new(), String::new()), |p| (p.universe.to_string(), p.address.to_string()));
         let fp = line.footprint.map_or_else(String::new, |n| n.to_string());
-        let conflict = line.conflict.as_deref().unwrap_or("");
-        let fields = [addr, &line.name, &line.model, &line.mode, &fp, conflict];
-        out.push_str(&fields.iter().map(|f| csv_escape(f)).collect::<Vec<_>>().join(","));
+        let position = scene.get(line.id).and_then(|o| o.parent).and_then(|p| scene.get(p)).map_or_else(String::new, |p| p.name.clone());
+        let conflict = match (&line.conflict, line.patch) {
+            (Some(c), _) => c.clone(),
+            (None, None) => "Sin parchear".to_owned(),
+            (None, Some(_)) => String::new(),
+        };
+        let fields = [&universe, &channel, &line.name, &line.model, &line.mode, &fp, &position, &conflict];
+        out.push_str(&fields.iter().map(|f| csv_escape(f)).collect::<Vec<_>>().join(";"));
         out.push_str("\r\n");
     }
 

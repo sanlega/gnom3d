@@ -363,18 +363,12 @@ fn artnet_test(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// Generate technical rider (Markdown), DMX patch (CSV), top-view plot and front elevation (SVG) into `out_dir`.
+/// Write the printed paperwork into `out_dir`: dossier, plan and elevation (PDF) and patch (CSV).
 fn report(args: &[String]) -> Result<(), String> {
     let p = project::load(Path::new(positional(args, 1)?))?;
     let out_dir = Path::new(positional(args, 2)?);
     std::fs::create_dir_all(out_dir).map_err(|e| format!("cannot create {}: {e}", out_dir.display()))?;
-    let files = [
-        ("rider.md", gnom3d_reports::rider_markdown(&p.name, &p.scene)),
-        ("patch.csv", gnom3d_reports::patch_csv(&p.scene)),
-        ("plot.svg", gnom3d_reports::plot_svg(&p.scene)),
-        ("elevation.svg", gnom3d_reports::plot_svg_view(&p.scene, gnom3d_reports::PlotView::Front)),
-    ];
-    for (name, content) in files {
+    for (name, content) in gnom3d_reports::paperwork(&gnom3d_reports::DocInfo::today(&p.name), &p.scene)? {
         let path = out_dir.join(name);
         std::fs::write(&path, content).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
         println!("wrote {}", path.display());

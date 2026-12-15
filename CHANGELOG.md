@@ -2,6 +2,10 @@
 
 ## Sin publicar
 
+- Informes en PDF final: `dossier.pdf` (A4: resumen, equipo, patch por universo, comprobaciones, y
+  los planos en A3), `planta.pdf` y `alzado.pdf` (A3 a escala normalizada, leyenda con letra por tipo,
+  cajetín) y `patch.csv` para Excel en español (`;`, BOM, universo y canal separados). Sustituyen a
+  `rider.md`/`plot.svg`/`elevation.svg` en la CLI, el escritorio y `show_paperwork`.
 - Rendimiento: la intensidad de pico de cada haz se cachea por ángulo (idéntica bit a bit); con 1000
   luces en Medium, de 11,5 a 7,1 ms por frame y de 5,6 a 1,4 ms de CPU.
 - ARCHITECTURE.md: grafo real de crates y tabla de módulos.

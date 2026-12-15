@@ -1,6 +1,6 @@
 [package]
 name = "gnom3d-reports"
-description = "GNOM3D production reports: equipment lists, DMX patch sheets, checks, Markdown riders, CSV and SVG plots"
+description = "GNOM3D production reports: equipment lists, DMX patch sheets, checks, Markdown riders, CSV, SVG plots and print-ready PDF"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,3 +10,6 @@ gnom3d-core = { workspace = true }
 glam = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+krilla = { workspace = true }
+krilla-svg = { workspace = true }
+usvg = { workspace = true }

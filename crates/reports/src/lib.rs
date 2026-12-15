@@ -5,6 +5,7 @@
 //! as estimates.
 
 mod markdown;
+mod pdf;
 mod svg;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -16,10 +17,59 @@ use gnom3d_core::{ObjectId, ObjectKind, Scene, SceneObject, geometry};
 use serde::Serialize;
 
 pub use markdown::{patch_csv, rider_markdown};
-pub use svg::{PlotView, plot_svg, plot_svg_view};
+pub use pdf::{dossier_pdf, drawing_pdf};
+
+/// The show's printed paperwork as (file name, bytes): the dossier, plan and elevation as PDF and
+/// the patch as CSV for spreadsheets and consoles.
+pub fn paperwork(info: &DocInfo, scene: &Scene) -> Result<Vec<(&'static str, Vec<u8>)>, String> {
+    Ok(vec![
+        ("dossier.pdf", dossier_pdf(info, scene)?),
+        ("planta.pdf", drawing_pdf(info, scene, PlotView::Top)?),
+        ("alzado.pdf", drawing_pdf(info, scene, PlotView::Front)?),
+        ("patch.csv", patch_csv(scene).into_bytes()),
+    ])
+}
+pub use svg::{PlotView, drawing_svg, plot_svg, plot_svg_view};
 
 const FLOATING_THRESHOLD_M: f32 = 0.5;
-const PHASE_VOLTAGE_V: f32 = 230.0;
+pub(crate) const PHASE_VOLTAGE_V: f32 = 230.0;
+
+/// What goes in the title block of every printed page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocInfo {
+    pub show: String,
+    /// As printed, e.g. `2026-12-16`.
+    pub date: String,
+}
+
+impl DocInfo {
+    /// `show` dated today (UTC).
+    pub fn today(show: &str) -> Self {
+        let days = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() / 86_400) as i64;
+        let (y, m, d) = civil_from_days(days);
+        Self {
+            show: if show.trim().is_empty() { "Show sin título".to_owned() } else { show.to_owned() },
+            date: format!("{y:04}-{m:02}-{d:02}"),
+        }
+    }
+
+    pub(crate) fn untitled() -> Self {
+        Self::today("")
+    }
+}
+
+/// Days since 1970-01-01 to a Gregorian date (Howard Hinnant's algorithm).
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (yoe + era * 400 + i64::from(m <= 2), m, d)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -776,7 +826,7 @@ mod tests {
 
         let csv = patch_csv(&scene);
         let lines: Vec<&str> = csv.lines().collect();
-        assert_eq!(lines[0], "Dirección,Luminaria,Modelo,Modo,Canales,Conflicto");
+        assert_eq!(lines[0], "\u{feff}Universo;Canal;Luminaria;Modelo;Modo;Canales;Posición;Conflicto");
         assert_eq!(lines.len(), 1 + scene.fixtures().count());
         assert!(
             lines.iter().any(|l| l.contains("\"FOH 1, \"\"principal\"\"\"")),
@@ -884,7 +934,7 @@ mod tests {
         for mut scene in [templates::concert(8), templates::theatre()] {
             // Also include a camera, an LED bar, and special XML characters in a name.
             let mut cam =
-                SceneObject::new("Cámara FOH <1>", Transform::at(Vec3::new(0.0, 2.0, 14.0)), ObjectKind::Camera { fov_y_deg: 50.0 });
+                SceneObject::new("Cámara FOH <1>", Transform::at(Vec3::new(0.0, 2.0, 3.0)), ObjectKind::Camera { fov_y_deg: 50.0 });
             cam.id = scene.alloc_id();
             scene.objects.push(cam);
 
@@ -922,30 +972,30 @@ mod tests {
 
             let svg = plot_svg(&scene);
             assert_svg_balanced(&svg);
-            assert!(svg.contains("width=\"1600\""));
-            assert!(svg.contains("Barra L&amp;R"));
-            assert!(svg.contains("Cámara FOH &lt;1&gt;"));
-
-            for (obj, _) in scene.fixtures() {
-                let escaped = svg::escape_xml(&obj.name);
-                assert!(svg.contains(&escaped), "SVG missing fixture name '{}'", obj.name);
+            assert!(svg.contains("Planta de iluminación") && svg.contains("LEYENDA"));
+            assert!(svg.contains("Cámara FOH &lt;1&gt;"), "names are escaped");
+            for (_, f) in scene.fixtures() {
+                let addr = f.patch.map_or_else(|| "—".to_owned(), |p| p.to_string());
+                assert!(svg.contains(&format!(">{addr}</text>")), "plan is missing address {addr}");
             }
         }
 
-        // Empty scene also produces valid standalone SVG.
+        // Empty scene also produces a valid sheet.
         assert_svg_balanced(&plot_svg(&templates::empty()));
-        // The front elevation puts the truss above the stage floor: smaller page y is higher up.
+        // The front elevation puts the truss above the floor line: smaller page y is higher up.
         let scene = templates::concert(4);
         let front = plot_svg_view(&scene, PlotView::Front);
         assert_svg_balanced(&front);
-        assert!(front.contains("Alzado frontal"));
+        assert!(front.contains("Alzado frontal") && front.contains("ALTURAS"));
         let attr = |from: &str, name: &str| -> f32 {
             let k = from.find(name).unwrap() + name.len();
             from[k..k + from[k..].find('"').unwrap()].parse().unwrap()
         };
-        let truss_y = attr(&front[front.find("<g id=\"trusses\">").unwrap()..], "y1=\"");
-        let floor_label = front.find("text-anchor=\"end\">0 m</text>").unwrap();
-        let floor_y = attr(&front[front[..floor_label].rfind("<text").unwrap()..], " y=\"");
-        assert!(truss_y < floor_y - 100.0, "the truss is drawn metres above the floor: {truss_y} vs {floor_y}");
+        let drawing = &front[front.find("<g id=\"drawing\"").unwrap()..];
+        let floor_y =
+            attr(&drawing[drawing.find("stroke-width=\"1.4\"").map(|i| drawing[..i].rfind("<line").unwrap()).unwrap()..], "y1=\"");
+        let truss_y =
+            attr(&drawing[drawing.find("stroke=\"#222\" stroke-width").map(|i| drawing[..i].rfind("<line").unwrap()).unwrap()..], "y1=\"");
+        assert!(truss_y < floor_y - 50.0, "the truss is drawn metres above the floor: {truss_y} vs {floor_y}");
     }
 }

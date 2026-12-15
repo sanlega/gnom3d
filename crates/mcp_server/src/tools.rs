@@ -357,7 +357,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "report_export",
-        description: "Write a report file inside the allowed root: .md writes the rider, .csv the patch sheet, .svg the top-view plot (view:'front' for the front elevation). Requires confirm:true to overwrite an existing file.",
+        description: "Write a report file inside the allowed root. .pdf writes the print-ready technical dossier (summary, equipment, DMX patch by universe, checks, plan and elevation), or with view 'top'/'front' just the A3 plan or front elevation; .csv the patch sheet (';'-separated, UTF-8); .svg one A3 drawing (view 'top' default or 'front'); .md the rider as Markdown text. Requires confirm:true to overwrite an existing file.",
         read_only: false,
         destructive: false,
         schema: || {
@@ -963,8 +963,12 @@ fn run(s: &mut Server, name: &str, a: &Value) -> ToolResult {
             Ok(match req::<String>(a, "kind")?.as_str() {
                 "rider" => json!({ "markdown": gnom3d_reports::rider_markdown(&s.session.name, sc) }),
                 "patch_csv" => json!({ "csv": gnom3d_reports::patch_csv(sc) }),
-                "plot_svg" => json!({ "svg": gnom3d_reports::plot_svg(sc) }),
-                "elevation_svg" => json!({ "svg": gnom3d_reports::plot_svg_view(sc, gnom3d_reports::PlotView::Front) }),
+                "plot_svg" => {
+                    json!({ "svg": gnom3d_reports::drawing_svg(&gnom3d_reports::DocInfo::today(&s.session.name), sc, gnom3d_reports::PlotView::Top) })
+                }
+                "elevation_svg" => {
+                    json!({ "svg": gnom3d_reports::drawing_svg(&gnom3d_reports::DocInfo::today(&s.session.name), sc, gnom3d_reports::PlotView::Front) })
+                }
                 "checks" => json!({ "checks": gnom3d_reports::checks(sc) }),
                 k => return Err(format!("unknown report kind '{k}'")),
             })
@@ -974,15 +978,22 @@ fn run(s: &mut Server, name: &str, a: &Value) -> ToolResult {
             let ext = std::path::Path::new(&raw).extension().and_then(|e| e.to_str()).unwrap_or_default().to_owned();
             let path = s.resolve(&raw, &ext)?;
             let sc = &s.session.doc.scene;
-            let text = match ext.as_str() {
-                "md" => gnom3d_reports::rider_markdown(&s.session.name, sc),
-                "csv" => gnom3d_reports::patch_csv(sc),
-                "svg" => match opt::<String>(a, "view")?.as_deref() {
-                    None | Some("top") => gnom3d_reports::plot_svg(sc),
-                    Some("front") => gnom3d_reports::plot_svg_view(sc, gnom3d_reports::PlotView::Front),
-                    Some(v) => return Err(format!("unknown view '{v}' (top or front)")),
+            let info = gnom3d_reports::DocInfo::today(&s.session.name);
+            let view = match opt::<String>(a, "view")?.as_deref() {
+                None => None,
+                Some("top") => Some(gnom3d_reports::PlotView::Top),
+                Some("front") => Some(gnom3d_reports::PlotView::Front),
+                Some(v) => return Err(format!("unknown view '{v}' (top or front)")),
+            };
+            let text: Vec<u8> = match ext.as_str() {
+                "pdf" => match view {
+                    None => gnom3d_reports::dossier_pdf(&info, sc)?,
+                    Some(v) => gnom3d_reports::drawing_pdf(&info, sc, v)?,
                 },
-                _ => return Err("path must end in .md, .csv or .svg".into()),
+                "md" => gnom3d_reports::rider_markdown(&s.session.name, sc).into_bytes(),
+                "csv" => gnom3d_reports::patch_csv(sc).into_bytes(),
+                "svg" => gnom3d_reports::drawing_svg(&info, sc, view.unwrap_or(gnom3d_reports::PlotView::Top)).into_bytes(),
+                _ => return Err("path must end in .pdf, .md, .csv or .svg".into()),
             };
             if path.exists() && opt::<bool>(a, "confirm")? != Some(true) {
                 return Err(format!("{} exists; pass confirm:true to overwrite it", path.display()));
@@ -1179,7 +1190,7 @@ pub fn prompt_list() -> Vec<Value> {
         }),
         json!({
             "name": "show_paperwork",
-            "description": "Write the show's paperwork: rider (Markdown), patch sheet (CSV), top plot and front elevation (SVG).",
+            "description": "Write the show's printed paperwork: technical dossier, plan and front elevation (PDF) and the patch sheet (CSV).",
             "arguments": [{ "name": "folder", "description": "Folder inside the allowed root (default: paperwork)", "required": false }]
         }),
     ]
@@ -1221,8 +1232,8 @@ Do steps 2-3 inside transaction_begin / transaction_diff / transaction_commit, t
                 format!(
                     "Write the paperwork of the open GNOM3D show into the folder '{folder}' (inside the allowed root).\n\
 1. report_get kind 'checks': if there are Errors, list them and ask whether to fix them first.\n\
-2. report_export path '{folder}/rider.md', then '{folder}/patch.csv', then '{folder}/plot.svg' and '{folder}/elevation.svg' with view 'front' (confirm:true only if the user agrees to overwrite).\n\
-3. Tell the user which figures are estimated (the rider marks them) and that truss loads must be checked against the manufacturer's tables."
+2. report_export path '{folder}/dossier.pdf', then '{folder}/planta.pdf' with view 'top', '{folder}/alzado.pdf' with view 'front' and '{folder}/patch.csv' (confirm:true only if the user agrees to overwrite).\n\
+3. Tell the user which figures are estimated (the dossier marks them) and that truss loads must be checked against the manufacturer's tables."
                 ),
             )
         }

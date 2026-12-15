@@ -37,7 +37,7 @@ Nombres `area_accion` (los clientes rechazan puntos). Todas devuelven `structure
 | camera.create | `camera_create` (cámara persistente en la escena) |
 | scene.align / distribute / create_array | `scene_arrange` (align, distribute), `scene_array` (lineal o circular) |
 | import de modelos | `scene_import_model` (`.glb` dentro de la raíz; geometría embebida y validada) |
-| informes | `report_get` (rider, patch CSV, plano SVG, comprobaciones), `report_export` (`.md`/`.csv`/`.svg` dentro de la raíz) |
+| informes | `report_get` (rider, patch CSV, plano SVG, comprobaciones), `report_export` (`.pdf`: dossier, o planta/alzado con `view`; también `.svg`/`.md`/`.csv`, dentro de la raíz) |
 | fotometría | `fixture_apply_photometry` (`.ies`/`.ldt` dentro de la raíz) |
 | MVR | `scene_import_mvr`, `project_export_mvr` (`.mvr` dentro de la raíz; sobrescribir pide `confirm:true`) |
 | fixture.import_gdtf | `fixture_type_import_gdtf` (`.gdtf` dentro de la raíz; devuelve `type_id` y lo no simulado) |
@@ -60,7 +60,7 @@ render.export_video/set_quality global.
 
 `review_show()`: revisión como un jefe de eléctricos: comprobaciones, corrección en una transacción, cargas por truss (solo datos, nunca «seguro») y capturas.
 
-`show_paperwork(folder)`: rider, hoja de patch, planta y alzado frontal (`report_export` con `view: "front"`).
+`show_paperwork(folder)`: `dossier.pdf`, `planta.pdf` (`view: "top"`), `alzado.pdf` (`view: "front"`) y `patch.csv`.
 
 ## Seguridad
 

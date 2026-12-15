@@ -24,6 +24,9 @@ bytemuck = { version = "1", features = ["derive"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 pollster = "1"
 tiny_http = "0.12"
+krilla = "0.8"
+krilla-svg = "0.8"
+usvg = "0.47"
 
 [profile.dev.package."*"]
 opt-level = 2
