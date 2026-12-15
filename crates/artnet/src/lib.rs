@@ -6,6 +6,7 @@
 
 pub mod discovery;
 pub mod ltc;
+pub mod mdns;
 pub mod mtc;
 pub mod recording;
 pub mod sacn;

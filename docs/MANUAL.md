@@ -234,6 +234,7 @@ Anima pan, tilt y color con dimmer al 100 % y obturador abierto en todos los foc
 GNOM3D encuentra los nodos y lee su estado, pero nunca cambia su configuración: eso se hace desde la propia interfaz web del nodo.
 
 - **Ver los nodos:** en **En vivo › Nodos**, pulsa **Buscar nodos**. Aparecen los nodos Art-Net que contestan (nombre e IP); los DMX-GNOME llevan la etiqueta `DMX-GNOME`. Un DMX-GNOME contesta como mucho cada 2 s; si deja de contestar más de 30 s, su nombre se atenúa.
+- **Buscar DMX-GNOME por mDNS:** pulsa **Buscar DMX-GNOME por mDNS** para encontrar los nodos que anuncian el servicio `_dmxgnome._tcp` en la red local (3 s). Sirve aunque el nodo no conteste al ArtPoll (por ejemplo, si Art-Net no puede escuchar en este equipo). Muestra nombre, IP y versión de firmware, con los mismos botones **Leer estado** y **Abrir su web**. Solo envía consultas mDNS; en Windows, el cortafuegos puede pedir permiso la primera vez.
 - **Leer estado:** muestra el modo del puerto (salida DMX, entrada DMX o píxeles), el universo, la mezcla, el número de fuentes y, en entrada DMX, a dónde envía el Art-Net (`port.inTarget`).
 - **Abrir su web:** abre `http://<IP del nodo>/` en el navegador para configurarlo.
 

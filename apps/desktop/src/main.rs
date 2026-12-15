@@ -307,6 +307,9 @@ struct App {
     playback: Option<Playback>,
     /// DMX-GNOME `GET /api/status` answers, filled by background threads (read only).
     node_status: Arc<Mutex<BTreeMap<Ipv4Addr, Result<NodeStatus, String>>>>,
+    /// Last mDNS search (`None` while it runs or before the first).
+    mdns_nodes: Arc<Mutex<Option<MdnsSearch>>>,
+    mdns_busy: Arc<std::sync::atomic::AtomicBool>,
     status: String,
     drag: Option<Drag>,
     library_filter: String,
@@ -383,6 +386,8 @@ impl App {
             recorder: None,
             playback: None,
             node_status: Arc::default(),
+            mdns_nodes: Arc::default(),
+            mdns_busy: Arc::default(),
             status,
             drag: None,
             library_filter: String::new(),
@@ -2081,60 +2086,100 @@ impl App {
                     theme::badge(ui, "DMX-GNOME", ACCENT);
                 }
             });
-            if !node.is_dmxgnome {
-                continue;
+            if node.is_dmxgnome {
+                self.dmxgnome_rows(ui, *ip);
             }
-            ui.horizontal(|ui| {
-                if ui.button("Leer estado").on_hover_text("GET /api/status: solo lectura").clicked() {
-                    let (ip, store) = (*ip, self.node_status.clone());
-                    std::thread::spawn(move || {
-                        let r = discovery::fetch_status(ip, Duration::from_secs(2));
-                        if let Ok(mut m) = store.lock() {
-                            m.insert(ip, r);
+        }
+        let busy = self.mdns_busy.load(std::sync::atomic::Ordering::Relaxed);
+        if ui
+            .add_enabled(!busy, egui::Button::new(if busy { "Buscando por mDNS…" } else { "Buscar DMX-GNOME por mDNS" }))
+            .on_hover_text("Busca el servicio _dmxgnome._tcp en la red local durante 3 s (solo consulta mDNS)")
+            .clicked()
+        {
+            let (store, flag, ctx) = (self.mdns_nodes.clone(), self.mdns_busy.clone(), ui.ctx().clone());
+            flag.store(true, std::sync::atomic::Ordering::Relaxed);
+            std::thread::spawn(move || {
+                let r = gnom3d_artnet::mdns::browse(Duration::from_secs(3));
+                if let Ok(mut m) = store.lock() {
+                    *m = Some(r);
+                }
+                flag.store(false, std::sync::atomic::Ordering::Relaxed);
+                ctx.request_repaint();
+            });
+        }
+        let found = self.mdns_nodes.lock().ok().and_then(|m| m.clone());
+        match found {
+            Some(Ok(list)) if list.is_empty() => theme::hint(ui, "mDNS: ningún DMX-GNOME en esta red."),
+            Some(Ok(list)) => {
+                for n in list.iter().filter(|n| !nodes.contains_key(&n.ip)) {
+                    ui.horizontal(|ui| {
+                        ui.label(&n.name).on_hover_text(&n.host);
+                        ui.label(RichText::new(n.ip.to_string()).monospace().color(theme::MUTED));
+                        theme::badge(ui, "mDNS", ACCENT);
+                        if !n.version.is_empty() {
+                            ui.label(RichText::new(&n.version).color(theme::MUTED));
                         }
                     });
+                    self.dmxgnome_rows(ui, n.ip);
                 }
-                if ui.button("Abrir su web").clicked() {
-                    ui.ctx().open_url(egui::OpenUrl::new_tab(format!("http://{ip}/")));
-                }
-            });
-            let status = self.node_status.lock().ok().and_then(|m| m.get(ip).cloned());
-            match status {
-                Some(Ok(st)) => {
-                    let mode = match st.port_mode() {
-                        Some(discovery::PortMode::DmxOut) => "salida DMX",
-                        Some(discovery::PortMode::DmxIn) => "entrada DMX",
-                        Some(discovery::PortMode::Pixels) => "píxeles",
-                        None => "—",
-                    };
-                    let merge = match st.merge() {
-                        Some(Merge::Ltp) => "LTP",
-                        Some(Merge::Htp) => "HTP",
-                        None => "—",
-                    };
-                    let mut line = format!(
-                        "{mode} · universo {} · mezcla {merge} · {} fuentes",
-                        st.port_universe().map_or("—".into(), |u| u.to_string()),
-                        st.sources().len()
-                    );
-                    if st.port_mode() == Some(discovery::PortMode::DmxIn)
-                        && let Some(t) = st.raw()["port"]["inTarget"].as_str()
-                    {
-                        line.push_str(&format!(" · envía Art-Net a {t}"));
-                    }
-                    if st.holding() == Some(true) {
-                        line.push_str(" · mantiene el último look");
-                    }
-                    theme::hint(ui, &format!("{} {}: {line}", st.name().unwrap_or("Nodo"), st.firmware_version().unwrap_or("")));
-                }
-                Some(Err(e)) => theme::warn(ui, &format!("No responde a /api/status: {e}")),
-                None => {}
             }
+            Some(Err(e)) => theme::warn(ui, &e),
+            None => {}
         }
         theme::hint(
             ui,
             "Para ver aquí la consola de cable: en la web del nodo, modo entrada DMX con destino Art-Net a este equipo. GNOM3D solo lee el nodo; nunca cambia su configuración.",
         );
+    }
+
+    /// Read-only controls of a DMX-GNOME node: read its status, open its web page.
+    fn dmxgnome_rows(&mut self, ui: &mut egui::Ui, ip: Ipv4Addr) {
+        ui.horizontal(|ui| {
+            if ui.button("Leer estado").on_hover_text("GET /api/status: solo lectura").clicked() {
+                let store = self.node_status.clone();
+                std::thread::spawn(move || {
+                    let r = discovery::fetch_status(ip, Duration::from_secs(2));
+                    if let Ok(mut m) = store.lock() {
+                        m.insert(ip, r);
+                    }
+                });
+            }
+            if ui.button("Abrir su web").clicked() {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(format!("http://{ip}/")));
+            }
+        });
+        let status = self.node_status.lock().ok().and_then(|m| m.get(&ip).cloned());
+        match status {
+            Some(Ok(st)) => {
+                let mode = match st.port_mode() {
+                    Some(discovery::PortMode::DmxOut) => "salida DMX",
+                    Some(discovery::PortMode::DmxIn) => "entrada DMX",
+                    Some(discovery::PortMode::Pixels) => "píxeles",
+                    None => "—",
+                };
+                let merge = match st.merge() {
+                    Some(Merge::Ltp) => "LTP",
+                    Some(Merge::Htp) => "HTP",
+                    None => "—",
+                };
+                let mut line = format!(
+                    "{mode} · universo {} · mezcla {merge} · {} fuentes",
+                    st.port_universe().map_or("—".into(), |u| u.to_string()),
+                    st.sources().len()
+                );
+                if st.port_mode() == Some(discovery::PortMode::DmxIn)
+                    && let Some(t) = st.raw()["port"]["inTarget"].as_str()
+                {
+                    line.push_str(&format!(" · envía Art-Net a {t}"));
+                }
+                if st.holding() == Some(true) {
+                    line.push_str(" · mantiene el último look");
+                }
+                theme::hint(ui, &format!("{} {}: {line}", st.name().unwrap_or("Nodo"), st.firmware_version().unwrap_or("")));
+            }
+            Some(Err(e)) => theme::warn(ui, &format!("No responde a /api/status: {e}")),
+            None => {}
+        }
     }
 
     fn recording_section(&mut self, ui: &mut egui::Ui) {
@@ -3423,6 +3468,9 @@ fn to_local(world: Transform, parent_world: Option<Transform>) -> Transform {
 }
 
 /// Ends of a truss (it runs along local X).
+/// Outcome of an mDNS search for DMX-GNOME nodes.
+type MdnsSearch = Result<Vec<gnom3d_artnet::mdns::MdnsNode>, String>;
+
 fn obj_is_fixture(item: &library::Item) -> bool {
     matches!(item, library::Item::Fixture(_))
 }

@@ -2,6 +2,8 @@
 
 ## Sin publicar
 
+- Nodos: **Buscar DMX-GNOME por mDNS** encuentra los nodos que anuncian `_dmxgnome._tcp` (nombre, IP y
+  versión de firmware), aunque no contesten al ArtPoll. Solo consulta; nunca configura el nodo.
 - Esquina de truss: bloque de unión genérico (~290 mm) para esquinas, T y cruces. Los extremos de
   truss se enganchan a sus caras al arrastrarlos. Sale en el rider y en el plano, y en MVR como un
   truss corto.
