@@ -147,6 +147,10 @@ En el panel izquierdo, debajo de **Añadir desde la biblioteca**, también tiene
 - **Organizar varios objetos:** selecciona varios objetos (`Ctrl+clic` o arrastrando un rectángulo en vacío) y abre la sección **Organizar** del inspector para **Alinear** (respecto al último objeto clicado, requiere 2+), **Repartir** a distancias iguales (requiere 3+) o **Crear matriz** lineal o **Circular**.
 - **Edición en grupo de focos:** si seleccionas varios focos y modificas un control en **Luz** u **Óptica**, solo se aplica el parámetro que tocas a todos los focos seleccionados, manteniendo sus demás valores.
 
+### Capas
+
+Cada objeto puede tener una **capa** (por ejemplo «Iluminación», «Rigging» o «Público»). Escríbela en el campo **Capa** del inspector o elige una existente con el botón **▾** («Sin capa» la quita). En el explorador, la sección **Capas** lista cada capa con su número de objetos: pulsa el nombre para seleccionarlos todos, y usa **Ocultar/Mostrar** y **Bloquear/Desbloquear** para toda la capa de una vez (se deshace con `Ctrl+Z`). El buscador del explorador también encuentra objetos por su capa. Al importar un MVR cada objeto conserva su `<Layer>`, y los agentes pueden cambiarla con `scene_update_object` (campo `layer`).
+
 ### Patch DMX
 
 Puedes patchear aparato a aparato o en bloque:
@@ -406,7 +410,7 @@ La conversión de coordenadas entre GNOM3D (metros, `+Y` arriba, `+Z` hacia el p
 
 ### Qué incluye y cuáles son sus límites
 
-- **Al exportar:** escribe `GeneralSceneDescription.xml` (MVR 1.6, una sola capa) con `<Fixture>` (posición, rotación, `GDTFSpec`, `GDTFMode`, dirección DMX primaria `break="0"`, `FixtureID`), `<Truss>` y `<SceneObject>` (escenarios, bloques, escalones y modelos).
+- **Al exportar:** escribe `GeneralSceneDescription.xml` (MVR 1.6, una `<Layer>` por cada capa del proyecto; los objetos sin capa van a la primera) con `<Fixture>` (posición, rotación, `GDTFSpec`, `GDTFMode`, dirección DMX primaria `break="0"`, `FixtureID`), `<Truss>` y `<SceneObject>` (escenarios, bloques, escalones y modelos).
   - Para focos genéricos de GNOM3D escribe `<type_id>.gdtf` en `GDTFSpec`, pero **no fabrica ni incrusta archivos `.gdtf` sintéticos** en el archivo `.mvr`.
   - No se exportan las cámaras de escena, el estado en vivo de los focos (dimmer/pan/tilt/color) ni la geometría 3D de estructuras y modelos.
 - **Al importar:** lee capas, grupos (`<GroupObject>`) y jerarquías `<ChildList>` componiendo sus matrices; entiende direcciones DMX absolutas y en formato `universo.canal` (toma `break="0"` o la primera `<Address>`); e importa los `.gdtf` embebidos en el ZIP.
@@ -596,10 +600,10 @@ Si `gnom3d-cli artnet-test` funciona en el mismo ordenador pero los paquetes des
 
 Según `FEATURES.md` y `ROADMAP.md`, estas capacidades aún no están disponibles o son parciales en esta versión:
 
-- **Óptica y color:** colores partidos o giro continuo en ruedas de color, máquinas de haze (el haze no se mueve con el tiempo). En barras multipíxel con más de 16 celdas, los segmentos emisivos se dibujan todos pero las luces proyectadas se agrupan en 16 emisores.
+- **Óptica y color:** colores partidos o giro continuo en ruedas de color, las máquinas de haze llenan la sala con ritmos estimados (sin viento ni corrientes de aire). En barras multipíxel con más de 16 celdas, los segmentos emisivos se dibujan todos pero las luces proyectadas se agrupan en 16 emisores.
 - **Focos GDTF:** al exportar GDTF no se escriben las imágenes de gobo. No se ha comprobado con un foco real si la imagen del gobo se proyecta espejada (la especificación no deja clara la orientación).
-- **Fotometría y render:** el haz medido IES/LDT usa el perfil axial medio (sin asimetrías horizontales); el sombreado de superficies es Lambert + Blinn-Phong sin IBL ni texturas en `.glb`; solo las primeras 48 luces en orden de escena proyectan sombras y ocluyen haces en la niebla; el cálculo de lux es directo sin oclusión; sin light culling clustered.
+- **Fotometría y render:** el haz medido IES/LDT usa el perfil axial medio (sin asimetrías horizontales); el sombreado de superficies es Lambert + Blinn-Phong sin IBL ni texturas en `.glb`; solo las primeras 48 luces en orden de escena proyectan sombras y ocluyen haces en la niebla; el cálculo de lux es directo sin oclusión; el culling de luces es por mosaicos de pantalla (sin clusters en profundidad).
 - **Intercambio y 3D:** MVR solo lleva cajas con las medidas (no la forma real de cada objeto) y no lee modelos `.3ds`; en modelos 3D solo se importa `.glb` (sin OBJ, FBX ni STEP).
-- **Editor:** sin capas y sin piezas de esquina o unión para truss.
+- **Editor:** sin piezas de esquina o unión para truss.
 - **Red y sincronía:** RDM, OSC y control MIDI (más allá de timecode MTC) están planificados; las grabaciones `.g3drec` no guardan timecode; sACN multicast solo se une en la interfaz de red por defecto y falta validarlo con consola física; los nodos DMX-GNOME se ven y se leen, pero se configuran desde su propia web.
 - **Fuera de alcance por diseño:** cues y línea de tiempo de espectáculo (se programan en la consola externa).

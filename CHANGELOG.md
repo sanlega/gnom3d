@@ -2,6 +2,9 @@
 
 ## Sin publicar
 
+- Capas: cada objeto puede ir en una capa (inspector y MCP). El explorador agrupa las capas para
+  seleccionar, ocultar o bloquear todos sus objetos de una vez. Las capas de MVR se conservan al importar
+  y se escriben al exportar.
 - Máquina de haze: objeto con salida manual o por un canal DMX. Mientras funciona, llena la sala poco a
   poco y forma un penacho delante; al pararla, el haze se disipa. Los ritmos son estimados. Aparece en
   el rider y en el plano.

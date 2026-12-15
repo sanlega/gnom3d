@@ -138,6 +138,8 @@ pub struct MvrFixture {
     pub gdtf_mode: String,
     pub address: Option<DmxAddress>,
     pub transform: Transform,
+    /// Name of the `<Layer>` it was in.
+    pub layer: String,
 }
 
 /// A `<Truss>` parsed from MVR, with transform already converted to GNOM3D coordinates.
@@ -148,6 +150,8 @@ pub struct MvrTruss {
     pub transform: Transform,
     /// First `<Geometries><Geometry3D fileName>`, if any.
     pub geometry: Option<String>,
+    /// Name of the `<Layer>` it was in.
+    pub layer: String,
 }
 
 /// A `<SceneObject>` parsed from MVR, with transform already converted to GNOM3D coordinates.
@@ -158,6 +162,8 @@ pub struct MvrSceneObject {
     pub transform: Transform,
     /// First `<Geometries><Geometry3D fileName>`, if any.
     pub geometry: Option<String>,
+    /// Name of the `<Layer>` it was in.
+    pub layer: String,
 }
 
 /// Exports a GNOM3D [`Scene`] to an `.mvr` ZIP archive containing `GeneralSceneDescription.xml`
@@ -167,8 +173,19 @@ pub struct MvrSceneObject {
 /// synthetic `.gdtf` archives. `ObjectKind::Camera` objects are not exported because MVR
 /// has no equivalent scene-object type.
 pub fn export_mvr(scene: &Scene, name: &str) -> Result<Vec<u8>, String> {
-    let layer_name = if name.trim().is_empty() { "Layer 1" } else { name };
-    let layer_uuid = deterministic_uuid("gnom3d-mvr:layer", layer_name.as_bytes());
+    // One <Layer> per GNOM3D layer, in order of first use; objects without one go to `name`.
+    let default_layer = if name.trim().is_empty() { "Layer 1" } else { name };
+    let layer_of = |o: &gnom3d_core::SceneObject| if o.layer.is_empty() { default_layer.to_owned() } else { o.layer.clone() };
+    let mut layers: Vec<String> = Vec::new();
+    for o in &scene.objects {
+        let l = layer_of(o);
+        if !layers.contains(&l) {
+            layers.push(l);
+        }
+    }
+    if layers.is_empty() {
+        layers.push(default_layer.to_owned());
+    }
     let identity = format_mvr_matrix(&Mat4::IDENTITY);
 
     let mut xml = String::with_capacity(4096);
@@ -176,9 +193,6 @@ pub fn export_mvr(scene: &Scene, name: &str) -> Result<Vec<u8>, String> {
     let _ = writeln!(xml, "<GeneralSceneDescription verMajor=\"{MVR_VER_MAJOR}\" verMinor=\"{MVR_VER_MINOR}\">");
     xml.push_str("  <Scene>\n");
     xml.push_str("    <Layers>\n");
-    let _ = writeln!(xml, "      <Layer name=\"{}\" uuid=\"{layer_uuid}\">", escape_xml_attr(layer_name));
-    let _ = writeln!(xml, "        <Matrix>{identity}</Matrix>");
-    xml.push_str("        <ChildList>\n");
 
     let worlds = scene.world_transforms();
     // `(file name, GLB)` boxes carrying the real size of trusses and scene objects.
@@ -195,79 +209,90 @@ pub fn export_mvr(scene: &Scene, name: &str) -> Result<Vec<u8>, String> {
         }
         None => String::new(),
     };
-    for (idx, obj) in scene.objects.iter().enumerate() {
-        let world = worlds.get(&obj.id).copied().unwrap_or(obj.transform);
-        match &obj.kind {
-            ObjectKind::Fixture(fixture) => {
-                let uuid = object_uuid(obj.id.0, idx);
-                let mat = gnom3d_to_mvr_matrix(&world).map_err(|e| format!("fixture '{}': {e}", obj.name))?;
-                let mat_str = format_mvr_matrix(&mat);
-                let gdtf_spec = format!("{}.gdtf", fixture.type_id);
-                let gdtf_mode = resolve_mode_name(scene, fixture);
-                let fixture_id = if obj.id.0 != 0 { obj.id.0 } else { (idx + 1) as u64 };
+    for layer_name in &layers {
+        let layer_uuid = deterministic_uuid("gnom3d-mvr:layer", layer_name.as_bytes());
+        let _ = writeln!(xml, "      <Layer name=\"{}\" uuid=\"{layer_uuid}\">", escape_xml_attr(layer_name));
+        let _ = writeln!(xml, "        <Matrix>{identity}</Matrix>");
+        xml.push_str("        <ChildList>\n");
+        for (idx, obj) in scene.objects.iter().enumerate() {
+            if layer_of(obj) != *layer_name {
+                continue;
+            }
+            let world = worlds.get(&obj.id).copied().unwrap_or(obj.transform);
+            match &obj.kind {
+                ObjectKind::Fixture(fixture) => {
+                    let uuid = object_uuid(obj.id.0, idx);
+                    let mat = gnom3d_to_mvr_matrix(&world).map_err(|e| format!("fixture '{}': {e}", obj.name))?;
+                    let mat_str = format_mvr_matrix(&mat);
+                    let gdtf_spec = format!("{}.gdtf", fixture.type_id);
+                    let gdtf_mode = resolve_mode_name(scene, fixture);
+                    let fixture_id = if obj.id.0 != 0 { obj.id.0 } else { (idx + 1) as u64 };
 
-                let _ = writeln!(xml, "          <Fixture name=\"{}\" uuid=\"{uuid}\">", escape_xml_attr(&obj.name));
-                let _ = writeln!(xml, "            <Matrix>{mat_str}</Matrix>");
-                let _ = writeln!(xml, "            <GDTFSpec>{}</GDTFSpec>", escape_xml_text(&gdtf_spec));
-                let _ = writeln!(xml, "            <GDTFMode>{}</GDTFMode>", escape_xml_text(&gdtf_mode));
-                match fixture.patch {
-                    Some(patch) => {
-                        let abs = encode_absolute(patch).map_err(|e| format!("fixture '{}': {e}", obj.name))?;
-                        xml.push_str("            <Addresses>\n");
-                        let _ = writeln!(xml, "              <Address break=\"0\">{abs}</Address>");
-                        xml.push_str("            </Addresses>\n");
+                    let _ = writeln!(xml, "          <Fixture name=\"{}\" uuid=\"{uuid}\">", escape_xml_attr(&obj.name));
+                    let _ = writeln!(xml, "            <Matrix>{mat_str}</Matrix>");
+                    let _ = writeln!(xml, "            <GDTFSpec>{}</GDTFSpec>", escape_xml_text(&gdtf_spec));
+                    let _ = writeln!(xml, "            <GDTFMode>{}</GDTFMode>", escape_xml_text(&gdtf_mode));
+                    match fixture.patch {
+                        Some(patch) => {
+                            let abs = encode_absolute(patch).map_err(|e| format!("fixture '{}': {e}", obj.name))?;
+                            xml.push_str("            <Addresses>\n");
+                            let _ = writeln!(xml, "              <Address break=\"0\">{abs}</Address>");
+                            xml.push_str("            </Addresses>\n");
+                        }
+                        None => {
+                            xml.push_str("            <Addresses/>\n");
+                        }
                     }
-                    None => {
-                        xml.push_str("            <Addresses/>\n");
-                    }
+                    let _ = writeln!(xml, "            <FixtureID>{fixture_id}</FixtureID>");
+                    xml.push_str("          </Fixture>\n");
                 }
-                let _ = writeln!(xml, "            <FixtureID>{fixture_id}</FixtureID>");
-                xml.push_str("          </Fixture>\n");
+                ObjectKind::Truss { length } => {
+                    let uuid = object_uuid(obj.id.0, idx);
+                    let mat = gnom3d_to_mvr_matrix(&world).map_err(|e| format!("truss '{}': {e}", obj.name))?;
+                    let mat_str = format_mvr_matrix(&mat);
+                    let _ = writeln!(xml, "          <Truss name=\"{}\" uuid=\"{uuid}\">", escape_xml_attr(&obj.name));
+                    let _ = writeln!(xml, "            <Matrix>{mat_str}</Matrix>");
+                    // ~290 mm square section, as the generic truss is drawn.
+                    xml.push_str(&geometry(&uuid, Some((Vec3::new(-length / 2.0, -0.145, -0.145), Vec3::new(length / 2.0, 0.145, 0.145)))));
+                    xml.push_str("          </Truss>\n");
+                }
+                ObjectKind::Stage { .. }
+                | ObjectKind::Block { .. }
+                | ObjectKind::Steps { .. }
+                | ObjectKind::Model { .. }
+                | ObjectKind::LedScreen { .. } => {
+                    let uuid = object_uuid(obj.id.0, idx);
+                    let mat = gnom3d_to_mvr_matrix(&world).map_err(|e| format!("scene object '{}': {e}", obj.name))?;
+                    let mat_str = format_mvr_matrix(&mat);
+                    let _ = writeln!(xml, "          <SceneObject name=\"{}\" uuid=\"{uuid}\">", escape_xml_attr(&obj.name));
+                    let _ = writeln!(xml, "            <Matrix>{mat_str}</Matrix>");
+                    let bounds = match &obj.kind {
+                        ObjectKind::Stage { width, depth, height } => {
+                            Some((Vec3::new(-width / 2.0, 0.0, -depth / 2.0), Vec3::new(width / 2.0, *height, depth / 2.0)))
+                        }
+                        ObjectKind::Block { size, .. } => Some((-*size / 2.0, *size / 2.0)),
+                        ObjectKind::Steps { width, count, step_depth, step_height } => {
+                            let n = *count as f32;
+                            Some((Vec3::new(-width / 2.0, 0.0, -n * step_depth), Vec3::new(width / 2.0, n * step_height, 0.0)))
+                        }
+                        ObjectKind::LedScreen { width, height, .. } => {
+                            Some((Vec3::new(-width / 2.0, -height / 2.0, -0.1), Vec3::new(width / 2.0, height / 2.0, 0.0)))
+                        }
+                        _ => None,
+                    };
+                    xml.push_str(&geometry(&uuid, bounds));
+                    xml.push_str("          </SceneObject>\n");
+                }
+                // MVR has no camera or audience objects.
+                ObjectKind::Camera { .. }
+                | ObjectKind::Audience { .. }
+                | ObjectKind::HazeVolume { .. }
+                | ObjectKind::HazeMachine { .. } => {}
             }
-            ObjectKind::Truss { length } => {
-                let uuid = object_uuid(obj.id.0, idx);
-                let mat = gnom3d_to_mvr_matrix(&world).map_err(|e| format!("truss '{}': {e}", obj.name))?;
-                let mat_str = format_mvr_matrix(&mat);
-                let _ = writeln!(xml, "          <Truss name=\"{}\" uuid=\"{uuid}\">", escape_xml_attr(&obj.name));
-                let _ = writeln!(xml, "            <Matrix>{mat_str}</Matrix>");
-                // ~290 mm square section, as the generic truss is drawn.
-                xml.push_str(&geometry(&uuid, Some((Vec3::new(-length / 2.0, -0.145, -0.145), Vec3::new(length / 2.0, 0.145, 0.145)))));
-                xml.push_str("          </Truss>\n");
-            }
-            ObjectKind::Stage { .. }
-            | ObjectKind::Block { .. }
-            | ObjectKind::Steps { .. }
-            | ObjectKind::Model { .. }
-            | ObjectKind::LedScreen { .. } => {
-                let uuid = object_uuid(obj.id.0, idx);
-                let mat = gnom3d_to_mvr_matrix(&world).map_err(|e| format!("scene object '{}': {e}", obj.name))?;
-                let mat_str = format_mvr_matrix(&mat);
-                let _ = writeln!(xml, "          <SceneObject name=\"{}\" uuid=\"{uuid}\">", escape_xml_attr(&obj.name));
-                let _ = writeln!(xml, "            <Matrix>{mat_str}</Matrix>");
-                let bounds = match &obj.kind {
-                    ObjectKind::Stage { width, depth, height } => {
-                        Some((Vec3::new(-width / 2.0, 0.0, -depth / 2.0), Vec3::new(width / 2.0, *height, depth / 2.0)))
-                    }
-                    ObjectKind::Block { size, .. } => Some((-*size / 2.0, *size / 2.0)),
-                    ObjectKind::Steps { width, count, step_depth, step_height } => {
-                        let n = *count as f32;
-                        Some((Vec3::new(-width / 2.0, 0.0, -n * step_depth), Vec3::new(width / 2.0, n * step_height, 0.0)))
-                    }
-                    ObjectKind::LedScreen { width, height, .. } => {
-                        Some((Vec3::new(-width / 2.0, -height / 2.0, -0.1), Vec3::new(width / 2.0, height / 2.0, 0.0)))
-                    }
-                    _ => None,
-                };
-                xml.push_str(&geometry(&uuid, bounds));
-                xml.push_str("          </SceneObject>\n");
-            }
-            // MVR has no camera or audience objects.
-            ObjectKind::Camera { .. } | ObjectKind::Audience { .. } | ObjectKind::HazeVolume { .. } | ObjectKind::HazeMachine { .. } => {}
         }
+        xml.push_str("        </ChildList>\n");
+        xml.push_str("      </Layer>\n");
     }
-
-    xml.push_str("        </ChildList>\n");
-    xml.push_str("      </Layer>\n");
     xml.push_str("    </Layers>\n");
     xml.push_str("  </Scene>\n");
     xml.push_str("</GeneralSceneDescription>\n");
@@ -387,9 +412,15 @@ pub fn parse_general_scene_description(xml: &str) -> Result<MvrScene, String> {
             return Err(format!("MVR scene exceeds maximum of {MAX_LAYERS} layers"));
         }
         let layer_matrix = parse_child_matrix(layer_node)?;
+        let (f0, t0, s0) = (out.fixtures.len(), out.trusses.len(), out.scene_objects.len());
         if let Some(child_list) = find_child(layer_node, "ChildList") {
             parse_child_list(child_list, layer_matrix, 0, &mut element_count, &mut out)?;
         }
+        // Everything parsed under this layer belongs to it.
+        let name: String = attr_str(layer_node, "name").trim().chars().take(gnom3d_core::command::MAX_LAYER_NAME).collect();
+        out.fixtures[f0..].iter_mut().for_each(|x| x.layer = name.clone());
+        out.trusses[t0..].iter_mut().for_each(|x| x.layer = name.clone());
+        out.scene_objects[s0..].iter_mut().for_each(|x| x.layer = name.clone());
     }
 
     Ok(out)
@@ -479,7 +510,7 @@ pub fn to_commands(mvr: &MvrScene, type_for: impl Fn(&str) -> Option<String>) ->
             None => (obj.transform, Vec3::ONE),
         };
         commands.push(Command::Insert {
-            object: SceneObject::new(name, transform, ObjectKind::Block { size, color: DEFAULT_SCENE_OBJECT_COLOR }),
+            object: in_layer(SceneObject::new(name, transform, ObjectKind::Block { size, color: DEFAULT_SCENE_OBJECT_COLOR }), &obj.layer),
             index: None,
         });
     }
@@ -500,7 +531,10 @@ pub fn to_commands(mvr: &MvrScene, type_for: impl Fn(&str) -> Option<String>) ->
             }
             None => (truss.transform, DEFAULT_TRUSS_LENGTH_M),
         };
-        commands.push(Command::Insert { object: SceneObject::new(name, transform, ObjectKind::Truss { length }), index: None });
+        commands.push(Command::Insert {
+            object: in_layer(SceneObject::new(name, transform, ObjectKind::Truss { length }), &truss.layer),
+            index: None,
+        });
     }
 
     for (idx, fix) in mvr.fixtures.iter().enumerate() {
@@ -545,16 +579,24 @@ pub fn to_commands(mvr: &MvrScene, type_for: impl Fn(&str) -> Option<String>) ->
         };
 
         commands.push(Command::Insert {
-            object: SceneObject::new(
-                name,
-                fix.transform,
-                ObjectKind::Fixture(Fixture { type_id, mode, patch, state: FixtureState::default() }),
+            object: in_layer(
+                SceneObject::new(
+                    name,
+                    fix.transform,
+                    ObjectKind::Fixture(Fixture { type_id, mode, patch, state: FixtureState::default() }),
+                ),
+                &fix.layer,
             ),
             index: None,
         });
     }
 
     (commands, warnings)
+}
+
+fn in_layer(mut o: SceneObject, layer: &str) -> SceneObject {
+    o.layer = layer.to_owned();
+    o
 }
 
 fn parse_child_list(
@@ -584,7 +626,7 @@ fn parse_child_list(
                 let fixture_id = child_text(node, "FixtureID").filter(|s| !s.is_empty());
                 let address = parse_fixture_address(node)?;
 
-                out.fixtures.push(MvrFixture { uuid, name, fixture_id, gdtf_spec, gdtf_mode, address, transform });
+                out.fixtures.push(MvrFixture { uuid, name, fixture_id, gdtf_spec, gdtf_mode, address, transform, layer: String::new() });
 
                 if let Some(nested) = find_child(node, "ChildList") {
                     parse_child_list(nested, world, depth + 1, element_count, out)?;
@@ -598,7 +640,7 @@ fn parse_child_list(
 
                 let uuid = attr_str(node, "uuid").to_string();
                 let name = attr_str(node, "name").to_string();
-                out.trusses.push(MvrTruss { uuid, name, transform, geometry: geometry_file(node) });
+                out.trusses.push(MvrTruss { uuid, name, transform, geometry: geometry_file(node), layer: String::new() });
 
                 if let Some(nested) = find_child(node, "ChildList") {
                     parse_child_list(nested, world, depth + 1, element_count, out)?;
@@ -612,7 +654,7 @@ fn parse_child_list(
 
                 let uuid = attr_str(node, "uuid").to_string();
                 let name = attr_str(node, "name").to_string();
-                out.scene_objects.push(MvrSceneObject { uuid, name, transform, geometry: geometry_file(node) });
+                out.scene_objects.push(MvrSceneObject { uuid, name, transform, geometry: geometry_file(node), layer: String::new() });
 
                 if let Some(nested) = find_child(node, "ChildList") {
                     parse_child_list(nested, world, depth + 1, element_count, out)?;
@@ -886,6 +928,23 @@ mod tests {
     }
 
     #[test]
+    fn layers_survive_the_round_trip() {
+        let mut scene = gnom3d_core::templates::concert(2);
+        for (i, o) in scene.objects.iter_mut().enumerate() {
+            o.layer = if i % 2 == 0 { "Rig".into() } else { String::new() };
+        }
+        let bytes = export_mvr(&scene, "Show").unwrap();
+        let mvr = import_mvr(&bytes).unwrap();
+        let mut names: Vec<&str> =
+            mvr.trusses.iter().map(|t| t.layer.as_str()).chain(mvr.fixtures.iter().map(|f| f.layer.as_str())).collect();
+        names.sort();
+        names.dedup();
+        assert_eq!(names, ["Rig", "Show"], "objects without a layer go to the show's layer");
+        let (cmds, _) = to_commands(&mvr, |s| Some(s.strip_suffix(".gdtf").unwrap_or(s).to_owned()));
+        assert!(cmds.iter().any(|c| matches!(c, Command::Insert { object, .. } if object.layer == "Rig")));
+    }
+
+    #[test]
     fn truss_models_drawn_from_one_end_are_centred() {
         let glb = |name: &str, min: Vec3, max: Vec3| EmbeddedGdtf { name: name.into(), bytes: gnom3d_core::model::box_glb(min, max) };
         let truss = |geometry: Option<&str>| MvrTruss {
@@ -893,6 +952,7 @@ mod tests {
             name: "T".into(),
             transform: Transform { position: Vec3::new(1.0, 6.0, 0.0), rotation_deg: Vec3::new(0.0, 90.0, 0.0) },
             geometry: geometry.map(String::from),
+            layer: String::new(),
         };
         let mvr = MvrScene {
             version_major: 1,

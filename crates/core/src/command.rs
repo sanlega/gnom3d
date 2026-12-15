@@ -61,6 +61,11 @@ pub enum Command {
         id: ObjectId,
         locked: bool,
     },
+    /// Move an object to a layer (empty for none).
+    SetLayer {
+        id: ObjectId,
+        layer: String,
+    },
     SetAtmosphere {
         atmosphere: Atmosphere,
     },
@@ -234,6 +239,9 @@ pub(crate) fn validate_loaded(scene: &mut Scene) -> Result<(), String> {
         if !o.transform.is_finite() {
             return Err(format!("object {} ('{}') has a non-finite transform", o.id, o.name));
         }
+        if o.layer.chars().count() > MAX_LAYER_NAME {
+            return Err(format!("object {} ('{}') has a layer name longer than {MAX_LAYER_NAME} characters", o.id, o.name));
+        }
         let mut kind = o.kind.clone();
         let checked = match &kind {
             ObjectKind::Fixture(f) if fixtures::find(&f.type_id).is_none() => f.patch.map_or(Ok(()), |p| p.validate()).map(|_| ()),
@@ -245,6 +253,9 @@ pub(crate) fn validate_loaded(scene: &mut Scene) -> Result<(), String> {
     Ok(())
 }
 
+/// Longest layer name accepted.
+pub const MAX_LAYER_NAME: usize = 100;
+
 /// Apply one command. Returns the inverse command (for undo) and what changed.
 pub fn apply(scene: &mut Scene, cmd: Command) -> Result<(Command, Outcome), CommandError> {
     let one = |id: ObjectId| Outcome { affected: vec![id], warnings: vec![] };
@@ -252,6 +263,9 @@ pub fn apply(scene: &mut Scene, cmd: Command) -> Result<(Command, Outcome), Comm
         Command::Insert { mut object, index } => {
             if !object.transform.is_finite() {
                 return err("transform contains non-finite values");
+            }
+            if object.layer.chars().count() > MAX_LAYER_NAME {
+                return err(format!("layer name longer than {MAX_LAYER_NAME} characters"));
             }
             let warnings = validate_kind(scene, &mut object.kind)?;
             if object.id.0 == 0 {
@@ -409,6 +423,14 @@ pub fn apply(scene: &mut Scene, cmd: Command) -> Result<(Command, Outcome), Comm
             let o = find_mut(scene, id)?;
             let old = std::mem::replace(&mut o.locked, locked);
             (Command::SetLocked { id, locked: old }, one(id))
+        }
+        Command::SetLayer { id, layer } => {
+            if layer.chars().count() > MAX_LAYER_NAME {
+                return err(format!("layer name longer than {MAX_LAYER_NAME} characters"));
+            }
+            let o = find_mut(scene, id)?;
+            let old = std::mem::replace(&mut o.layer, layer);
+            (Command::SetLayer { id, layer: old }, one(id))
         }
         Command::SetAtmosphere { atmosphere } => {
             if !(atmosphere.density.is_finite() && (0.0..=2.0).contains(&atmosphere.density)) {
@@ -794,5 +816,17 @@ mod tests {
         d.undo().unwrap();
         let ObjectKind::LedScreen { patch, .. } = d.scene.get(id).unwrap().kind else { unreachable!() };
         assert_eq!(patch, Some(DmxAddress { universe: 1, address: 1 }));
+    }
+
+    #[test]
+    fn layers_are_set_undone_and_bounded() {
+        let mut d = Document::default();
+        let o = SceneObject::new("T", crate::Transform::default(), ObjectKind::Truss { length: 4.0 });
+        let id = d.execute(Command::Insert { object: o, index: None }).unwrap().affected[0];
+        d.execute(Command::SetLayer { id, layer: "Rig".into() }).unwrap();
+        assert_eq!(d.scene.get(id).unwrap().layer, "Rig");
+        d.undo().unwrap();
+        assert_eq!(d.scene.get(id).unwrap().layer, "");
+        assert!(d.execute(Command::SetLayer { id, layer: "x".repeat(MAX_LAYER_NAME + 1) }).is_err());
     }
 }

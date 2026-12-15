@@ -109,12 +109,12 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "scene_update_object",
-        description: "Change name, position, rotation (deg, yaw→pitch→roll), visibility, lock or parametric kind of an object, atomically.",
+        description: "Change name, position, rotation (deg, yaw→pitch→roll), visibility, lock, layer (\"\" for none) or parametric kind of an object, atomically.",
         read_only: false,
         destructive: false,
         schema: || {
             obj(
-                json!({ "id": {"type": "integer"}, "name": {"type": "string"}, "position": vec3(), "rotation_deg": vec3(), "visible": {"type": "boolean"}, "locked": {"type": "boolean"}, "kind": {"type": "object"} }),
+                json!({ "id": {"type": "integer"}, "name": {"type": "string"}, "position": vec3(), "rotation_deg": vec3(), "visible": {"type": "boolean"}, "locked": {"type": "boolean"}, "layer": {"type": "string", "maxLength": 100}, "kind": {"type": "object"} }),
                 &["id"],
             )
         },
@@ -631,6 +631,9 @@ fn run(s: &mut Server, name: &str, a: &Value) -> ToolResult {
             }
             if let Some(l) = opt(a, "locked")? {
                 cmds.push(Command::SetLocked { id, locked: l });
+            }
+            if let Some(layer) = opt::<String>(a, "layer")? {
+                cmds.push(Command::SetLayer { id, layer });
             }
             if let Some(k) = opt(a, "kind")? {
                 cmds.push(Command::SetKind { id, kind: k });

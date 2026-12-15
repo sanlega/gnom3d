@@ -1304,6 +1304,15 @@ impl App {
         });
     }
 
+    /// Layer names in use, sorted, with how many objects each has.
+    fn layers(&self) -> Vec<(String, usize)> {
+        let mut out: std::collections::BTreeMap<String, usize> = Default::default();
+        for o in self.scene().objects.iter().filter(|o| !o.layer.is_empty()) {
+            *out.entry(o.layer.clone()).or_default() += 1;
+        }
+        out.into_iter().collect()
+    }
+
     fn explorer(&mut self, ui: &mut egui::Ui) {
         ui.add_space(6.0);
         if theme::primary_wide(ui, "Añadir desde la biblioteca   L").on_hover_text("Focos, estructuras y modelos con vista 3D").clicked() {
@@ -1330,6 +1339,31 @@ impl App {
         let count = self.scene().objects.len();
         theme::title(ui, "Escena", Some(&format!("{count} objetos")));
         ui.add(egui::TextEdit::singleline(&mut self.explorer_filter).hint_text("Buscar…").desired_width(f32::INFINITY));
+        let layers = self.layers();
+        if !layers.is_empty() {
+            egui::CollapsingHeader::new(format!("Capas · {}", layers.len())).id_salt("layers").default_open(true).show(ui, |ui| {
+                for (name, n) in layers {
+                    let ids: Vec<ObjectId> = self.scene().objects.iter().filter(|o| o.layer == name).map(|o| o.id).collect();
+                    let all_visible = self.scene().objects.iter().filter(|o| o.layer == name).all(|o| o.visible);
+                    let all_locked = self.scene().objects.iter().filter(|o| o.layer == name).all(|o| o.locked);
+                    ui.horizontal(|ui| {
+                        // Buttons first, so a long layer name never pushes them out of the panel.
+                        if ui.small_button(if all_visible { "Ocultar" } else { "Mostrar" }).clicked() {
+                            let commands = ids.iter().map(|&id| Command::SetVisible { id, visible: !all_visible }).collect();
+                            self.exec(Command::Batch { commands });
+                        }
+                        if ui.small_button(if all_locked { "Desbloquear" } else { "Bloquear" }).clicked() {
+                            let commands = ids.iter().map(|&id| Command::SetLocked { id, locked: !all_locked }).collect();
+                            self.exec(Command::Batch { commands });
+                        }
+                        let label = egui::Label::new(RichText::new(format!("{name} · {n}"))).truncate().sense(egui::Sense::click());
+                        if ui.add(label).on_hover_text(format!("{name}: seleccionar sus {n} objetos")).clicked() {
+                            self.selection = ids.clone();
+                        }
+                    });
+                }
+            });
+        }
         let mut select = None;
         let mut select_group = None;
         let mut toggle = None;
@@ -1343,6 +1377,7 @@ impl App {
                 let kind = kind_names(o.kind.label());
                 let matches = filter.is_empty()
                     || o.name.to_lowercase().contains(&filter)
+                    || o.layer.to_lowercase().contains(&filter)
                     || kind.0.to_lowercase().contains(&filter)
                     || kind.1.to_lowercase().contains(&filter);
                 TreeRow {
@@ -1546,6 +1581,26 @@ impl App {
                     let mut name = o.name.clone();
                     if ui.add(egui::TextEdit::singleline(&mut name).desired_width(170.0)).changed() {
                         self.exec_gesture(format!("name{id}"), Command::SetName { id, name });
+                    }
+                });
+                theme::prop(ui, "Capa", |ui| {
+                    let mut layer = o.layer.clone();
+                    if ui.add(egui::TextEdit::singleline(&mut layer).hint_text("Sin capa").desired_width(130.0)).changed() {
+                        self.exec_gesture(format!("layer{id}"), Command::SetLayer { id, layer });
+                    }
+                    let layers = self.layers();
+                    if !layers.is_empty() {
+                        ui.menu_button("▾", |ui| {
+                            for (name, _) in std::iter::once((String::new(), 0)).chain(layers) {
+                                let label = if name.is_empty() { "Sin capa".to_owned() } else { name.clone() };
+                                if ui.button(label).clicked() {
+                                    self.exec(Command::SetLayer { id, layer: name });
+                                    ui.close();
+                                }
+                            }
+                        })
+                        .response
+                        .on_hover_text("Elegir una capa existente");
                     }
                 });
                 theme::prop(ui, "Estado", |ui| {

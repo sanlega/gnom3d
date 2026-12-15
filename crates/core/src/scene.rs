@@ -261,6 +261,9 @@ pub struct SceneObject {
     pub visible: bool,
     #[serde(default)]
     pub locked: bool,
+    /// Layer name (as in MVR); empty for none. Layers group objects to show, hide or lock together.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub layer: String,
 }
 
 fn yes() -> bool {
@@ -269,7 +272,7 @@ fn yes() -> bool {
 
 impl SceneObject {
     pub fn new(name: impl Into<String>, transform: Transform, kind: ObjectKind) -> Self {
-        Self { id: ObjectId(0), name: name.into(), parent: None, transform, kind, visible: true, locked: false }
+        Self { id: ObjectId(0), name: name.into(), parent: None, transform, kind, visible: true, locked: false, layer: String::new() }
     }
     pub fn fixture(&self) -> Option<&Fixture> {
         match &self.kind {
