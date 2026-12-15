@@ -16,7 +16,7 @@ struct Globals {
 struct Light {
     pos: vec4<f32>,   // xyz position, w = range (m)
     dir: vec4<f32>,   // xyz unit beam axis, w = cos(cut-off angle)
-    color: vec4<f32>, // rgb = linear colour × peak candela
+    color: vec4<f32>, // rgb = linear colour × peak candela, w = measured profile + 1 (0 = analytic)
     cone: vec4<f32>,  // x = half beam angle (rad), y = gobo slot (0 open), z = gobo turn (rad), w = edge softness
 };
 
@@ -25,6 +25,11 @@ struct Light {
 @group(0) @binding(2) var shadow_maps: texture_depth_2d_array;
 @group(0) @binding(3) var shadow_sampler: sampler_comparison;
 @group(0) @binding(4) var<storage, read> shadow_mats: array<mat4x4<f32>>;
+@group(0) @binding(5) var<storage, read> profiles: array<f32>;
+
+// Keep in sync with gnom3d_core::fixtures::PROFILE_SAMPLES and photometry::CUTOFF_TO_BEAM.
+const PROFILE_SAMPLES: u32 = 64u;
+const CUTOFF_TO_BEAM: f32 = 2.2782688;
 
 // 1 = lit, 0 = occluded, for light `i` at world point `p` (lights past the shadowed count are always lit).
 fn shadow(i: u32, p: vec3<f32>) -> f32 {
@@ -43,10 +48,20 @@ fn shadow(i: u32, p: vec3<f32>) -> f32 {
     return textureSampleCompareLevel(shadow_maps, shadow_sampler, uv, i32(i), n.z);
 }
 
-// Same distribution as gnom3d_core::photometry::relative_intensity.
-fn profile(cos_a: f32, beam_half: f32) -> f32 {
-    let x = acos(clamp(cos_a, -1.0, 1.0)) / beam_half;
-    return select(0.0, exp(-0.6931472 * x * x), x < 2.2782688);
+// Same distribution as gnom3d_core::photometry::shaped_intensity.
+fn profile(light: Light, cos_a: f32) -> f32 {
+    let x = acos(clamp(cos_a, -1.0, 1.0)) / light.cone.x;
+    let id = u32(light.color.w + 0.5);
+    if id == 0u {
+        return select(0.0, exp(-0.6931472 * x * x), x < CUTOFF_TO_BEAM);
+    }
+    let f = x / CUTOFF_TO_BEAM * f32(PROFILE_SAMPLES - 1u);
+    if f >= f32(PROFILE_SAMPLES - 1u) {
+        return 0.0;
+    }
+    let i = u32(f);
+    let base = (id - 1u) * PROFILE_SAMPLES;
+    return mix(profiles[base + i], profiles[base + i + 1u], fract(f));
 }
 
 fn hash2(p: vec2<f32>) -> f32 {

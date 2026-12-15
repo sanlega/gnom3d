@@ -127,7 +127,14 @@ pub struct FixtureType {
     pub tilt_speed_deg_s: f32,
     pub color: ColorSystem,
     pub modes: Vec<DmxMode>,
+    /// Measured beam shape (IES/LDT): `PROFILE_SAMPLES` relative intensities at
+    /// x = i / (n - 1) × `photometry::CUTOFF_TO_BEAM`, x being angle / half beam angle, so zoom,
+    /// frost and iris scale it like the analytic beam. `None`: analytic Gaussian beam.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beam_profile: Option<Vec<f32>>,
 }
+
+pub const PROFILE_SAMPLES: usize = 64;
 
 impl FixtureType {
     /// Imported types are untrusted data: refuse anything the simulation cannot use safely.
@@ -155,6 +162,11 @@ impl FixtureType {
         ];
         if finite.iter().any(|v| !v.is_finite() || *v < 0.0) {
             return bad("numbers must be finite and not negative");
+        }
+        if let Some(p) = &self.beam_profile
+            && (p.len() != PROFILE_SAMPLES || p.iter().any(|v| !(0.0..=1.0).contains(v)) || p.iter().all(|v| *v == 0.0))
+        {
+            return bad("beam profile must have 64 values within 0..1, not all zero");
         }
         let (lo, hi) = self.beam_angle_deg;
         if !(0.1..=180.0).contains(&lo) || !(lo..=180.0).contains(&hi) {
@@ -308,6 +320,7 @@ fn build_library() -> Vec<FixtureType> {
             tilt_speed_deg_s: 170.0,
             color: ColorSystem::Rgbw,
             modes: vec![moving_rgbw(true), extended("Extended 16ch", moving_rgbw(true), &[Iris, Frost, Gobo, GoboRotation, Prism])],
+            beam_profile: None,
         },
         FixtureType {
             id: "generic.beam".into(),
@@ -327,6 +340,7 @@ fn build_library() -> Vec<FixtureType> {
             tilt_speed_deg_s: 250.0,
             color: ColorSystem::Rgb,
             modes: vec![beam_std.clone(), extended("Extended 12ch", beam_std, &[Gobo, GoboRotation, Prism])],
+            beam_profile: None,
         },
         FixtureType {
             id: "generic.wash".into(),
@@ -346,6 +360,7 @@ fn build_library() -> Vec<FixtureType> {
             tilt_speed_deg_s: 180.0,
             color: ColorSystem::Rgbw,
             modes: vec![moving_rgbw(true), extended("Extended 12ch", moving_rgbw(true), &[Frost])],
+            beam_profile: None,
         },
         FixtureType {
             id: "generic.par64".into(),
@@ -365,6 +380,7 @@ fn build_library() -> Vec<FixtureType> {
             tilt_speed_deg_s: 0.0,
             color: ColorSystem::FixedCct { kelvin: 3200.0 },
             modes: vec![DmxMode { name: "Dimmer 1ch".into(), channels: vec![ch(Dimmer)] }],
+            beam_profile: None,
         },
         FixtureType {
             id: "generic.ledpar".into(),
@@ -387,6 +403,7 @@ fn build_library() -> Vec<FixtureType> {
                 name: "Standard 6ch".into(),
                 channels: vec![ch(Dimmer), ch(Red), ch(Green), ch(Blue), ch(White), ch(Shutter)],
             }],
+            beam_profile: None,
         },
         FixtureType {
             id: "generic.ledbar".into(),
@@ -406,6 +423,7 @@ fn build_library() -> Vec<FixtureType> {
             tilt_speed_deg_s: 0.0,
             color: ColorSystem::Rgb,
             modes: vec![DmxMode { name: "Standard 4ch".into(), channels: vec![ch(Dimmer), ch(Red), ch(Green), ch(Blue)] }],
+            beam_profile: None,
         },
     ]
 }

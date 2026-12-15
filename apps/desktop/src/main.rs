@@ -509,6 +509,22 @@ impl App {
         };
     }
 
+    fn apply_photometry_dialog(&mut self) {
+        let Some(p) = rfd::FileDialog::new().add_filter("Fotometría", &["ies", "ldt", "IES", "LDT"]).pick_file() else { return };
+        let ids = self.fixture_targets().0;
+        let name = p.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
+        let result =
+            std::fs::read(&p).map_err(|e| e.to_string()).and_then(|b| gnom3d_core::ies::apply_commands(self.scene(), &ids, &b, &name));
+        match result {
+            Ok((commands, _)) => {
+                if self.exec(Command::Batch { commands }).is_some() {
+                    self.status = format!("Fotometría {name} aplicada a {} focos", ids.len());
+                }
+            }
+            Err(e) => self.status = format!("Error: no se pudo leer la fotometría: {e}"),
+        }
+    }
+
     fn import_gdtf_dialog(&mut self) {
         let Some(p) = rfd::FileDialog::new().add_filter("GDTF", &["gdtf"]).pick_file() else { return };
         match std::fs::read(&p).map_err(|e| e.to_string()).and_then(|b| gnom3d_gdtf::import_command(&b)) {
@@ -1695,6 +1711,7 @@ impl App {
             theme::warn(ui, &format!("Tipo de foco desconocido: {}", f.type_id));
             return;
         };
+        let mut apply_ies = false;
         theme::section(ui, "Foco", true, |ui| {
             theme::props(ui, "fixture-type", |ui| {
                 theme::prop(ui, "Modelo", |ui| ui.add(egui::Label::new(RichText::new(&t.model).color(theme::TEXT)).wrap()));
@@ -1704,8 +1721,18 @@ impl App {
                     ui.label(RichText::new(library::source_short(t.data_source)).color(theme::MUTED))
                         .on_hover_text(library::source(t.data_source))
                 });
+                theme::prop(ui, "Haz", |ui| match t.beam_profile {
+                    Some(_) => ui.label("medido (IES/LDT)").on_hover_text(&t.notes),
+                    None => ui
+                        .label(RichText::new("analítico").color(theme::MUTED))
+                        .on_hover_text("Curva gaussiana genérica; aplica un IES o LDT del fabricante para el haz real"),
+                });
             });
+            apply_ies = ui.button("Aplicar fotometría IES/LDT…").on_hover_text("A los focos seleccionados").clicked();
         });
+        if apply_ies {
+            self.apply_photometry_dialog();
+        }
         let mut s = f.state;
         let mut changed = false;
         let n = self.fixture_targets().0.len();

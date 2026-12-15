@@ -23,6 +23,63 @@
 
 use serde::Serialize;
 
+/// Largest photometric file accepted (real files are a few KB).
+pub const MAX_FILE_BYTES: usize = 4 * 1024 * 1024;
+
+/// Commands that give the fixtures `ids` the measured beam in `bytes` (an `.ies` or `.ldt` named
+/// `file_name`). Each fixture type involved gets a derived type, embedded in the show, carrying the
+/// measured shape and lumens; the fixtures switch to it. Returns the commands and the new type ids.
+pub fn apply_commands(
+    scene: &crate::Scene,
+    ids: &[crate::ObjectId],
+    bytes: &[u8],
+    file_name: &str,
+) -> Result<(Vec<crate::Command>, Vec<String>), String> {
+    use crate::{Command, ObjectKind, fixtures};
+    if bytes.len() > MAX_FILE_BYTES {
+        return Err("photometric file is too large".into());
+    }
+    let text = String::from_utf8_lossy(bytes);
+    let lower = file_name.to_lowercase();
+    let phot = if lower.ends_with(".ldt") { parse_ldt(&text)? } else { parse_ies(&text)? };
+    let (beam, samples) = phot.beam_profile().ok_or("the file has no usable beam (no 50 % angle)")?;
+    let stem: String = std::path::Path::new(file_name)
+        .file_stem()
+        .map(|s| s.to_string_lossy().chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').take(40).collect())
+        .unwrap_or_default();
+    let stem = if stem.is_empty() { "ies".to_owned() } else { stem.to_lowercase() };
+    let lumens = phot.total_lumens();
+    let mut commands = Vec::new();
+    let mut made: Vec<String> = Vec::new();
+    for &id in ids {
+        let o = scene.get(id).ok_or_else(|| format!("object {id} not found"))?;
+        let Some(f) = o.fixture() else { return Err(format!("object {id} is not a fixture")) };
+        let base = fixtures::find(&f.type_id).ok_or_else(|| format!("unknown fixture type '{}'", f.type_id))?;
+        let root = base.id.split('+').next().unwrap_or(&base.id);
+        let new_id = format!("{root}+{stem}");
+        if !made.contains(&new_id) {
+            let mut t = base.clone();
+            t.id = new_id.clone();
+            t.model = format!("{} · {stem}", base.model.split(" · ").next().unwrap_or(&base.model));
+            if !t.has_zoom() {
+                t.beam_angle_deg = (beam, beam);
+            }
+            if lumens.is_finite() && lumens > 0.0 {
+                t.luminous_flux_lm = lumens;
+            }
+            t.notes = format!("{} Fotometría medida: {file_name} ({}).", base.notes, phot.source);
+            t.beam_profile = Some(samples.clone());
+            t.validate()?;
+            commands.push(Command::SetFixtureType { id: new_id.clone(), fixture_type: Some(Box::new(t)) });
+            made.push(new_id.clone());
+        }
+        let mut f = f.clone();
+        f.type_id = new_id;
+        commands.push(Command::SetKind { id, kind: ObjectKind::Fixture(f) });
+    }
+    Ok((commands, made))
+}
+
 /// Maximum number of vertical or horizontal angles accepted from an untrusted file.
 pub const MAX_ANGLES: usize = 1000;
 /// Maximum number of lamp sets accepted in an EULUMDAT file.
@@ -458,6 +515,25 @@ impl Photometry {
         axial.into_iter().map(|(deg, cd)| (deg, (cd / peak).clamp(0.0, 1.0))).collect()
     }
 
+    /// The beam as GNOM3D stores it on a fixture type: the full beam angle and
+    /// `fixtures::PROFILE_SAMPLES` relative intensities (see `FixtureType::beam_profile`).
+    pub fn beam_profile(&self) -> Option<(f32, Vec<f32>)> {
+        let beam = self.beam_angle_deg().filter(|b| *b > 0.1 && *b < 179.0)?;
+        let axial = self.axial_profile();
+        let n = crate::fixtures::PROFILE_SAMPLES;
+        let at = |deg: f32| {
+            let k = axial.partition_point(|&(a, _)| a < deg);
+            match (axial.get(k.wrapping_sub(1)), axial.get(k)) {
+                (Some(&(a0, v0)), Some(&(a1, v1))) if a1 > a0 => v0 + (v1 - v0) * (deg - a0) / (a1 - a0),
+                (_, Some(&(_, v))) | (Some(&(_, v)), None) => v,
+                _ => 0.0,
+            }
+        };
+        let samples =
+            (0..n).map(|i| at(i as f32 / (n - 1) as f32 * crate::photometry::CUTOFF_TO_BEAM * beam / 2.0).clamp(0.0, 1.0)).collect();
+        Some((beam, samples))
+    }
+
     /// Full beam angle in degrees where the axial profile falls to 50 % of peak, linearly interpolated.
     pub fn beam_angle_deg(&self) -> Option<f32> {
         self.full_angle_at(0.5)
@@ -618,6 +694,38 @@ mod tests {
              {cd_str}\n",
             angles.len()
         )
+    }
+
+    #[test]
+    fn applying_a_file_derives_an_embedded_type_and_switches_the_fixtures() {
+        let mut d = crate::Document::new(crate::templates::theatre());
+        let ids: Vec<_> = d.scene.fixtures().filter(|(_, f)| f.type_id == "generic.par64").map(|(o, _)| o.id).collect();
+        let ies = build_gaussian_spot_ies(9_000.0, 26.0, false);
+        let (cmds, made) = apply_commands(&d.scene, &ids, ies.as_bytes(), "CP62 Medium.ies").unwrap();
+        assert_eq!(made, vec!["generic.par64+cp62medium".to_owned()]);
+        d.execute(crate::Command::Batch { commands: cmds }).unwrap();
+        let t = crate::fixtures::find(&made[0]).unwrap();
+        assert!((t.beam_angle_deg.0 - 26.0).abs() < 0.2);
+        assert!(t.beam_profile.is_some() && t.notes.contains("CP62 Medium.ies"));
+        assert!(d.scene.fixtures().filter(|(_, f)| f.type_id == made[0]).count() == ids.len());
+        assert_eq!(d.scene.fixture_types.len(), 1, "embedded in the show");
+        assert!(apply_commands(&d.scene, &ids, b"garbage", "x.ies").is_err());
+    }
+
+    #[test]
+    fn measured_profile_matches_the_analytic_beam_it_was_made_from() {
+        let phot = parse_ies(&build_gaussian_spot_ies(10_000.0, 20.0, false)).unwrap();
+        let (beam, p) = phot.beam_profile().unwrap();
+        assert!((beam - 20.0).abs() < 0.1);
+        assert_eq!(p.len(), crate::fixtures::PROFILE_SAMPLES);
+        let half = (beam / 2.0).to_radians();
+        for deg in [0.0f32, 5.0, 10.0, 15.0, 20.0] {
+            let (m, a) =
+                (photometry::shaped_intensity(deg.to_radians(), half, Some(&p)), photometry::relative_intensity(deg.to_radians(), half));
+            assert!((m - a).abs() < 0.02, "{deg}°: measured {m} vs analytic {a}");
+        }
+        let (cd_m, cd_a) = (photometry::peak_candela_shaped(10_000.0, beam, Some(&p)), photometry::peak_candela(10_000.0, beam));
+        assert!((cd_m - cd_a).abs() / cd_a < 0.02, "{cd_m} vs {cd_a}");
     }
 
     #[test]

@@ -20,6 +20,7 @@ USAGE:
   gnom3d-cli artnet-test <file.g3d> [--sacn] [--target 127.0.0.1:6454|5568] [--seconds S]
   gnom3d-cli report <file.g3d> <out_dir>
   gnom3d-cli import-gdtf <file.g3d> <fixture.gdtf>
+  gnom3d-cli apply-ies <file.g3d> <beam.ies|.ldt> [--type TYPE_ID]
   gnom3d-cli export-mvr <file.g3d> <out.mvr>
   gnom3d-cli import-mvr <file.g3d> <in.mvr>
 
@@ -86,6 +87,21 @@ fn run(args: &[String]) -> Result<(), String> {
             for w in warnings {
                 println!("  {w}");
             }
+            Ok(())
+        }
+        Some("apply-ies") => {
+            let path = Path::new(positional(args, 1)?);
+            let p = project::load(path)?;
+            let file = positional(args, 2)?;
+            let bytes = std::fs::read(file).map_err(|e| e.to_string())?;
+            let only = flag(args, "--type");
+            let ids: Vec<_> = p.scene.fixtures().filter(|(_, f)| only.is_none_or(|t| f.type_id == t)).map(|(o, _)| o.id).collect();
+            let name = Path::new(file).file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
+            let (commands, types) = gnom3d_core::ies::apply_commands(&p.scene, &ids, &bytes, &name)?;
+            let mut doc = gnom3d_core::Document::new(p.scene);
+            doc.execute(gnom3d_core::Command::Batch { commands }).map_err(|e| e.to_string())?;
+            project::save(path, &ProjectFile::new(p.name, doc.scene))?;
+            println!("{} fixtures now use {}", ids.len(), types.join(", "));
             Ok(())
         }
         Some("export-mvr") => {

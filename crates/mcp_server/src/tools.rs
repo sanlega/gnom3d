@@ -309,6 +309,13 @@ const TOOLS: &[Tool] = &[
         schema: || obj(json!({ "path": {"type": "string"}, "confirm": {"type": "boolean"} }), &["path"]),
     },
     Tool {
+        name: "fixture_apply_photometry",
+        description: "Give fixtures the measured beam of a photometric file (.ies or .ldt, inside the allowed root). Each fixture type involved gets a derived type embedded in the project with the measured shape and lumens; the fixtures switch to it. Untrusted data, validated. One undo step.",
+        read_only: false,
+        destructive: false,
+        schema: || obj(json!({ "ids": {"type": "array", "items": {"type": "integer"}}, "path": {"type": "string"} }), &["ids", "path"]),
+    },
+    Tool {
         name: "scene_import_mvr",
         description: "Add the contents of an MVR file (.mvr, inside the allowed root) to the open project: fixtures with their patch, trusses and objects, plus the fixture types of its embedded GDTF files. Untrusted data, validated. One undo step.",
         read_only: false,
@@ -790,6 +797,21 @@ fn run(s: &mut Server, name: &str, a: &Value) -> ToolResult {
             }
             std::fs::write(&path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
             Ok(json!({ "status": "ok", "path": path }))
+        }
+        "fixture_apply_photometry" => {
+            let ids: Vec<ObjectId> = req(a, "ids")?;
+            let raw: String = req(a, "path")?;
+            let ext = std::path::Path::new(&raw).extension().and_then(|e| e.to_str()).unwrap_or_default().to_lowercase();
+            if ext != "ies" && ext != "ldt" {
+                return Err("path must end in .ies or .ldt".into());
+            }
+            let path = s.resolve(&raw, std::path::Path::new(&raw).extension().and_then(|e| e.to_str()).unwrap_or_default())?;
+            let bytes = std::fs::read(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+            let name = path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
+            let (commands, types) = gnom3d_core::ies::apply_commands(&s.session.doc.scene, &ids, &bytes, &name)?;
+            let mut out = exec(s, Command::Batch { commands })?;
+            out["fixture_types"] = json!(types);
+            Ok(out)
         }
         "scene_import_mvr" => {
             let path = s.resolve(&req::<String>(a, "path")?, "mvr")?;

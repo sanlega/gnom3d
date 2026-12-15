@@ -103,6 +103,7 @@ pub fn to_fixture_type(g: &GdtfFixture) -> Result<(FixtureType, Vec<String>), St
         tilt_speed_deg_s: base.tilt_speed_deg_s,
         color,
         modes,
+        beam_profile: None,
     };
     t.validate()?;
     Ok((t, warnings))

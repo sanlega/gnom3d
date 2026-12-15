@@ -25,6 +25,23 @@ pub fn relative_intensity(angle_rad: f32, beam_half_rad: f32) -> f32 {
 
 /// Peak intensity in candela for `flux_lm` output lumens and a full beam angle in degrees.
 pub fn peak_candela(flux_lm: f32, beam_angle_deg: f32) -> f32 {
+    peak_candela_shaped(flux_lm, beam_angle_deg, None)
+}
+
+/// Relative intensity at `angle_rad` off axis: the measured profile when there is one
+/// (see `FixtureType::beam_profile`), otherwise the analytic beam.
+pub fn shaped_intensity(angle_rad: f32, beam_half_rad: f32, profile: Option<&[f32]>) -> f32 {
+    let Some(p) = profile else { return relative_intensity(angle_rad, beam_half_rad) };
+    let x = angle_rad / beam_half_rad / CUTOFF_TO_BEAM * (p.len() - 1) as f32;
+    if !(0.0..=(p.len() - 1) as f32).contains(&x) {
+        return 0.0;
+    }
+    let i = (x as usize).min(p.len() - 2);
+    p[i] + (p[i + 1] - p[i]) * (x - i as f32)
+}
+
+/// `peak_candela` for a beam of the given shape: the same lumens spread by the measured profile.
+pub fn peak_candela_shaped(flux_lm: f32, beam_angle_deg: f32, profile: Option<&[f32]>) -> f32 {
     let b = (beam_angle_deg / 2.0).to_radians();
     let max = (b * CUTOFF_TO_BEAM).min(std::f32::consts::PI);
     let n = 512;
@@ -32,10 +49,10 @@ pub fn peak_candela(flux_lm: f32, beam_angle_deg: f32) -> f32 {
     let integral: f32 = (0..n)
         .map(|i| {
             let t = (i as f32 + 0.5) * d;
-            relative_intensity(t, b) * t.sin() * d
+            shaped_intensity(t, b, profile) * t.sin() * d
         })
         .sum();
-    flux_lm / (std::f32::consts::TAU * integral)
+    if integral <= 0.0 { 0.0 } else { flux_lm / (std::f32::consts::TAU * integral) }
 }
 
 /// Approximate linear-sRGB colour of a black body, normalised to unit luminance.
@@ -71,6 +88,9 @@ pub struct Emitter {
     /// Half beam angle after zoom, frost and iris.
     pub beam_half_rad: f32,
     pub optics: Optics,
+    /// Measured beam shape of the fixture type, if any.
+    #[serde(skip)]
+    pub profile: Option<&'static [f32]>,
 }
 
 /// What shapes the beam beyond its cone; the renderer draws these, the lux maths ignores them.
@@ -94,7 +114,7 @@ impl Emitter {
     /// Candela (RGB) toward `dir` (unit vector from the source).
     pub fn intensity_toward(&self, dir: Vec3) -> Vec3 {
         let a = self.direction.dot(dir).clamp(-1.0, 1.0).acos();
-        self.intensity * relative_intensity(a, self.beam_half_rad)
+        self.intensity * shaped_intensity(a, self.beam_half_rad, self.profile)
     }
 }
 
@@ -115,7 +135,8 @@ pub fn emitters(scene: &Scene) -> Vec<Emitter> {
         // Frost spreads the same lumens over a wider beam; the iris then cuts the beam down,
         // which narrows it without raising the centre.
         let spread = s.zoom_deg * (1.0 + (FROST_WIDEN - 1.0) * s.frost);
-        let cd = peak_candela(t.luminous_flux_lm, spread) * s.dimmer;
+        let profile = t.beam_profile.as_deref();
+        let cd = peak_candela_shaped(t.luminous_flux_lm, spread, profile) * s.dimmer;
         let iris = 1.0 - (1.0 - IRIS_MIN) * s.iris;
         out.push(Emitter {
             id: o.id,
@@ -131,6 +152,7 @@ pub fn emitters(scene: &Scene) -> Vec<Emitter> {
                 prism_rpm: s.prism_rpm,
                 frost: s.frost,
             },
+            profile,
         });
     }
     out

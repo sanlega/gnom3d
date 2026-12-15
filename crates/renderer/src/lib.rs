@@ -11,6 +11,7 @@
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
 use gnom3d_core::camera::Camera;
+use gnom3d_core::fixtures::PROFILE_SAMPLES;
 use gnom3d_core::geometry::{self, Part, Primitive, Surface};
 use gnom3d_core::photometry::{self, CUTOFF_TO_BEAM};
 use gnom3d_core::{ObjectId, Scene};
@@ -217,6 +218,10 @@ pub struct Renderer {
     globals_buf: wgpu::Buffer,
     lights_buf: wgpu::Buffer,
     lights_cap: usize,
+    /// Measured beam profiles, `PROFILE_SAMPLES` floats each; a light uses one through color.w.
+    profiles: Vec<f32>,
+    profiles_buf: wgpu::Buffer,
+    profiles_cap: usize,
     group0_layout: wgpu::BindGroupLayout,
     group0: wgpu::BindGroup,
     depth_layout: wgpu::BindGroupLayout,
@@ -316,6 +321,16 @@ impl Renderer {
                 },
                 wgpu::BindGroupLayoutEntry {
                     binding: 4,
+                    visibility: vf,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
                     visibility: vf,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Storage { read_only: true },
@@ -527,8 +542,18 @@ impl Renderer {
         });
         let lights_cap = 64;
         let lights_buf = Self::storage(&device, lights_cap);
-        let group0 =
-            Self::make_group0(&device, &group0_layout, &globals_buf, &lights_buf, &shadows.array_view, &shadow_sampler, &shadow_mats_buf);
+        let profiles_cap = 4;
+        let profiles_buf = Self::profile_buffer(&device, profiles_cap);
+        let group0 = Self::make_group0(
+            &device,
+            &group0_layout,
+            &globals_buf,
+            &lights_buf,
+            &shadows.array_view,
+            &shadow_sampler,
+            &shadow_mats_buf,
+            &profiles_buf,
+        );
         let instance_cap = 1024;
         let instance_buf = Self::instance_buffer(&device, instance_cap);
         let meshes = [mesh::GpuMesh::new(&device, &mesh::cube()), mesh::GpuMesh::new(&device, &mesh::cylinder(24))];
@@ -551,6 +576,9 @@ impl Renderer {
             globals_buf,
             lights_buf,
             lights_cap,
+            profiles: Vec::new(),
+            profiles_buf,
+            profiles_cap,
             group0_layout,
             group0,
             depth_layout,
@@ -580,6 +608,15 @@ impl Renderer {
         })
     }
 
+    fn profile_buffer(device: &wgpu::Device, cap: usize) -> wgpu::Buffer {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("beam profiles"),
+            size: (cap * PROFILE_SAMPLES * 4) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
+    }
+
     fn instance_buffer(device: &wgpu::Device, cap: usize) -> wgpu::Buffer {
         device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("instances"),
@@ -589,6 +626,7 @@ impl Renderer {
         })
     }
 
+    #[allow(clippy::too_many_arguments)] // one per binding of group 0
     fn make_group0(
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
@@ -597,6 +635,7 @@ impl Renderer {
         shadow_maps: &wgpu::TextureView,
         shadow_sampler: &wgpu::Sampler,
         shadow_mats: &wgpu::Buffer,
+        profiles: &wgpu::Buffer,
     ) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("group0"),
@@ -607,6 +646,7 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(shadow_maps) },
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(shadow_sampler) },
                 wgpu::BindGroupEntry { binding: 4, resource: shadow_mats.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 5, resource: profiles.as_entire_binding() },
             ],
         })
     }
@@ -620,6 +660,7 @@ impl Renderer {
             &self.shadows.array_view,
             &self.shadow_sampler,
             &self.shadow_mats_buf,
+            &self.profiles_buf,
         );
     }
 
@@ -772,6 +813,8 @@ impl Renderer {
             self.model_batches.push((asset.to_owned(), start..self.instances.len() as u32));
         }
         self.lights.clear();
+        self.profiles.clear();
+        let mut profile_ids: Vec<*const f32> = Vec::new();
         let t = opts.time_s;
         let turns = |rpm: f32| (t * rpm / 60.0).fract() * std::f32::consts::TAU;
         for e in photometry::emitters(scene) {
@@ -782,11 +825,23 @@ impl Renderer {
             let peak = photometry::luminance(e.intensity);
             let cutoff = (e.beam_half_rad * CUTOFF_TO_BEAM).min(85f32.to_radians());
             let cone = [e.beam_half_rad, o.gobo as f32, turns(o.gobo_rpm), 0.03 + 0.3 * o.frost];
+            // 0 = analytic beam, n = measured profile n - 1.
+            let profile = match e.profile.filter(|p| p.len() == PROFILE_SAMPLES) {
+                None => 0.0,
+                Some(p) => match profile_ids.iter().position(|&q| q == p.as_ptr()) {
+                    Some(i) => (i + 1) as f32,
+                    None => {
+                        profile_ids.push(p.as_ptr());
+                        self.profiles.extend_from_slice(p);
+                        profile_ids.len() as f32
+                    }
+                },
+            };
             let mut push = |dir: Vec3, intensity: Vec3| {
                 self.lights.push(GpuLight {
                     pos: [e.position.x, e.position.y, e.position.z, (peak / 1.0).sqrt().clamp(1.0, 300.0)],
                     dir: [dir.x, dir.y, dir.z, cutoff.cos()],
-                    color: [intensity.x, intensity.y, intensity.z, 0.0],
+                    color: [intensity.x, intensity.y, intensity.z, profile],
                     cone,
                 });
             };
@@ -855,6 +910,15 @@ impl Renderer {
         self.queue.write_buffer(&self.instance_buf, 0, bytemuck::cast_slice(&self.instances));
         if !self.lights.is_empty() {
             self.queue.write_buffer(&self.lights_buf, 0, bytemuck::cast_slice(&self.lights));
+        }
+        let n_profiles = self.profiles.len() / PROFILE_SAMPLES;
+        if n_profiles > self.profiles_cap {
+            self.profiles_cap = n_profiles.next_power_of_two();
+            self.profiles_buf = Self::profile_buffer(&self.device, self.profiles_cap);
+            self.rebuild_group0();
+        }
+        if !self.profiles.is_empty() {
+            self.queue.write_buffer(&self.profiles_buf, 0, bytemuck::cast_slice(&self.profiles));
         }
         let vp = camera.view_proj(w as f32 / h as f32);
         let globals = Globals {
@@ -1184,6 +1248,37 @@ mod tests {
         scene.atmosphere.density = 0.0;
         let clear = mean_luma(&r.capture(&scene, &cam, &on).unwrap().0);
         assert!(hazy <= clear + 0.5, "work light must not glow in haze: {hazy} vs {clear}");
+    }
+
+    #[test]
+    fn measured_profiles_reach_the_gpu_once_per_type() {
+        let mut r = match Renderer::headless() {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("SKIPPED: {e}");
+                return;
+            }
+        };
+        let mut t = gnom3d_core::fixtures::find("generic.par64").unwrap().clone();
+        t.id = "test.ring-profile".into();
+        // A hollow beam: dark centre, bright ring.
+        t.beam_profile = Some((0..PROFILE_SAMPLES).map(|i| if (12..30).contains(&i) { 1.0 } else { 0.0 }).collect());
+        gnom3d_core::fixtures::register(t).unwrap();
+        let mut scene = gnom3d_core::templates::theatre();
+        let cam = Camera::default();
+        let opts = RenderOptions { width: 160, height: 90, ambient_lux: 0.0, ..Default::default() };
+        let (analytic, _) = r.capture(&scene, &cam, &opts).unwrap();
+        for o in &mut scene.objects {
+            if let gnom3d_core::ObjectKind::Fixture(f) = &mut o.kind
+                && f.type_id == "generic.par64"
+            {
+                f.type_id = "test.ring-profile".into();
+            }
+        }
+        let (ring, _) = r.capture(&scene, &cam, &opts).unwrap();
+        assert_eq!(r.profiles.len(), PROFILE_SAMPLES, "six FOH PARs share one profile");
+        assert_eq!(r.lights.iter().filter(|l| l.color[3] == 1.0).count(), 6);
+        assert_ne!(mean_luma(&ring), mean_luma(&analytic), "the measured shape changes the picture");
     }
 
     #[test]

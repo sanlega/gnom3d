@@ -92,7 +92,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         if lit <= 0.0 {
             continue;
         }
-        let lux = light.color.rgb * profile(cos_a, light.cone.x) * gobo_mask(light, -l) * ndl / d2 * lit;
+        let lux = light.color.rgb * profile(light, cos_a) * gobo_mask(light, -l) * ndl / d2 * lit;
         let h = normalize(l + v);
         let spec = spec_k * pow(max(dot(n, h), 0.0), shininess) * (shininess + 8.0) / (8.0 * PI);
         radiance += lux * (albedo / PI + spec);
