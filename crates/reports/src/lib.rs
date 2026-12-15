@@ -1,0 +1,725 @@
+//! GNOM3D production reports generated strictly from `&gnom3d_core::Scene`.
+//!
+//! All user-facing text is in Spanish (sentence case). Electrical power and weight values
+//! derived from built-in generic fixture types (`DataSource::Estimated`) are always marked
+//! as estimates.
+
+mod markdown;
+mod svg;
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use glam::{Mat4, Vec3};
+use gnom3d_core::dmx::{self, DmxAddress, PatchIssue};
+use gnom3d_core::fixtures::{self, DataSource};
+use gnom3d_core::{ObjectId, ObjectKind, Scene, geometry};
+use serde::Serialize;
+
+pub use markdown::{patch_csv, rider_markdown};
+pub use svg::plot_svg;
+
+const FLOATING_THRESHOLD_M: f32 = 0.5;
+const PHASE_VOLTAGE_V: f32 = 230.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EquipmentKind {
+    Fixture,
+    Stage,
+    Truss,
+    Block,
+    Steps,
+    Model,
+    Camera,
+}
+
+impl EquipmentKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            EquipmentKind::Fixture => "Luminaria",
+            EquipmentKind::Stage => "Escenario",
+            EquipmentKind::Truss => "Truss",
+            EquipmentKind::Block => "Muro / bloque",
+            EquipmentKind::Steps => "Escalera / grada",
+            EquipmentKind::Model => "Modelo 3D",
+            EquipmentKind::Camera => "Cámara",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct EquipmentLine {
+    pub kind: EquipmentKind,
+    /// Library fixture type identifier when `kind == EquipmentKind::Fixture`.
+    pub type_id: Option<String>,
+    pub count: usize,
+    pub model: String,
+    pub manufacturer: Option<String>,
+    /// Total length in metres (truss lines only).
+    pub total_length_m: Option<f32>,
+    /// Total electrical power in watts (known fixture types only).
+    pub total_power_w: Option<f32>,
+    /// Total weight in kilograms (known fixture types only).
+    pub total_weight_kg: Option<f32>,
+    /// True when power and weight come from `DataSource::Estimated`.
+    pub estimated: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct PatchLine {
+    pub id: ObjectId,
+    pub name: String,
+    pub model: String,
+    pub mode: String,
+    pub patch: Option<DmxAddress>,
+    /// Formatted as `U.AAA` (matching `DmxAddress::Display`), or `None` if unpatched.
+    pub address: Option<String>,
+    /// Number of DMX channels occupied by the selected mode, or `None` if type/mode is unknown.
+    pub footprint: Option<u16>,
+    /// Human-readable conflict note derived from `dmx::find_conflicts`, if any.
+    pub conflict: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Severity {
+    Error,
+    Aviso,
+    Info,
+}
+
+impl Severity {
+    pub fn label(self) -> &'static str {
+        match self {
+            Severity::Error => "Error",
+            Severity::Aviso => "Aviso",
+            Severity::Info => "Info",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Check {
+    pub severity: Severity,
+    pub message: String,
+    pub objects: Vec<ObjectId>,
+}
+
+pub(crate) fn fmt_num(v: f32) -> String {
+    let s = format!("{v:.2}");
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    if s == "-0" { "0".to_owned() } else { s.to_owned() }
+}
+
+/// Summarise equipment in `scene`: one line per fixture type, plus structure and camera lines
+/// (stages grouped by size, truss with total length in metres, walls/blocks, steps, models, cameras).
+pub fn equipment(scene: &Scene) -> Vec<EquipmentLine> {
+    struct StageGroup {
+        count: usize,
+        width: f32,
+        depth: f32,
+        height: f32,
+    }
+    let mut fixture_counts: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut stages: BTreeMap<[i32; 3], StageGroup> = BTreeMap::new();
+    let mut truss_count = 0usize;
+    let mut truss_length = 0.0f32;
+    let mut block_count = 0usize;
+    let mut steps_count = 0usize;
+    let mut model_count = 0usize;
+    let mut camera_count = 0usize;
+
+    for obj in &scene.objects {
+        match &obj.kind {
+            ObjectKind::Fixture(f) => {
+                *fixture_counts.entry(f.type_id.as_str()).or_insert(0) += 1;
+            }
+            ObjectKind::Stage { width, depth, height } => {
+                let key = [(width * 1000.0).round() as i32, (depth * 1000.0).round() as i32, (height * 1000.0).round() as i32];
+                let entry = stages.entry(key).or_insert(StageGroup { count: 0, width: *width, depth: *depth, height: *height });
+                entry.count += 1;
+            }
+            ObjectKind::Truss { length } => {
+                truss_count += 1;
+                truss_length += *length;
+            }
+            ObjectKind::Block { .. } => block_count += 1,
+            ObjectKind::Steps { .. } => steps_count += 1,
+            ObjectKind::Model { .. } => model_count += 1,
+            ObjectKind::Camera { .. } => camera_count += 1,
+        }
+    }
+
+    let mut out = Vec::new();
+
+    for (type_id, count) in fixture_counts {
+        if let Some(t) = fixtures::find(type_id) {
+            out.push(EquipmentLine {
+                kind: EquipmentKind::Fixture,
+                type_id: Some(type_id.to_owned()),
+                count,
+                model: t.model.to_owned(),
+                manufacturer: Some(t.manufacturer.to_owned()),
+                total_length_m: None,
+                total_power_w: Some(t.power_w * count as f32),
+                total_weight_kg: Some(t.weight_kg * count as f32),
+                estimated: t.data_source == DataSource::Estimated,
+            });
+        } else {
+            out.push(EquipmentLine {
+                kind: EquipmentKind::Fixture,
+                type_id: Some(type_id.to_owned()),
+                count,
+                model: format!("Tipo desconocido ({type_id})"),
+                manufacturer: None,
+                total_length_m: None,
+                total_power_w: None,
+                total_weight_kg: None,
+                estimated: false,
+            });
+        }
+    }
+
+    for g in stages.into_values() {
+        out.push(EquipmentLine {
+            kind: EquipmentKind::Stage,
+            type_id: None,
+            count: g.count,
+            model: format!("Escenario {} × {} × {} m", fmt_num(g.width), fmt_num(g.depth), fmt_num(g.height)),
+            manufacturer: None,
+            total_length_m: None,
+            total_power_w: None,
+            total_weight_kg: None,
+            estimated: false,
+        });
+    }
+
+    if truss_count > 0 {
+        out.push(EquipmentLine {
+            kind: EquipmentKind::Truss,
+            type_id: None,
+            count: truss_count,
+            model: format!("Truss ({} m totales)", fmt_num(truss_length)),
+            manufacturer: None,
+            total_length_m: Some(truss_length),
+            total_power_w: None,
+            total_weight_kg: None,
+            estimated: false,
+        });
+    }
+
+    if block_count > 0 {
+        out.push(EquipmentLine {
+            kind: EquipmentKind::Block,
+            type_id: None,
+            count: block_count,
+            model: "Muro / bloque".to_owned(),
+            manufacturer: None,
+            total_length_m: None,
+            total_power_w: None,
+            total_weight_kg: None,
+            estimated: false,
+        });
+    }
+
+    if steps_count > 0 {
+        out.push(EquipmentLine {
+            kind: EquipmentKind::Steps,
+            type_id: None,
+            count: steps_count,
+            model: "Escalera / grada".to_owned(),
+            manufacturer: None,
+            total_length_m: None,
+            total_power_w: None,
+            total_weight_kg: None,
+            estimated: false,
+        });
+    }
+
+    if model_count > 0 {
+        out.push(EquipmentLine {
+            kind: EquipmentKind::Model,
+            type_id: None,
+            count: model_count,
+            model: "Modelo 3D".to_owned(),
+            manufacturer: None,
+            total_length_m: None,
+            total_power_w: None,
+            total_weight_kg: None,
+            estimated: false,
+        });
+    }
+
+    if camera_count > 0 {
+        out.push(EquipmentLine {
+            kind: EquipmentKind::Camera,
+            type_id: None,
+            count: camera_count,
+            model: "Cámara".to_owned(),
+            manufacturer: None,
+            total_length_m: None,
+            total_power_w: None,
+            total_weight_kg: None,
+            estimated: false,
+        });
+    }
+
+    out
+}
+
+fn object_name(scene: &Scene, id: ObjectId) -> String {
+    scene.get(id).map_or_else(|| format!("#{id}"), |o| o.name.clone())
+}
+
+/// Build the DMX patch sheet sorted by universe and address, with unpatched fixtures listed last.
+pub fn patch_sheet(scene: &Scene) -> Vec<PatchLine> {
+    let issues = dmx::find_conflicts(scene);
+    let mut notes: BTreeMap<ObjectId, Vec<String>> = BTreeMap::new();
+    for issue in &issues {
+        match *issue {
+            PatchIssue::Overlap { a, b, universe, first_channel } => {
+                let name_a = object_name(scene, a);
+                let name_b = object_name(scene, b);
+                let ch = DmxAddress { universe, address: first_channel };
+                notes.entry(a).or_default().push(format!("Solape con {name_b} en {ch}"));
+                notes.entry(b).or_default().push(format!("Solape con {name_a} en {ch}"));
+            }
+            PatchIssue::OutOfUniverse { id, universe, last_channel } => {
+                notes.entry(id).or_default().push(format!("Excede el universo {universe} (canal final {last_channel})"));
+            }
+        }
+    }
+
+    let mut rows: Vec<PatchLine> = scene
+        .fixtures()
+        .map(|(obj, f)| {
+            let (model, mode) = match fixtures::find(&f.type_id) {
+                Some(t) => {
+                    let mode_name = t.mode(f.mode).map_or_else(|| format!("Modo desconocido ({})", f.mode), |m| m.name.to_owned());
+                    (t.model.to_owned(), mode_name)
+                }
+                None => (format!("Tipo desconocido ({})", f.type_id), "Desconocido".to_owned()),
+            };
+            let conflict = notes.get(&obj.id).map(|v| v.join("; "));
+            PatchLine {
+                id: obj.id,
+                name: obj.name.clone(),
+                model,
+                mode,
+                patch: f.patch,
+                address: f.patch.map(|p| p.to_string()),
+                footprint: dmx::footprint(f),
+                conflict,
+            }
+        })
+        .collect();
+
+    rows.sort_by(|a, b| {
+        a.patch
+            .is_none()
+            .cmp(&b.patch.is_none())
+            .then_with(|| a.patch.cmp(&b.patch))
+            .then_with(|| a.name.cmp(&b.name))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    rows
+}
+
+fn is_structure(kind: &ObjectKind) -> bool {
+    matches!(
+        kind,
+        ObjectKind::Stage { .. }
+            | ObjectKind::Truss { .. }
+            | ObjectKind::Block { .. }
+            | ObjectKind::Steps { .. }
+            | ObjectKind::Model { .. }
+    )
+}
+
+/// Shortest Euclidean distance from `point` to the transformed unit cube `[-0.5, 0.5]^3`.
+fn point_to_part_distance(point: Vec3, m: Mat4) -> f32 {
+    let center = m.col(3).truncate();
+    let cols = [m.col(0).truncate(), m.col(1).truncate(), m.col(2).truncate()];
+    let lens = cols.map(Vec3::length);
+    if lens.iter().all(|&l| l > 1e-9) {
+        let axes = [cols[0] / lens[0], cols[1] / lens[1], cols[2] / lens[2]];
+        let ortho = axes[0].dot(axes[1]).abs() < 1e-3 && axes[0].dot(axes[2]).abs() < 1e-3 && axes[1].dot(axes[2]).abs() < 1e-3;
+        if ortho {
+            let d = point - center;
+            let mut dist_sq = 0.0f32;
+            for i in 0..3 {
+                let half = 0.5 * lens[i];
+                let proj = d.dot(axes[i]);
+                let excess = proj - proj.clamp(-half, half);
+                dist_sq += excess * excess;
+            }
+            return dist_sq.sqrt();
+        }
+    }
+    let (mut lo, mut hi) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
+    for sx in [-0.5f32, 0.5] {
+        for sy in [-0.5f32, 0.5] {
+            for sz in [-0.5f32, 0.5] {
+                let p = m.transform_point3(Vec3::new(sx, sy, sz));
+                lo = lo.min(p);
+                hi = hi.max(p);
+            }
+        }
+    }
+    (point - point.clamp(lo, hi)).length()
+}
+
+/// Production checks for a lighting designer / production manager:
+/// DMX conflicts, unknown fixture types, unpatched fixtures, potentially floating fixtures,
+/// universes in use, and estimated total power and current on a 230 V phase.
+pub fn checks(scene: &Scene) -> Vec<Check> {
+    let mut out = Vec::new();
+
+    // 1. DMX patch overlaps and out-of-universe errors.
+    for issue in dmx::find_conflicts(scene) {
+        match issue {
+            PatchIssue::Overlap { a, b, universe, first_channel } => {
+                let ch = DmxAddress { universe, address: first_channel };
+                out.push(Check {
+                    severity: Severity::Error,
+                    message: format!("Solape DMX entre «{}» y «{}» en el canal {ch}.", object_name(scene, a), object_name(scene, b)),
+                    objects: vec![a, b],
+                });
+            }
+            PatchIssue::OutOfUniverse { id, universe, last_channel } => {
+                out.push(Check {
+                    severity: Severity::Error,
+                    message: format!(
+                        "La luminaria «{}» excede el universo {universe} (llega al canal {last_channel}).",
+                        object_name(scene, id)
+                    ),
+                    objects: vec![id],
+                });
+            }
+        }
+    }
+
+    // 2. Unknown fixture types (and invalid DMX modes).
+    let mut unknown_count = 0usize;
+    let mut total_power_w = 0.0f32;
+    let mut any_estimated = false;
+    let mut unpatched: Vec<(ObjectId, String)> = Vec::new();
+    let mut universes: BTreeSet<u16> = BTreeSet::new();
+
+    for (obj, f) in scene.fixtures() {
+        if let Some(p) = f.patch {
+            universes.insert(p.universe);
+        } else {
+            unpatched.push((obj.id, obj.name.clone()));
+        }
+        match fixtures::find(&f.type_id) {
+            Some(t) => {
+                total_power_w += t.power_w;
+                if t.data_source == DataSource::Estimated {
+                    any_estimated = true;
+                }
+                if t.mode(f.mode).is_none() {
+                    out.push(Check {
+                        severity: Severity::Error,
+                        message: format!("La luminaria «{}» tiene un modo DMX inválido ({}).", obj.name, f.mode),
+                        objects: vec![obj.id],
+                    });
+                }
+            }
+            None => {
+                unknown_count += 1;
+                out.push(Check {
+                    severity: Severity::Error,
+                    message: format!("La luminaria «{}» usa un tipo desconocido («{}»).", obj.name, f.type_id),
+                    objects: vec![obj.id],
+                });
+            }
+        }
+    }
+
+    // 3. Unpatched fixtures.
+    if !unpatched.is_empty() {
+        let ids: Vec<ObjectId> = unpatched.iter().map(|(id, _)| *id).collect();
+        let message = if unpatched.len() == 1 {
+            format!("La luminaria «{}» está sin parchear.", unpatched[0].1)
+        } else {
+            let names: Vec<&str> = unpatched.iter().take(8).map(|(_, n)| n.as_str()).collect();
+            let suffix = if unpatched.len() > 8 { format!(" y {} más", unpatched.len() - 8) } else { String::new() };
+            format!("{} luminarias sin parchear: {}{suffix}.", unpatched.len(), names.join(", "))
+        };
+        out.push(Check { severity: Severity::Aviso, message, objects: ids });
+    }
+
+    // 4. Fixtures not hung near any structure (> 0.5 m from every structure bounding box).
+    let mut structure_parts: Vec<geometry::Part> = Vec::new();
+    for obj in &scene.objects {
+        if is_structure(&obj.kind) {
+            geometry::parts(scene, obj, &mut structure_parts);
+        }
+    }
+
+    for (obj, _) in scene.fixtures() {
+        let min_dist =
+            structure_parts.iter().map(|part| point_to_part_distance(obj.transform.position, part.matrix)).fold(f32::INFINITY, f32::min);
+        if min_dist > FLOATING_THRESHOLD_M {
+            let message = if min_dist.is_finite() {
+                format!("La luminaria «{}» está a {} m de la estructura más cercana (puede estar flotando).", obj.name, fmt_num(min_dist))
+            } else {
+                format!("La luminaria «{}» no tiene ninguna estructura cercana (puede estar flotando).", obj.name)
+            };
+            out.push(Check { severity: Severity::Aviso, message, objects: vec![obj.id] });
+        }
+    }
+
+    // 5. Universes in use.
+    if universes.is_empty() {
+        out.push(Check { severity: Severity::Info, message: "No hay universos DMX en uso.".to_owned(), objects: Vec::new() });
+    } else {
+        let list = universes.iter().map(|u| format!("U{u}")).collect::<Vec<_>>().join(", ");
+        let msg = if universes.len() == 1 {
+            format!("Universo DMX en uso: {list}.")
+        } else {
+            format!("Universos DMX en uso ({}): {list}.", universes.len())
+        };
+        out.push(Check { severity: Severity::Info, message: msg, objects: Vec::new() });
+    }
+
+    // 6. Total estimated power and 230 V phase current (I = P / 230).
+    let current_a = total_power_w / PHASE_VOLTAGE_V;
+    let source_note = if any_estimated { "datos estimados de biblioteca" } else { "cálculo estimado I = P/230" };
+    let missing_note =
+        if unknown_count > 0 { format!(" No incluye {unknown_count} luminaria(s) de tipo desconocido.") } else { String::new() };
+    out.push(Check {
+        severity: Severity::Info,
+        message: format!("Potencia total estimada: {total_power_w:.0} W ({current_a:.1} A en fase de 230 V; {source_note}).{missing_note}"),
+        objects: Vec::new(),
+    });
+
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gnom3d_core::{Fixture, FixtureState, SceneObject, Transform, templates};
+
+    /// Simple well-formedness check for our generated standalone SVG:
+    /// verifies `<svg ...>` root, balanced open/close tags, and no unescaped `<` inside text.
+    fn assert_svg_balanced(svg: &str) {
+        assert!(svg.starts_with("<svg "), "SVG must start with <svg");
+        assert!(svg.contains("xmlns=\"http://www.w3.org/2000/svg\""), "SVG must declare xmlns");
+        assert!(svg.trim_end().ends_with("</svg>"), "SVG must end with </svg>");
+
+        let mut stack: Vec<String> = Vec::new();
+        let bytes = svg.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'<' {
+                let end = svg[i + 1..].find('>').expect("unclosed tag in SVG") + i + 1;
+                let inner = svg[i + 1..end].trim();
+                assert!(!inner.contains('<'), "unexpected '<' inside tag: {inner}");
+                if let Some(closing) = inner.strip_prefix('/') {
+                    let name = closing.trim();
+                    let open = stack.pop().unwrap_or_else(|| panic!("unexpected closing tag </{name}>"));
+                    assert_eq!(open, name, "mismatched tag: expected </{open}>, got </{name}>");
+                } else if !inner.ends_with('/') && !inner.starts_with('?') && !inner.starts_with('!') {
+                    let name = inner.split_whitespace().next().expect("empty tag name");
+                    stack.push(name.to_owned());
+                }
+                i = end + 1;
+            } else {
+                i += 1;
+            }
+        }
+        assert!(stack.is_empty(), "unclosed SVG tags: {stack:?}");
+    }
+
+    #[test]
+    fn concert_totals_match_scene_and_mark_estimates() {
+        let scene = templates::concert(8);
+        let equip = equipment(&scene);
+
+        let fixture_count: usize = equip.iter().filter(|l| l.kind == EquipmentKind::Fixture).map(|l| l.count).sum();
+        assert_eq!(fixture_count, scene.fixtures().count());
+
+        let expected_power: f32 = scene.fixtures().filter_map(|(_, f)| fixtures::find(&f.type_id).map(|t| t.power_w)).sum();
+        let reported_power: f32 = equip.iter().filter_map(|l| l.total_power_w).sum();
+        assert!((reported_power - expected_power).abs() < 1e-3, "power {reported_power} != {expected_power}");
+
+        let expected_weight: f32 = scene.fixtures().filter_map(|(_, f)| fixtures::find(&f.type_id).map(|t| t.weight_kg)).sum();
+        let reported_weight: f32 = equip.iter().filter_map(|l| l.total_weight_kg).sum();
+        assert!((reported_weight - expected_weight).abs() < 1e-3);
+
+        for line in equip.iter().filter(|l| l.kind == EquipmentKind::Fixture) {
+            assert!(line.estimated, "built-in generic types must be flagged as estimated");
+        }
+
+        // Truss total length matches sum of trusses in scene.
+        let truss = equip.iter().find(|l| l.kind == EquipmentKind::Truss).expect("concert has truss");
+        let expected_truss: f32 = scene
+            .objects
+            .iter()
+            .filter_map(|o| match o.kind {
+                ObjectKind::Truss { length } => Some(length),
+                _ => None,
+            })
+            .sum();
+        assert!((truss.total_length_m.unwrap() - expected_truss).abs() < 1e-3);
+
+        let md = rider_markdown("Concierto de prueba", &scene);
+        assert!(md.contains("# Rider técnico — Concierto de prueba"));
+        assert!(md.contains("estimad"));
+        assert!(!md.contains("YYYY") && !md.contains("____"), "must not contain date placeholders");
+
+        // Verify JSON serialisability of public report structs.
+        assert!(serde_json::to_value(&equip).is_ok());
+        assert!(serde_json::to_value(patch_sheet(&scene)).is_ok());
+        assert!(serde_json::to_value(checks(&scene)).is_ok());
+    }
+
+    #[test]
+    fn theatre_totals_structures_and_clean_checks() {
+        let scene = templates::theatre();
+        let equip = equipment(&scene);
+
+        let fixture_count: usize = equip.iter().filter(|l| l.kind == EquipmentKind::Fixture).map(|l| l.count).sum();
+        assert_eq!(fixture_count, scene.fixtures().count());
+        assert_eq!(fixture_count, 12);
+
+        let expected_power: f32 = scene.fixtures().filter_map(|(_, f)| fixtures::find(&f.type_id).map(|t| t.power_w)).sum();
+        let reported_power: f32 = equip.iter().filter_map(|l| l.total_power_w).sum();
+        assert!((reported_power - expected_power).abs() < 1e-3);
+
+        // Theatre has stage, 2 trusses (20 m total), 3 walls (blocks), 3 steps.
+        let stage = equip.iter().find(|l| l.kind == EquipmentKind::Stage).unwrap();
+        assert!(stage.model.contains("10 × 7 × 1"));
+        let truss = equip.iter().find(|l| l.kind == EquipmentKind::Truss).unwrap();
+        assert_eq!(truss.count, 2);
+        assert!((truss.total_length_m.unwrap() - 20.0).abs() < 1e-3);
+        assert_eq!(equip.iter().find(|l| l.kind == EquipmentKind::Block).unwrap().count, 3);
+        assert_eq!(equip.iter().find(|l| l.kind == EquipmentKind::Steps).unwrap().count, 3);
+
+        // Every theatre fixture is hung on FOH bar or Wash truss, and patched cleanly.
+        let c = checks(&scene);
+        assert!(c.iter().all(|x| x.severity == Severity::Info), "unexpected warnings/errors in theatre(): {c:?}");
+        assert!(c.iter().any(|x| x.message.contains("U1")));
+        let expected_amps = expected_power / 230.0;
+        assert!(c.iter().any(|x| x.message.contains(&format!("{expected_amps:.1} A"))));
+    }
+
+    #[test]
+    fn csv_header_and_rfc4180_quoting() {
+        let mut scene = templates::theatre();
+        scene.objects.iter_mut().find(|o| o.fixture().is_some()).unwrap().name = "FOH 1, \"principal\"".to_owned();
+
+        let csv = patch_csv(&scene);
+        let lines: Vec<&str> = csv.lines().collect();
+        assert_eq!(lines[0], "Dirección,Luminaria,Modelo,Modo,Canales,Conflicto");
+        assert_eq!(lines.len(), 1 + scene.fixtures().count());
+        assert!(
+            lines.iter().any(|l| l.contains("\"FOH 1, \"\"principal\"\"\"")),
+            "name with comma and quotes must be RFC 4180 escaped:\n{csv}"
+        );
+    }
+
+    #[test]
+    fn overlapping_patch_and_unpatched_and_unknown_type_show_up() {
+        let mut scene = templates::concert(8);
+        // Deliberately overlap two fixtures on universe 1, address 1.
+        let mut fixtures_mut = scene.objects.iter_mut().filter_map(|o| match &mut o.kind {
+            ObjectKind::Fixture(f) => Some(f),
+            _ => None,
+        });
+        let first = fixtures_mut.next().unwrap();
+        first.patch = Some(DmxAddress { universe: 1, address: 1 });
+        let second = fixtures_mut.next().unwrap();
+        second.patch = Some(DmxAddress { universe: 1, address: 5 });
+        // Leave the third unpatched.
+        let third = fixtures_mut.next().unwrap();
+        third.patch = None;
+
+        // Add an unknown fixture type.
+        let mut unknown = SceneObject::new(
+            "Desconocida 1",
+            Transform::at(Vec3::new(0.0, 1.2, 0.0)),
+            ObjectKind::Fixture(Fixture {
+                type_id: "vendor.mystery".into(),
+                mode: 0,
+                patch: Some(DmxAddress { universe: 2, address: 1 }),
+                state: FixtureState::default(),
+            }),
+        );
+        unknown.id = scene.alloc_id();
+        scene.objects.push(unknown);
+
+        let patch = patch_sheet(&scene);
+        assert!(patch.last().unwrap().patch.is_none(), "unpatched fixtures must be listed last");
+        assert!(patch.iter().any(|p| p.conflict.as_deref().is_some_and(|c| c.contains("Solape"))));
+
+        let c = checks(&scene);
+        assert!(c.iter().any(|x| x.severity == Severity::Error && x.message.contains("Solape DMX")));
+        assert!(c.iter().any(|x| x.severity == Severity::Error && x.message.contains("vendor.mystery")));
+        assert!(c.iter().any(|x| x.severity == Severity::Aviso && x.message.contains("sin parchear")));
+    }
+
+    #[test]
+    fn floating_fixture_5m_away_is_flagged() {
+        let mut scene = templates::theatre();
+        let mut floater = SceneObject::new(
+            "Spot flotante",
+            Transform::at(Vec3::new(0.0, 13.0, 0.0)), // > 5 m above every truss, wall and stage
+            ObjectKind::Fixture(Fixture {
+                type_id: "generic.spot".into(),
+                mode: 0,
+                patch: Some(DmxAddress { universe: 2, address: 1 }),
+                state: FixtureState::default(),
+            }),
+        );
+        floater.id = scene.alloc_id();
+        let floater_id = floater.id;
+        scene.objects.push(floater);
+
+        let c = checks(&scene);
+        let flagged =
+            c.iter().find(|x| x.severity == Severity::Aviso && x.objects.contains(&floater_id)).expect("floating fixture must be flagged");
+        assert!(flagged.message.contains("puede estar flotando"), "unexpected message: {}", flagged.message);
+    }
+
+    #[test]
+    fn svg_plot_is_valid_balanced_and_contains_every_fixture() {
+        for mut scene in [templates::concert(8), templates::theatre()] {
+            // Also include a camera, an LED bar, and special XML characters in a name.
+            let mut cam =
+                SceneObject::new("Cámara FOH <1>", Transform::at(Vec3::new(0.0, 2.0, 14.0)), ObjectKind::Camera { fov_y_deg: 50.0 });
+            cam.id = scene.alloc_id();
+            scene.objects.push(cam);
+
+            let mut bar = SceneObject::new(
+                "Barra L&R",
+                Transform::at(Vec3::new(0.0, 1.2, -3.5)),
+                ObjectKind::Fixture(Fixture {
+                    type_id: "generic.ledbar".into(),
+                    mode: 0,
+                    patch: Some(DmxAddress { universe: 2, address: 10 }),
+                    state: FixtureState::default(),
+                }),
+            );
+            bar.id = scene.alloc_id();
+            scene.objects.push(bar);
+
+            let svg = plot_svg(&scene);
+            assert_svg_balanced(&svg);
+            assert!(svg.contains("width=\"1600\""));
+            assert!(svg.contains("Barra L&amp;R"));
+            assert!(svg.contains("Cámara FOH &lt;1&gt;"));
+
+            for (obj, _) in scene.fixtures() {
+                let escaped = svg::escape_xml(&obj.name);
+                assert!(svg.contains(&escaped), "SVG missing fixture name '{}'", obj.name);
+            }
+        }
+
+        // Empty scene also produces valid standalone SVG.
+        assert_svg_balanced(&plot_svg(&templates::empty()));
+    }
+}
