@@ -174,6 +174,23 @@ fn models_and_cameras() {
 }
 
 #[test]
+fn theatre_arrange_and_arrays() {
+    let mut s = server(temp_root("arrange"), false);
+    ok(&mut s, "project_create", json!({ "name": "T", "template": "theatre" }));
+    assert_eq!(ok(&mut s, "project_validate", json!({}))["valid"], true);
+    let b = ok(&mut s, "fixture_add", json!({ "type_id": "generic.ledpar", "position": [0, 0, 0], "spacing": [1, 0, 3], "count": 3 }));
+    let ids = b["affected"].clone();
+    ok(&mut s, "scene_arrange", json!({ "ids": ids, "op": "align", "axis": "z" }));
+    let last = ok(&mut s, "scene_get_object", json!({ "id": ids[2] }));
+    assert_eq!(last["transform"]["position"][2], 0.0);
+    let arr = ok(&mut s, "scene_array", json!({ "ids": [ids[0]], "count": 8, "rotate_deg": 45, "center": [0, 0, -4] }));
+    assert_eq!(arr["affected"].as_array().unwrap().len(), 7);
+    assert_eq!(call(&mut s, "scene_arrange", json!({ "ids": [ids[0]], "op": "distribute", "axis": "x" }))["isError"], true);
+    ok(&mut s, "scene_undo", json!({}));
+    assert_eq!(ok(&mut s, "scene_list_objects", json!({ "kind": "fixture" }))["total"], 15, "array undone in one step");
+}
+
+#[test]
 fn resources_and_prompts() {
     let mut s = server(temp_root("res"), false);
     let list = s.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "resources/list" })).unwrap();

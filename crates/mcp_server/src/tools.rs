@@ -5,7 +5,7 @@ use gnom3d_core::camera::Camera;
 use gnom3d_core::command::Command;
 use gnom3d_core::dmx::{self, DmxAddress};
 use gnom3d_core::{Fixture, FixtureState, ObjectId, ObjectKind, SceneObject, Transform};
-use gnom3d_core::{fixtures, photometry, templates};
+use gnom3d_core::{arrange, fixtures, photometry, templates};
 use gnom3d_renderer::{Quality, RenderOptions};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -38,12 +38,12 @@ fn empty() -> Value {
 const TOOLS: &[Tool] = &[
     Tool {
         name: "project_create",
-        description: "Create a new project in memory (template 'empty' or 'concert'). Requires confirm:true if the open project has unsaved changes.",
+        description: "Create a new project in memory (template 'empty', 'concert' or 'theatre'). Requires confirm:true if the open project has unsaved changes.",
         read_only: false,
         destructive: true,
         schema: || {
             obj(
-                json!({ "name": {"type": "string"}, "template": {"enum": ["empty", "concert"]}, "moving_heads": {"type": "integer", "minimum": 0, "maximum": 5000}, "confirm": {"type": "boolean"} }),
+                json!({ "name": {"type": "string"}, "template": {"enum": ["empty", "concert", "theatre"]}, "moving_heads": {"type": "integer", "minimum": 0, "maximum": 5000}, "confirm": {"type": "boolean"} }),
                 &["name"],
             )
         },
@@ -300,6 +300,27 @@ const TOOLS: &[Tool] = &[
         },
     },
     Tool {
+        name: "scene_arrange",
+        description: "Align (to the first id's coordinate) or distribute evenly (between the outermost, needs 3+) objects on one axis. Locked objects are skipped. One undo step.",
+        read_only: false,
+        destructive: false,
+        schema: || {
+            obj(json!({ "ids": ids(), "op": {"enum": ["align", "distribute"]}, "axis": {"enum": ["x", "y", "z"]} }), &["ids", "op", "axis"])
+        },
+    },
+    Tool {
+        name: "scene_array",
+        description: "Copy objects into an array of 'count' items (original included). Copy k is turned k*rotate_deg about the vertical axis through 'center', then moved k*offset. Circular: rotate_deg = 360/count. Copies of fixtures are unpatched.",
+        read_only: false,
+        destructive: false,
+        schema: || {
+            obj(
+                json!({ "ids": ids(), "count": {"type": "integer", "minimum": 2, "maximum": 1000}, "offset": vec3(), "rotate_deg": {"type": "number"}, "center": vec3() }),
+                &["ids", "count"],
+            )
+        },
+    },
+    Tool {
         name: "camera_create",
         description: "Create a named scene camera at 'eye' looking at 'target'. Use its id as camera_id in render_capture_view.",
         read_only: false,
@@ -418,6 +439,7 @@ fn run(s: &mut Server, name: &str, a: &Value) -> ToolResult {
             let scene = match opt::<String>(a, "template")?.as_deref().unwrap_or("empty") {
                 "empty" => templates::empty(),
                 "concert" => templates::concert(opt(a, "moving_heads")?.unwrap_or(24usize).min(5000)),
+                "theatre" => templates::theatre(),
                 t => return Err(format!("unknown template '{t}'")),
             };
             s.session = Session::new(req::<String>(a, "name")?, scene);
@@ -695,6 +717,23 @@ fn run(s: &mut Server, name: &str, a: &Value) -> ToolResult {
                 Transform { position: opt(a, "position")?.unwrap_or_default(), rotation_deg: opt(a, "rotation_deg")?.unwrap_or_default() };
             let color = opt(a, "color")?.unwrap_or([0.7, 0.7, 0.72]);
             let commands = gnom3d_core::model::import_commands(&s.session.doc.scene, &name, &bytes, t, color)?;
+            exec(s, Command::Batch { commands })
+        }
+        "scene_arrange" => {
+            let ids: Vec<ObjectId> = req(a, "ids")?;
+            let axis: arrange::Axis = req(a, "axis")?;
+            let commands = match req::<String>(a, "op")?.as_str() {
+                "align" => arrange::align(&s.session.doc.scene, &ids, axis)?,
+                "distribute" => arrange::distribute(&s.session.doc.scene, &ids, axis)?,
+                op => return Err(format!("unknown op '{op}'")),
+            };
+            exec(s, Command::Batch { commands })
+        }
+        "scene_array" => {
+            let ids: Vec<ObjectId> = req(a, "ids")?;
+            let (offset, center) = (opt(a, "offset")?.unwrap_or(Vec3::ZERO), opt(a, "center")?.unwrap_or(Vec3::ZERO));
+            let commands =
+                arrange::array(&s.session.doc.scene, &ids, req(a, "count")?, offset, opt(a, "rotate_deg")?.unwrap_or(0.0), center)?;
             exec(s, Command::Batch { commands })
         }
         "camera_create" => {
