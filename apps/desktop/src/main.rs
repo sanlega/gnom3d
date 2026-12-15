@@ -4,17 +4,19 @@ mod orbit;
 
 use eframe::egui::{self, Color32, Key, KeyboardShortcut, Modifiers, RichText, Sense};
 use eframe::egui_wgpu;
-use glam::{Vec2, Vec3};
+use glam::{EulerRot, Quat, Vec2, Vec3};
+use gnom3d_core::camera::Camera;
 use gnom3d_core::command::Command;
 use gnom3d_core::dmx::{self, DmxAddress};
 use gnom3d_core::fixtures::{self, DataSource};
 use gnom3d_core::motion::MotionSim;
-use gnom3d_core::{Fixture, FixtureState, ObjectId, ObjectKind, Scene, SceneObject, Transform, geometry, templates};
+use gnom3d_core::project::{self, ProjectFile};
+use gnom3d_core::{Fixture, FixtureState, ObjectId, ObjectKind, Scene, SceneObject, Transform, geometry, model, templates};
 use gnom3d_mcp::{Config, Server, Session, http};
 use gnom3d_renderer::{FrameStats, Quality, RenderOptions, Renderer};
 use orbit::{Orbit, View};
 use std::path::PathBuf;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const ACCENT: Color32 = Color32::from_rgb(0, 190, 170);
 const WARN: Color32 = Color32::from_rgb(240, 170, 40);
@@ -79,11 +81,33 @@ enum Pending {
     Quit,
 }
 
-struct Drag {
-    id: ObjectId,
-    plane_y: f32,
-    grab_offset: Vec3,
-    vertical: bool,
+/// Transforms of the dragged objects when the drag started.
+type Origins = Vec<(ObjectId, Transform)>;
+
+enum Drag {
+    /// Drag the picked object on a horizontal plane (or vertically with Shift); the rest of the
+    /// selection follows by the same offset.
+    Free { anchor: Vec3, plane_y: f32, grab_offset: Vec3, vertical: bool, origins: Origins },
+    /// Translate gizmo handle along a world axis.
+    Axis { axis: Vec3, pivot: Vec3, start: f32, origins: Origins },
+    /// Rotate gizmo ring about a world axis through the pivot.
+    Rotate { axis: Vec3, pivot: Vec3, center: egui::Pos2, start_angle: f32, toward_camera: bool, origins: Origins },
+    /// Rubber-band selection.
+    Box { start: egui::Pos2 },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Gizmo {
+    Move,
+    Rotate,
+}
+
+const AXES: [(Vec3, Color32); 3] =
+    [(Vec3::X, Color32::from_rgb(230, 70, 70)), (Vec3::Y, Color32::from_rgb(90, 210, 90)), (Vec3::Z, Color32::from_rgb(70, 130, 240))];
+
+// shortcut: one autosave file per machine, so two open instances overwrite each other; use a per-session name if that matters.
+fn autosave_path() -> PathBuf {
+    std::env::temp_dir().join("gnom3d-autosave.g3d")
 }
 
 struct App {
@@ -99,7 +123,15 @@ struct App {
     work_light: bool,
     units: Units,
     mode: Mode,
-    selected: Option<ObjectId>,
+    /// Selected objects; the last one is the primary (inspector, gizmo pivot).
+    selection: Vec<ObjectId>,
+    gizmo: Gizmo,
+    /// Scene camera the viewport looks through instead of the orbit camera.
+    look_through: Option<ObjectId>,
+    autosave_at: Instant,
+    autosave_revision: u64,
+    /// Autosave found at startup, waiting for the user to recover or discard it.
+    recovery: Option<PathBuf>,
     motion: MotionSim,
     last_frame: Instant,
     frame: u32,
@@ -147,7 +179,12 @@ impl App {
             work_light: true,
             units: Units::M,
             mode: Mode::Design,
-            selected: None,
+            selection: Vec::new(),
+            gizmo: Gizmo::Move,
+            look_through: None,
+            autosave_at: Instant::now(),
+            autosave_revision: 0,
+            recovery: autosave_path().exists().then(autosave_path),
             motion: MotionSim::default(),
             last_frame: Instant::now(),
             frame: 0,
@@ -218,9 +255,52 @@ impl App {
             let resp = self.mcp.handle_text(&r.body);
             let _ = r.reply.send(resp);
         }
-        if self.selected.is_some_and(|id| self.scene().get(id).is_none()) {
-            self.selected = None;
+        let scene = &self.mcp.session.doc.scene;
+        self.selection.retain(|id| scene.get(*id).is_some());
+    }
+
+    fn autosave(&mut self, ctx: &egui::Context) {
+        let s = &self.mcp.session;
+        if !s.is_dirty() || s.doc.revision == self.autosave_revision {
+            return;
         }
+        let wait = Duration::from_secs(60).saturating_sub(self.autosave_at.elapsed());
+        if !wait.is_zero() {
+            // An idle window draws no frames; wake it when the autosave is due.
+            ctx.request_repaint_after(wait);
+            return;
+        }
+        self.autosave_at = Instant::now();
+        self.autosave_revision = s.doc.revision;
+        if let Err(e) = project::save(&autosave_path(), &ProjectFile::new(s.name.clone(), s.doc.scene.clone())) {
+            self.status = format!("Error: autosave failed: {e}");
+        }
+    }
+
+    fn primary(&self) -> Option<ObjectId> {
+        self.selection.last().copied()
+    }
+
+    fn select(&mut self, id: Option<ObjectId>) {
+        self.selection = id.into_iter().collect();
+    }
+
+    fn toggle_selected(&mut self, id: ObjectId) {
+        match self.selection.iter().position(|&s| s == id) {
+            Some(i) => {
+                self.selection.remove(i);
+            }
+            None => self.selection.push(id),
+        }
+    }
+
+    /// Camera the viewport renders: a scene camera when looking through one, otherwise the orbit.
+    fn view_camera(&self) -> Camera {
+        self.look_through.and_then(|id| self.scene().get(id)).and_then(Camera::from_object).unwrap_or_else(|| self.orbit.camera())
+    }
+
+    fn origins(&self) -> Origins {
+        self.selection.iter().filter_map(|&id| self.scene().get(id)).filter(|o| !o.locked).map(|o| (o.id, o.transform)).collect()
     }
 
     fn title(&self) -> String {
@@ -235,7 +315,7 @@ impl App {
     fn new_project(&mut self, heads: usize) {
         let scene = if heads == 0 { templates::empty() } else { templates::concert(heads) };
         self.mcp.session = Session::new("Untitled show", scene);
-        self.selected = None;
+        self.select(None);
         self.status = "New project".into();
     }
 
@@ -244,7 +324,7 @@ impl App {
             match Session::open(&p) {
                 Ok(s) => {
                     self.mcp.session = s;
-                    self.selected = None;
+                    self.select(None);
                     self.status = format!("Opened {}", p.display());
                 }
                 Err(e) => self.status = format!("Error: {e}"),
@@ -263,6 +343,7 @@ impl App {
         match self.mcp.session.save(&path) {
             Ok(()) => {
                 self.status = format!("Saved {}", path.display());
+                let _ = std::fs::remove_file(autosave_path());
                 true
             }
             Err(e) => {
@@ -276,12 +357,29 @@ impl App {
         let Some(p) = rfd::FileDialog::new().add_filter("PNG", &["png"]).set_file_name("view.png").save_file() else { return };
         let opts = RenderOptions { width: 1920, height: 1080, quality: Quality::High, ..self.render_options() };
         let scene = self.scene().clone();
-        let result =
-            self.renderer.capture(&scene, &self.orbit.camera(), &opts).and_then(|(img, _)| img.save(&p).map_err(|e| e.to_string()));
+        let result = self.renderer.capture(&scene, &self.view_camera(), &opts).and_then(|(img, _)| img.save(&p).map_err(|e| e.to_string()));
         self.status = match result {
             Ok(()) => format!("Captured {}", p.display()),
             Err(e) => format!("Error: capture failed: {e}"),
         };
+    }
+
+    fn import_dialog(&mut self) {
+        let Some(p) = rfd::FileDialog::new().add_filter("glTF binary", &["glb"]).pick_file() else { return };
+        let name = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "model".into());
+        let at = Transform::at(Vec3::new(self.orbit.target.x, 0.0, self.orbit.target.z));
+        let cmds = std::fs::read(&p)
+            .map_err(|e| e.to_string())
+            .and_then(|b| model::import_commands(self.scene(), &name, &b, at, [0.7, 0.7, 0.72]));
+        match cmds {
+            Ok(commands) => {
+                if let Some(o) = self.exec(Command::Batch { commands }) {
+                    self.select(o.affected.last().copied());
+                    self.status = format!("Imported {}", p.display());
+                }
+            }
+            Err(e) => self.status = format!("Error: import failed: {e}"),
+        }
     }
 
     fn request(&mut self, action: Pending) {
@@ -305,14 +403,14 @@ impl App {
     fn add_object(&mut self, name: String, transform: Transform, kind: ObjectKind) {
         let cmd = Command::Insert { object: SceneObject::new(name, transform, kind), index: None };
         if let Some(o) = self.exec(cmd) {
-            self.selected = o.affected.first().copied();
+            self.select(o.affected.first().copied());
         }
     }
 
     fn add_fixture(&mut self, type_id: &'static str) {
         let t = fixtures::find(type_id).expect("library id");
         // Hang under the selected truss if there is one, otherwise stand at the orbit target.
-        let transform = match self.selected.and_then(|id| self.scene().get(id)) {
+        let transform = match self.primary().and_then(|id| self.scene().get(id)) {
             Some(o) if matches!(o.kind, ObjectKind::Truss { .. }) => Transform {
                 position: o.transform.position - Vec3::Y * 0.18,
                 rotation_deg: Vec3::new(180.0, o.transform.rotation_deg.y, 0.0),
@@ -329,21 +427,28 @@ impl App {
     }
 
     fn duplicate_selected(&mut self) {
-        let Some(mut o) = self.selected.and_then(|id| self.scene().get(id)).cloned() else { return };
-        o.id = ObjectId(0);
-        o.name = format!("{} copy", o.name);
-        o.transform.position.x += 1.0;
-        if let ObjectKind::Fixture(f) = &mut o.kind {
-            f.patch = None;
+        let mut commands = Vec::new();
+        for id in &self.selection {
+            let Some(mut o) = self.scene().get(*id).cloned() else { continue };
+            o.id = ObjectId(0);
+            o.name = format!("{} copy", o.name);
+            o.transform.position.x += 1.0;
+            if let ObjectKind::Fixture(f) = &mut o.kind {
+                f.patch = None;
+            }
+            commands.push(Command::Insert { object: o, index: None });
         }
-        if let Some(out) = self.exec(Command::Insert { object: o, index: None }) {
-            self.selected = out.affected.first().copied();
+        if !commands.is_empty()
+            && let Some(out) = self.exec(Command::Batch { commands })
+        {
+            self.selection = out.affected;
         }
     }
 
     fn delete_selected(&mut self) {
-        if let Some(id) = self.selected.take() {
-            self.exec(Command::Delete { id });
+        let commands: Vec<_> = std::mem::take(&mut self.selection).into_iter().map(|id| Command::Delete { id }).collect();
+        if !commands.is_empty() {
+            self.exec(Command::Batch { commands });
         }
     }
 
@@ -353,7 +458,7 @@ impl App {
             exposure: self.exposure,
             ambient_lux: if self.work_light { 60.0 } else { 2.0 },
             grid: self.mode != Mode::Lighting || self.work_light,
-            selected: self.selected,
+            selected: self.selection.clone(),
             frame: self.frame,
             ..Default::default()
         }
@@ -385,9 +490,19 @@ impl App {
                 self.delete_selected();
             }
             if pressed(sc(Modifiers::NONE, Key::F))
-                && let Some(o) = self.selected.and_then(|id| self.scene().get(id))
+                && let Some(o) = self.primary().and_then(|id| self.scene().get(id))
             {
                 self.orbit.target = o.transform.position;
+            }
+            if pressed(sc(Modifiers::NONE, Key::W)) {
+                self.gizmo = Gizmo::Move;
+            }
+            if pressed(sc(Modifiers::NONE, Key::E)) {
+                self.gizmo = Gizmo::Rotate;
+            }
+            if pressed(sc(Modifiers::NONE, Key::Escape)) {
+                self.select(None);
+                self.look_through = None;
             }
         }
     }
@@ -413,6 +528,10 @@ impl App {
                     self.save(true);
                 }
                 ui.separator();
+                if ui.button("Import GLB model…").clicked() {
+                    self.import_dialog();
+                }
+                ui.separator();
                 if ui.button("Capture view as PNG (1920×1080)…").clicked() {
                     self.capture_dialog();
                 }
@@ -425,10 +544,10 @@ impl App {
                     let _ = self.mcp.session.doc.redo();
                 }
                 ui.separator();
-                if ui.add_enabled(self.selected.is_some(), egui::Button::new("Duplicate  Ctrl+D")).clicked() {
+                if ui.add_enabled(!self.selection.is_empty(), egui::Button::new("Duplicate  Ctrl+D")).clicked() {
                     self.duplicate_selected();
                 }
-                if ui.add_enabled(self.selected.is_some(), egui::Button::new("Delete  Del")).clicked() {
+                if ui.add_enabled(!self.selection.is_empty(), egui::Button::new("Delete  Del")).clicked() {
                     self.delete_selected();
                 }
             });
@@ -497,6 +616,7 @@ impl App {
         ui.heading("Scene");
         let mut select = None;
         let mut toggle = None;
+        let additive = ui.input(|i| i.modifiers.command);
         egui::ScrollArea::vertical().id_salt("explorer").max_height(ui.available_height() * 0.55).show(ui, |ui| {
             for o in &self.scene().objects {
                 ui.horizontal(|ui| {
@@ -505,15 +625,17 @@ impl App {
                         toggle = Some((o.id, visible));
                     }
                     let lock = if o.locked { " (locked)" } else { "" };
-                    if ui.selectable_label(self.selected == Some(o.id), format!("{}{lock}", o.name)).clicked() {
+                    if ui.selectable_label(self.selection.contains(&o.id), format!("{}{lock}", o.name)).clicked() {
                         select = Some(o.id);
                     }
                     ui.label(RichText::new(o.kind.label()).weak().small());
                 });
             }
         });
-        if let Some(id) = select {
-            self.selected = Some(id);
+        match select {
+            Some(id) if additive => self.toggle_selected(id),
+            Some(id) => self.select(Some(id)),
+            None => {}
         }
         if let Some((id, visible)) = toggle {
             self.exec(Command::SetVisible { id, visible });
@@ -533,6 +655,14 @@ impl App {
                     Transform::at(Vec3::new(0.0, 0.5, 0.0)),
                     ObjectKind::Block { size: Vec3::ONE, color: [0.4, 0.4, 0.42] },
                 );
+            }
+            if ui.button("Camera (from view)").clicked() {
+                let c = self.view_camera();
+                let n = self.scene().objects.iter().filter(|o| matches!(o.kind, ObjectKind::Camera { .. })).count() + 1;
+                self.add_object(format!("Camera {n}"), c.object_transform(), ObjectKind::Camera { fov_y_deg: c.fov_y_deg });
+            }
+            if ui.button("Model (GLB)…").clicked() {
+                self.import_dialog();
             }
         });
         ui.label("Fixture library (select a truss to hang on it)");
@@ -562,12 +692,15 @@ impl App {
     }
 
     fn inspector(&mut self, ui: &mut egui::Ui) {
-        let Some(o) = self.selected.and_then(|id| self.scene().get(id)).cloned() else {
+        let Some(o) = self.primary().and_then(|id| self.scene().get(id)).cloned() else {
             self.scene_settings(ui);
             return;
         };
         let id = o.id;
         ui.heading(o.kind.label().to_uppercase());
+        if self.selection.len() > 1 {
+            ui.label(RichText::new(format!("{} selected · gizmo and Delete/Duplicate act on all", self.selection.len())).color(ACCENT));
+        }
         ui.label(RichText::new(format!("id {id}")).weak());
         let mut name = o.name.clone();
         if ui.text_edit_singleline(&mut name).changed() {
@@ -634,6 +767,34 @@ impl App {
             }
             ObjectKind::Fixture(f) => {
                 self.fixture_inspector(ui, id, f);
+            }
+            ObjectKind::Model { asset, color } => {
+                match self.scene().assets.get(asset.as_str()) {
+                    Some(m) => {
+                        let s = m.max - m.min;
+                        ui.label(format!("{} triangles · {:.2} × {:.2} × {:.2} m", m.triangles(), s.x, s.y, s.z));
+                    }
+                    None => {
+                        ui.colored_label(WARN, format!("Missing asset {asset}"));
+                    }
+                }
+                ui.horizontal(|ui| {
+                    ui.label("Color");
+                    kind_changed |= ui.color_edit_button_rgb(color).changed();
+                });
+            }
+            ObjectKind::Camera { fov_y_deg } => {
+                ui.horizontal(|ui| {
+                    ui.label("Vertical FOV");
+                    kind_changed |= ui.add(egui::Slider::new(fov_y_deg, 5.0..=120.0).suffix("°")).changed();
+                });
+                if self.look_through == Some(id) {
+                    if ui.button("Back to orbit view").clicked() {
+                        self.look_through = None;
+                    }
+                } else if ui.button("Look through camera").clicked() {
+                    self.look_through = Some(id);
+                }
             }
         }
         if kind_changed {
@@ -815,8 +976,8 @@ impl App {
                         .map(|(o, f)| (o.id, o.name.clone(), f.type_id.clone(), f.patch, dmx::footprint(f).unwrap_or(0)))
                         .collect();
                     for (id, name, ty, patch, fp) in rows {
-                        if ui.selectable_label(self.selected == Some(id), name).clicked() {
-                            self.selected = Some(id);
+                        if ui.selectable_label(self.selection.contains(&id), name).clicked() {
+                            self.select(Some(id));
                             if let Some(p) = patch {
                                 self.monitor_universe = p.universe;
                             }
@@ -844,7 +1005,7 @@ impl App {
             }
             .unwrap_or([0; 512]);
             let sel = self
-                .selected
+                .primary()
                 .and_then(|id| self.scene().get(id))
                 .and_then(|o| o.fixture())
                 .and_then(|f| Some((f.patch?, dmx::footprint(f)?)));
@@ -909,65 +1070,159 @@ impl App {
         let ndc = |p: egui::Pos2| Vec2::new((p.x - rect.left()) / rect.width() * 2.0 - 1.0, 1.0 - (p.y - rect.top()) / rect.height() * 2.0);
 
         // Camera navigation: right-drag orbit, middle-drag (or shift+right) pan, wheel zoom.
-        let (shift, scroll) = ui.input(|i| (i.modifiers.shift, i.smooth_scroll_delta.y));
+        // Any navigation leaves a scene camera's view and returns to the orbit.
+        let (shift, ctrl, scroll) = ui.input(|i| (i.modifiers.shift, i.modifiers.command, i.smooth_scroll_delta.y));
         let delta = resp.drag_delta();
         if resp.dragged_by(egui::PointerButton::Middle) || (resp.dragged_by(egui::PointerButton::Secondary) && shift) {
             self.orbit.pan(Vec2::new(delta.x, delta.y), rect.height());
+            self.look_through = None;
         } else if resp.dragged_by(egui::PointerButton::Secondary) {
             self.orbit.rotate(Vec2::new(delta.x, delta.y));
+            self.look_through = None;
         }
         if resp.hovered() && scroll != 0.0 {
             self.orbit.zoom(scroll);
+            self.look_through = None;
         }
-        let cam = self.orbit.camera();
+        let cam = self.view_camera();
+        let view_proj = cam.view_proj(aspect);
+        let to_screen = |p: Vec3| {
+            let c = view_proj * p.extend(1.0);
+            (c.w > 1e-4).then(|| {
+                let n = c.truncate() / c.w;
+                egui::pos2(rect.left() + (n.x + 1.0) / 2.0 * rect.width(), rect.top() + (1.0 - n.y) / 2.0 * rect.height())
+            })
+        };
 
-        // Selection and object dragging with the primary button.
+        // Gizmo at the primary selection, sized to ~90 px on screen.
+        let gizmo = self.primary().and_then(|id| self.scene().get(id)).filter(|o| !o.locked).map(|o| {
+            let pivot = o.transform.position;
+            let world_per_px = match cam.ortho_height {
+                Some(h) => h / rect.height(),
+                None => 2.0 * (pivot - cam.eye).length() * (cam.fov_y_deg.to_radians() / 2.0).tan() / rect.height(),
+            };
+            (pivot, world_per_px * 90.0)
+        });
+        let ring = |pivot: Vec3, len: f32, axis: Vec3| -> Vec<Option<egui::Pos2>> {
+            let (u, v) = axis.any_orthonormal_pair();
+            (0..=48)
+                .map(|i| i as f32 / 48.0 * std::f32::consts::TAU)
+                .map(|a| to_screen(pivot + (u * a.cos() + v * a.sin()) * len))
+                .collect()
+        };
+        let gizmo_mode = self.gizmo;
+        // Index of the gizmo handle under `p`.
+        let handle_at = |p: egui::Pos2| -> Option<usize> {
+            let (pivot, len) = gizmo?;
+            let near =
+                |a: egui::Pos2, b: egui::Pos2| egui::Rect::from_two_pos(a, b).expand(8.0).contains(p) && dist_to_segment(p, a, b) < 8.0;
+            AXES.iter().position(|&(axis, _)| match gizmo_mode {
+                Gizmo::Move => matches!((to_screen(pivot), to_screen(pivot + axis * len)), (Some(a), Some(b)) if near(a, b)),
+                Gizmo::Rotate => ring(pivot, len, axis).windows(2).any(|w| matches!((w[0], w[1]), (Some(a), Some(b)) if near(a, b))),
+            })
+        };
+        let hovered_handle = if self.drag.is_none() { resp.hover_pos().and_then(handle_at) } else { None };
+
+        // Click: pick (Ctrl toggles). Primary drag: gizmo handle, object, or rubber band.
         if resp.clicked()
             && let Some(p) = resp.interact_pointer_pos()
         {
             let (o, d) = cam.ray(ndc(p), aspect);
-            self.selected = geometry::pick(self.scene(), o, d).map(|(id, _)| id);
+            match geometry::pick(self.scene(), o, d).map(|(id, _)| id) {
+                Some(id) if ctrl => self.toggle_selected(id),
+                hit => self.select(hit),
+            }
         }
         if resp.drag_started_by(egui::PointerButton::Primary)
-            && let Some(p) = resp.interact_pointer_pos()
+            && let Some(p) = ui.input(|i| i.pointer.press_origin())
         {
             let (o, d) = cam.ray(ndc(p), aspect);
-            if let Some((id, t)) = geometry::pick(self.scene(), o, d) {
-                let obj = self.scene().get(id).expect("picked");
-                let (locked, pos) = (obj.locked, obj.transform.position);
-                self.selected = Some(id);
-                if !locked {
-                    let hit = o + d * t;
-                    self.drag = Some(Drag { id, plane_y: hit.y, grab_offset: pos - hit, vertical: shift });
+            if let (Some(k), Some((pivot, _))) = (handle_at(p), gizmo) {
+                let axis = AXES[k].0;
+                let origins = self.origins();
+                self.drag = match self.gizmo {
+                    Gizmo::Move => geometry::closest_on_axis(o, d, pivot, axis).map(|start| Drag::Axis { axis, pivot, start, origins }),
+                    Gizmo::Rotate => to_screen(pivot).map(|center| Drag::Rotate {
+                        axis,
+                        pivot,
+                        center,
+                        start_angle: screen_angle(center, p),
+                        toward_camera: axis.dot(cam.eye - pivot) > 0.0,
+                        origins,
+                    }),
+                };
+            } else if let Some((id, t)) = geometry::pick(self.scene(), o, d) {
+                if !self.selection.contains(&id) {
+                    self.select(Some(id));
                 }
+                let obj = self.scene().get(id).expect("picked");
+                if !obj.locked {
+                    let (anchor, hit) = (obj.transform.position, o + d * t);
+                    self.drag =
+                        Some(Drag::Free { anchor, plane_y: hit.y, grab_offset: anchor - hit, vertical: shift, origins: self.origins() });
+                }
+            } else {
+                self.drag = Some(Drag::Box { start: p });
             }
         }
         if let (Some(dr), Some(p)) = (&self.drag, resp.interact_pointer_pos())
             && resp.dragged_by(egui::PointerButton::Primary)
         {
             let (o, d) = cam.ray(ndc(p), aspect);
-            let obj = self.scene().get(dr.id).cloned();
-            if let Some(obj) = obj {
-                let mut t = obj.transform;
-                if dr.vertical {
-                    // Move along Y on a camera-facing vertical plane through the object.
-                    let n = Vec3::new(d.x, 0.0, d.z).normalize_or(Vec3::Z);
-                    let denom = d.dot(n);
-                    if denom.abs() > 1e-4 {
-                        let hit = o + d * ((t.position - o).dot(n) / denom);
-                        t.position.y = (hit.y + dr.grab_offset.y).max(-50.0);
+            let snap = |v: f32, step: f32| if ctrl { (v / step).round() * step } else { v };
+            // New transform of every dragged object, or None while the pointer gives no answer.
+            let moved: Option<Vec<(ObjectId, Transform)>> = match dr {
+                Drag::Free { anchor, plane_y, grab_offset, vertical, origins } => {
+                    let mut to = *anchor;
+                    if *vertical {
+                        // Move along Y on a camera-facing vertical plane through the object.
+                        let n = Vec3::new(d.x, 0.0, d.z).normalize_or(Vec3::Z);
+                        let denom = d.dot(n);
+                        if denom.abs() > 1e-4 {
+                            let hit = o + d * ((*anchor - o).dot(n) / denom);
+                            to.y = (hit.y + grab_offset.y).max(-50.0);
+                        }
+                    } else if d.y.abs() > 1e-4 {
+                        let hit = o + d * ((plane_y - o.y) / d.y);
+                        to.x = snap(hit.x + grab_offset.x, 0.25);
+                        to.z = snap(hit.z + grab_offset.z, 0.25);
                     }
-                } else if d.y.abs() > 1e-4 {
-                    let hit = o + d * ((dr.plane_y - o.y) / d.y);
-                    let snap = |v: f32| if ui.input(|i| i.modifiers.command) { (v * 4.0).round() / 4.0 } else { v };
-                    t.position.x = snap(hit.x + dr.grab_offset.x);
-                    t.position.z = snap(hit.z + dr.grab_offset.z);
+                    let delta = to - *anchor;
+                    Some(origins.iter().map(|&(id, t)| (id, Transform { position: t.position + delta, ..t })).collect())
                 }
-                let id = dr.id;
-                self.exec_gesture(format!("drag{id}"), Command::SetTransform { id, transform: t });
+                Drag::Axis { axis, pivot, start, origins } => geometry::closest_on_axis(o, d, *pivot, *axis).map(|s| {
+                    let delta = *axis * snap(s - start, 0.25);
+                    origins.iter().map(|&(id, t)| (id, Transform { position: t.position + delta, ..t })).collect()
+                }),
+                Drag::Rotate { axis, pivot, center, start_angle, toward_camera, origins } => {
+                    let mut deg = (screen_angle(*center, p) - start_angle).to_degrees();
+                    deg = (deg + 540.0).rem_euclid(360.0) - 180.0;
+                    if !toward_camera {
+                        deg = -deg;
+                    }
+                    let q = Quat::from_axis_angle(*axis, snap(deg, 15.0).to_radians());
+                    Some(origins.iter().map(|&(id, t)| (id, rotate_about(t, *pivot, q))).collect())
+                }
+                Drag::Box { .. } => None,
+            };
+            if let Some(moved) = moved.filter(|m| !m.is_empty()) {
+                let commands = moved.into_iter().map(|(id, transform)| Command::SetTransform { id, transform }).collect();
+                self.exec_gesture("viewport-drag".into(), Command::Batch { commands });
             }
         }
         if resp.drag_stopped() {
+            if let (Some(Drag::Box { start }), Some(end)) = (&self.drag, resp.interact_pointer_pos()) {
+                let (a, b) = (ndc(*start), ndc(end));
+                let hits = geometry::select_in_rect(self.scene(), view_proj, a.min(b), a.max(b));
+                if !ctrl {
+                    self.selection.clear();
+                }
+                for id in hits {
+                    if !self.selection.contains(&id) {
+                        self.selection.push(id);
+                    }
+                }
+            }
             self.drag = None;
             self.mcp.session.doc.end_gesture();
         }
@@ -1012,16 +1267,96 @@ impl App {
         };
         let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
         ui.painter().image(tex, rect, uv, Color32::WHITE);
-        ui.painter().text(
+        let painter = ui.painter_at(rect);
+        if let Some((pivot, len)) = gizmo {
+            for (k, &(axis, color)) in AXES.iter().enumerate() {
+                let active = hovered_handle == Some(k)
+                    || matches!(&self.drag, Some(Drag::Axis { axis: a, .. } | Drag::Rotate { axis: a, .. }) if *a == axis);
+                let stroke =
+                    egui::Stroke::new(if active { 4.0 } else { 2.5 }, if active { Color32::from_rgb(255, 220, 80) } else { color });
+                match self.gizmo {
+                    Gizmo::Move => {
+                        if let (Some(a), Some(b)) = (to_screen(pivot), to_screen(pivot + axis * len)) {
+                            painter.line_segment([a, b], stroke);
+                            painter.circle_filled(b, 5.0, stroke.color);
+                        }
+                    }
+                    Gizmo::Rotate => {
+                        for w in ring(pivot, len, axis).windows(2) {
+                            if let (Some(a), Some(b)) = (w[0], w[1]) {
+                                painter.line_segment([a, b], stroke);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let (Some(Drag::Box { start }), Some(end)) = (&self.drag, resp.hover_pos().or(resp.interact_pointer_pos())) {
+            let r = egui::Rect::from_two_pos(*start, end);
+            painter.rect_filled(r, 0.0, ACCENT.gamma_multiply(0.12));
+            painter.rect_stroke(r, 0.0, egui::Stroke::new(1.0, ACCENT), egui::StrokeKind::Inside);
+        }
+        let view_label = match self.look_through.and_then(|id| self.scene().get(id)) {
+            Some(c) => format!("Camera: {} (navigate to return to orbit)", c.name),
+            None => self.orbit.view.label().to_string(),
+        };
+        let gizmo_label = if self.gizmo == Gizmo::Move { "Move (W)" } else { "Rotate (E)" };
+        painter.text(
             rect.left_top() + egui::vec2(8.0, 6.0),
             egui::Align2::LEFT_TOP,
-            format!("{} · {}", self.orbit.view.label(), self.quality.label()),
+            format!("{view_label} · {} · {gizmo_label}", self.quality.label()),
             egui::FontId::proportional(12.0),
             Color32::from_gray(150),
         );
         resp.on_hover_text_at_pointer(
-            "Click select · drag move (Shift: height, Ctrl: 25 cm snap) · right-drag orbit · middle/Shift+right pan · wheel zoom · F focus",
+            "Click select (Ctrl: add/remove) · drag empty space: box select · drag object: move (Shift: height, Ctrl: snap) · \
+             W/E move/rotate gizmo · right-drag orbit · middle/Shift+right pan · wheel zoom · F focus · Esc clear",
         );
+    }
+
+    fn recovery_window(&mut self, ctx: &egui::Context) {
+        let Some(path) = self.recovery.clone() else { return };
+        let when = std::fs::metadata(&path)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .map(|e| format!("{} min ago", e.as_secs() / 60))
+            .unwrap_or_else(|| "unknown time".into());
+        let mut choice = None;
+        egui::Modal::new(egui::Id::unique("recovery")).show(ctx, |ui| {
+            ui.heading("Recover unsaved work?");
+            ui.label(format!("GNOM3D found an autosave from {when} that was never saved to a project file."));
+            ui.horizontal(|ui| {
+                if ui.button("Recover").clicked() {
+                    choice = Some(true);
+                }
+                if ui.button("Discard").clicked() {
+                    choice = Some(false);
+                }
+            });
+        });
+        match choice {
+            Some(true) => match Session::open(&path) {
+                Ok(mut s) => {
+                    // Not tied to a file and dirty, so the user picks where to save it.
+                    s.path = None;
+                    s.saved_revision = u64::MAX;
+                    self.mcp.session = s;
+                    self.select(None);
+                    self.recovery = None;
+                    self.status = "Recovered autosave. Save it to keep it.".into();
+                }
+                Err(e) => {
+                    self.status = format!("Error: recovery failed: {e}");
+                    self.recovery = None;
+                }
+            },
+            Some(false) => {
+                let _ = std::fs::remove_file(&path);
+                self.recovery = None;
+            }
+            None => {}
+        }
     }
 
     fn confirm_window(&mut self, ctx: &egui::Context) {
@@ -1062,6 +1397,23 @@ impl App {
     }
 }
 
+fn dist_to_segment(p: egui::Pos2, a: egui::Pos2, b: egui::Pos2) -> f32 {
+    let ab = b - a;
+    let t = ((p - a).dot(ab) / ab.length_sq().max(1e-6)).clamp(0.0, 1.0);
+    (a + ab * t).distance(p)
+}
+
+/// Counter-clockwise screen angle of `p` around `center` (screen y points down).
+fn screen_angle(center: egui::Pos2, p: egui::Pos2) -> f32 {
+    (center.y - p.y).atan2(p.x - center.x)
+}
+
+/// Rotate `t` by `q` about the world point `pivot` (position and orientation).
+fn rotate_about(t: Transform, pivot: Vec3, q: Quat) -> Transform {
+    let (yaw, pitch, roll) = (q * t.rotation()).to_euler(EulerRot::YXZ);
+    Transform { position: pivot + q * (t.position - pivot), rotation_deg: Vec3::new(pitch, yaw, roll) * (180.0 / std::f32::consts::PI) }
+}
+
 fn serde_issue_list(issues: &[dmx::PatchIssue], scene: &Scene) -> String {
     let name = |id: ObjectId| scene.get(id).map(|o| o.name.clone()).unwrap_or_default();
     issues
@@ -1091,16 +1443,22 @@ fn style(ctx: &egui::Context) {
 impl eframe::App for App {
     // MCP requests are served here: eframe calls `logic` even while the window is hidden or
     // minimised, so agents never stall waiting for a repaint.
-    fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.serve_mcp();
+        self.autosave(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.shortcuts(&ctx);
-        if ctx.input(|i| i.viewport().close_requested()) && self.mcp.session.is_dirty() && !self.allow_close {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.pending = Some(Pending::Quit);
+        if ctx.input(|i| i.viewport().close_requested()) {
+            if self.mcp.session.is_dirty() && !self.allow_close {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.pending = Some(Pending::Quit);
+            } else if self.recovery.is_none() {
+                // Clean exit (saved or changes discarded): the autosave is no longer needed.
+                let _ = std::fs::remove_file(autosave_path());
+            }
         }
         if self.allow_close {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -1118,10 +1476,26 @@ impl eframe::App for App {
         }
         egui::CentralPanel::no_frame().show(ui, |ui| self.viewport(ui));
         self.confirm_window(&ctx);
+        self.recovery_window(&ctx);
 
         // Slider/text edits coalesce into one undo step until the interaction ends.
         if !ctx.egui_is_using_pointer() && ctx.memory(|m| m.focused().is_none()) && self.drag.is_none() {
             self.mcp.session.doc.end_gesture();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn group_rotation_moves_positions_and_orientations() {
+        let q = Quat::from_rotation_y(90f32.to_radians());
+        let t = rotate_about(Transform::at(Vec3::new(2.0, 1.0, 0.0)), Vec3::new(1.0, 0.0, 0.0), q);
+        assert!(t.position.abs_diff_eq(Vec3::new(1.0, 1.0, -1.0), 1e-5), "{:?}", t.position);
+        assert!((t.rotation_deg.y - 90.0).abs() < 1e-3 && t.rotation_deg.x.abs() < 1e-3);
+        let c = egui::pos2(0.0, 0.0);
+        assert!((screen_angle(c, egui::pos2(0.0, -1.0)) - std::f32::consts::FRAC_PI_2).abs() < 1e-6, "up on screen is +90°");
     }
 }

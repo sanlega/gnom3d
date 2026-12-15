@@ -157,7 +157,7 @@ fn bench(args: &[String]) -> Result<(), String> {
     for n in counts {
         let scene = templates::concert(n);
         for f in 0..5 {
-            r.render(&scene, &cam, &RenderOptions { frame: f, ..opts });
+            r.render(&scene, &cam, &RenderOptions { frame: f, ..opts.clone() });
         }
         r.wait_idle();
         let mut times = Vec::with_capacity(frames);
@@ -165,7 +165,7 @@ fn bench(args: &[String]) -> Result<(), String> {
         let mut stats = Default::default();
         for f in 0..frames {
             let t = Instant::now();
-            stats = r.render(&scene, &cam, &RenderOptions { frame: f as u32, ..opts });
+            stats = r.render(&scene, &cam, &RenderOptions { frame: f as u32, ..opts.clone() });
             r.wait_idle();
             times.push(t.elapsed().as_secs_f64() * 1000.0);
             cpu += stats.cpu_ms as f64;
