@@ -26,6 +26,35 @@ no es una consola. Funciona 100 % en local; la IA (vía MCP) es opcional.
   transacciones y captura de imagen. Integrado también en la app de escritorio.
 - Proyectos `.g3d` (JSON versionado, guardado atómico con `.bak`).
 
+## Descargas
+
+Los binarios precompilados se publican automáticamente en [GitHub Releases](https://github.com/sanlega/gnom3d/releases) con cada etiqueta `v*`:
+
+- **Windows (`x86_64`)**: `gnom3d-<tag>-windows-x86_64.zip`
+- **Linux (`x86_64`)**: `gnom3d-<tag>-linux-x86_64.tar.gz`
+- **macOS (`aarch64`)**: `gnom3d-<tag>-macos-aarch64.tar.gz`
+
+Cada paquete incluye los tres ejecutables (`gnom3d`, `gnom3d-cli` y `gnom3d-mcp`), `README.md`,
+`ASSETS_LICENSES.md` y los ficheros `LICENSE*` presentes en el repositorio.
+
+Comprobación de integridad con `SHA256SUMS.txt` (adjunto en cada release):
+
+```sh
+# Linux
+sha256sum -c SHA256SUMS.txt --ignore-missing
+
+# macOS
+shasum -a 256 -c SHA256SUMS.txt --ignore-missing
+```
+
+```powershell
+# Windows (PowerShell)
+Get-FileHash .\gnom3d-<tag>-windows-x86_64.zip -Algorithm SHA256
+```
+
+Para compilar desde el código fuente (o si todavía no hay release para tu plataforma), consulta la
+sección siguiente.
+
 ## Inicio rápido
 
 ```sh
