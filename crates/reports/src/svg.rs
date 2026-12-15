@@ -247,7 +247,7 @@ pub fn plot_svg(scene: &Scene) -> String {
             ObjectKind::Block { .. } => (1.6, ""),
             ObjectKind::Steps { .. } => (1.0, ""),
             ObjectKind::Model { .. } => (1.2, " stroke-dasharray=\"6,4\""),
-            ObjectKind::Truss { .. } | ObjectKind::Fixture(_) | ObjectKind::Camera { .. } => continue,
+            ObjectKind::Truss { .. } | ObjectKind::Fixture(_) | ObjectKind::Camera { .. } | ObjectKind::Audience { .. } => continue,
         };
         let wm = worlds.get(&obj.id).copied().unwrap_or(obj.transform).matrix();
         parts.clear();

@@ -83,7 +83,7 @@ const TOOLS: &[Tool] = &[
         destructive: false,
         schema: || {
             obj(
-                json!({ "kind": {"enum": ["stage", "truss", "block", "fixture", "model", "steps", "camera", "led_screen"]}, "name_contains": {"type": "string"}, "offset": {"type": "integer", "minimum": 0}, "limit": {"type": "integer", "minimum": 1, "maximum": 500} }),
+                json!({ "kind": {"enum": ["stage", "truss", "block", "fixture", "model", "steps", "camera", "led_screen", "audience"]}, "name_contains": {"type": "string"}, "offset": {"type": "integer", "minimum": 0}, "limit": {"type": "integer", "minimum": 1, "maximum": 500} }),
                 &[],
             )
         },

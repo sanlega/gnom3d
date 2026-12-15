@@ -195,6 +195,13 @@ pub enum ObjectKind {
         #[serde(skip)]
         pixels: Vec<u8>,
     },
+    /// Standing audience on a `width` × `depth` floor area centred on the origin, one person every
+    /// `spacing` metres (deterministic jitter), facing local -Z. Visual only: no light, no DMX.
+    Audience {
+        width: f32,
+        depth: f32,
+        spacing: f32,
+    },
 }
 
 impl ObjectKind {
@@ -208,6 +215,7 @@ impl ObjectKind {
             ObjectKind::Steps { .. } => "steps",
             ObjectKind::Camera { .. } => "camera",
             ObjectKind::LedScreen { .. } => "led_screen",
+            ObjectKind::Audience { .. } => "audience",
         }
     }
 }

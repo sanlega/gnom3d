@@ -1665,6 +1665,28 @@ impl App {
                 });
                 theme::hint(ui, "Suben hacia el -Z local del objeto. Gíralo 180° para invertirlos.");
             }),
+            ObjectKind::Audience { width, depth, spacing } => theme::section(ui, "Público", true, |ui| {
+                let before = (*width, *depth, *spacing);
+                theme::props(ui, "audience", |ui| {
+                    theme::prop(ui, "Ancho", |ui| kind_changed |= self.len_edit(ui, width));
+                    theme::prop(ui, "Fondo", |ui| kind_changed |= self.len_edit(ui, depth));
+                    theme::prop(ui, "Separación", |ui| {
+                        kind_changed |= ui.add(egui::DragValue::new(spacing).range(0.4..=5.0).speed(0.01).suffix(" m")).changed()
+                    });
+                });
+                let people = geometry::audience_size(*width, *depth, *spacing);
+                if people > geometry::MAX_AUDIENCE {
+                    // Keep the last size that fit instead of sending a command that will be refused.
+                    (*width, *depth, *spacing) = before;
+                    kind_changed = false;
+                    theme::warn(
+                        ui,
+                        &format!("Como mucho {} personas por zona: usa más separación o varias zonas.", geometry::MAX_AUDIENCE),
+                    );
+                } else {
+                    theme::hint(ui, &format!("{people} personas de pie, mirando al -Z local. Solo se ven: no dan luz ni reciben DMX."));
+                }
+            }),
             ObjectKind::Camera { fov_y_deg } => theme::section(ui, "Cámara", true, |ui| {
                 theme::props(ui, "camera", |ui| {
                     theme::prop(ui, "Campo vertical", |ui| {
@@ -3324,6 +3346,7 @@ fn kind_names(label: &str) -> (&'static str, &'static str) {
         "steps" => ("Escalones", "Escalones"),
         "camera" => ("Cámara", "Cámaras"),
         "led_screen" => ("Pantalla LED", "Pantallas LED"),
+        "audience" => ("Público", "Público"),
         _ => ("Objeto", "Objetos"),
     }
 }

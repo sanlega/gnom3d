@@ -36,6 +36,22 @@ pub struct Part {
 const BODY: Vec3 = Vec3::new(0.035, 0.035, 0.038);
 const DECK: Vec3 = Vec3::new(0.09, 0.085, 0.08);
 const ALU: Vec3 = Vec3::new(0.62, 0.63, 0.65);
+const SKIN: Vec3 = Vec3::new(0.35, 0.24, 0.18);
+
+/// Most people one audience object may hold (two draw instances each).
+pub const MAX_AUDIENCE: usize = 2000;
+
+/// Columns and rows of an audience area.
+pub fn audience_grid(width: f32, depth: f32, spacing: f32) -> (u32, u32) {
+    let n = |len: f32| if len.is_finite() && spacing > 0.0 { (len / spacing).floor().clamp(1.0, 10_000.0) as u32 } else { 1 };
+    (n(width), n(depth))
+}
+
+/// How many people an audience area holds.
+pub fn audience_size(width: f32, depth: f32, spacing: f32) -> usize {
+    let (c, r) = audience_grid(width, depth, spacing);
+    c as usize * r as usize
+}
 
 fn box_at(center: Vec3, size: Vec3) -> Mat4 {
     Mat4::from_scale_rotation_translation(size, Quat::IDENTITY, center)
@@ -104,6 +120,31 @@ pub fn parts_at(scene: &Scene, obj: &SceneObject, m: Mat4, out: &mut Vec<Part>) 
         }
         ObjectKind::Block { size, color } => {
             push(Primitive::Cube, m * box_at(Vec3::ZERO, *size), Vec3::from(*color), Surface::Matte, 0.0);
+        }
+        ObjectKind::Audience { width, depth, spacing } => {
+            let (cols, rows) = audience_grid(*width, *depth, *spacing);
+            for r in 0..rows {
+                for c in 0..cols {
+                    // Deterministic jitter, height and clothing per person (splitmix-style hash).
+                    let mut h = (r as u64) << 32 | c as u64;
+                    h = (h ^ (h >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+                    h = (h ^ (h >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+                    let u = |k: u32| ((h >> (k * 8)) & 0xff) as f32 / 255.0;
+                    let x = -width / 2.0 + (c as f32 + 0.5 + (u(0) - 0.5) * 0.5) * width / cols as f32;
+                    let z = -depth / 2.0 + (r as f32 + 0.5 + (u(1) - 0.5) * 0.5) * depth / rows as f32;
+                    let tall = 1.55 + 0.3 * u(2);
+                    let body = tall - 0.24;
+                    let cloth = Vec3::new(0.08 + 0.2 * u(3), 0.08 + 0.15 * u(4), 0.1 + 0.2 * u(5));
+                    push(
+                        Primitive::Cylinder,
+                        m * Mat4::from_translation(Vec3::new(x, body / 2.0, z)) * Mat4::from_scale(Vec3::new(0.42, body, 0.28)),
+                        cloth,
+                        Surface::Matte,
+                        0.0,
+                    );
+                    push(Primitive::Cube, m * box_at(Vec3::new(x, body + 0.12, z), Vec3::splat(0.2)), SKIN, Surface::Matte, 0.0);
+                }
+            }
         }
         ObjectKind::Model { asset, color } => {
             if let Some(a) = scene.assets.get(asset) {
@@ -300,6 +341,24 @@ mod tests {
         );
         o.id = crate::ObjectId(1);
         o
+    }
+
+    #[test]
+    fn audience_fills_its_area_and_is_bounded() {
+        let crowd = SceneObject::new("Público", Transform::default(), ObjectKind::Audience { width: 4.0, depth: 2.0, spacing: 1.0 });
+        let mut parts = Vec::new();
+        parts_at(&Scene::default(), &crowd, Mat4::IDENTITY, &mut parts);
+        assert_eq!(parts.len(), 2 * 8, "4 × 2 people, body and head each");
+        for p in &parts {
+            let c = p.matrix.w_axis.truncate();
+            assert!(c.x.abs() < 2.0 && c.z.abs() < 1.0 && c.y > 0.0 && c.y < 2.0, "person outside its area: {c}");
+        }
+        // Commands refuse areas past the limit and silly spacings.
+        let mut doc = crate::Document::new(Scene::default());
+        let insert = |kind| crate::Command::Insert { object: SceneObject::new("p", Transform::default(), kind), index: None };
+        assert!(doc.execute(insert(ObjectKind::Audience { width: 40.0, depth: 30.0, spacing: 0.8 })).is_ok(), "1850 people fit");
+        assert!(doc.execute(insert(ObjectKind::Audience { width: 100.0, depth: 100.0, spacing: 0.5 })).is_err(), "40 000 do not");
+        assert!(doc.execute(insert(ObjectKind::Audience { width: 4.0, depth: 4.0, spacing: 0.1 })).is_err(), "spacing too small");
     }
 
     #[test]

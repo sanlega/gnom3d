@@ -2,6 +2,9 @@
 
 ## Sin publicar
 
+- Público: el objeto «Público» (`audience`) llena un área con gente de pie de alturas y ropa
+  variadas (hasta 2000 personas), para ver escala y luz sobre el público. Solo visual: no entra en
+  informes ni MVR.
 - MVR con medidas: al exportar, cada truss, escenario, bloque, escalera y pantalla lleva una caja
   `.glb` con su tamaño (`<Geometry3D>`); al importar, el truss toma su longitud y los objetos su
   tamaño, en vez de 4 m y 1 m fijos.

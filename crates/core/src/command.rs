@@ -143,6 +143,16 @@ fn validate_kind(scene: &Scene, kind: &mut ObjectKind) -> Result<Vec<String>, Co
                 return err("steps count must be within 1..200");
             }
         }
+        ObjectKind::Audience { width, depth, spacing } => {
+            pos(*width, "width")?;
+            pos(*depth, "depth")?;
+            if !(0.4..=5.0).contains(spacing) {
+                return err("audience spacing must be within 0.4..5 m");
+            }
+            if crate::geometry::audience_size(*width, *depth, *spacing) > crate::geometry::MAX_AUDIENCE {
+                return err(format!("audience too large: at most {} people", crate::geometry::MAX_AUDIENCE));
+            }
+        }
         ObjectKind::Block { size, .. } => {
             pos(size.x, "size.x")?;
             pos(size.y, "size.y")?;

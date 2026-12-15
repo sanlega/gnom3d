@@ -136,7 +136,7 @@ Pulsa `L`, el botón **Añadir desde la biblioteca** en el panel izquierdo o **V
   - `CMY Moving Spot (600 W class)` (mezcla sustractiva CMY + CTO)
   - `Discharge Moving Spot, Colour Wheel (250 W class)` (rueda de color de 8 ranuras)
 
-En el panel izquierdo, debajo de **Añadir desde la biblioteca**, también tienes botones directos para insertar **Escenario**, **Truss**, **Bloque**, **Pared**, **Escalera**, **Gradas**, **Pantalla LED**, **Cámara** (crea una cámara fija desde el punto de vista actual) y **GLB…**.
+En el panel izquierdo, debajo de **Añadir desde la biblioteca**, también tienes botones directos para insertar **Escenario**, **Truss**, **Bloque**, **Pared**, **Escalera**, **Gradas**, **Pantalla LED**, **Público**, **Cámara** (crea una cámara fija desde el punto de vista actual) y **GLB…**.
 
 ### Añadir y colgar focos
 
@@ -326,6 +326,10 @@ El objeto **Pantalla LED** (`led_screen`) representa un muro de vídeo alimentad
 - **Geometría y resolución:** ancho y alto en metros, y rejilla de píxeles acotada de `1×1` hasta `64×36` píxeles (configurable en el inspector o mediante MCP `venue_create_led_screen` / `scene_update_object`). La cara emisiva mira hacia el `+Z` local (hacia el público) sobre una carcasa oscura de 10 cm.
 - **Disposición DMX:** 3 canales consecutivos (`R`, `G`, `B`) por píxel en orden de filas (de arriba abajo, de izquierda a derecha), empezando en el universo y canal indicados (`@ 1..510`). **Ningún píxel se parte entre universos:** el universo inicial lleva `(513 - dirección) / 3` píxeles y cada universo consecutivo siguiente lleva hasta `512 / 3 = 170` píxeles empezando en el canal `1` (los canales `511–512` quedan libres).
 - **Rendimiento:** la textura RGBA8 sRGB se sube a la GPU únicamente en los fotogramas en los que cambia algún píxel.
+
+### Público
+
+El objeto **Público** (`audience`) llena un rectángulo centrado en su posición con gente de pie mirando hacia `-Z` (hacia el escenario si lo colocas delante). En el inspector ajustas **Ancho**, **Fondo** y **Separación** (0,4–5 m entre personas). Como máximo caben **2000 personas**: si un cambio lo supera, el valor vuelve atrás y aparece un aviso. Es solo visual: no sale en el rider, el plano ni el MVR.
 
 ---
 

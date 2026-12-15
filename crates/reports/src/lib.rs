@@ -168,6 +168,8 @@ pub fn equipment(scene: &Scene) -> Vec<EquipmentLine> {
             ObjectKind::Steps { .. } => steps_count += 1,
             ObjectKind::Model { .. } => model_count += 1,
             ObjectKind::Camera { .. } => camera_count += 1,
+            // People, not equipment.
+            ObjectKind::Audience { .. } => {}
         }
     }
 

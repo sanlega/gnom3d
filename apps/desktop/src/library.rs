@@ -71,6 +71,11 @@ pub const STRUCTURES: &[Structure] = &[
         make: || (0.0, ObjectKind::Steps { width: 10.0, count: 6, step_depth: 0.9, step_height: 0.35 }),
     },
     Structure {
+        name: "Público",
+        hint: "Zona de público de pie, 12 × 8 m, una persona cada 0,8 m",
+        make: || (0.0, ObjectKind::Audience { width: 12.0, depth: 8.0, spacing: 0.8 }),
+    },
+    Structure {
         name: "Pantalla LED",
         hint: "Pantalla LED DMX de 4 × 2,25 m (16 × 9 px)",
         make: || (2.5, ObjectKind::LedScreen { width: 4.0, height: 2.25, pixels_x: 16, pixels_y: 9, patch: None, pixels: Vec::new() }),
