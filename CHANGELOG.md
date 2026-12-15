@@ -2,6 +2,9 @@
 
 ## Sin publicar
 
+- Humo bajo y viento: una máquina puede ser de humo bajo (capa densa a ras de suelo que no llena la
+  sala), y la atmósfera tiene viento (X/Z en m/s) que arrastra los penachos. Constantes estimadas.
+  Un `.g3d` con atmósfera inválida (densidad no finita, viento excesivo) ya no se abre sin avisar.
 - Nodos: **Buscar DMX-GNOME por mDNS** encuentra los nodos que anuncian `_dmxgnome._tcp` (nombre, IP y
   versión de firmware), aunque no contesten al ArtPoll. Solo consulta; nunca configura el nodo.
 - Esquina de truss: bloque de unión genérico (~290 mm) para esquinas, T y cruces. Los extremos de

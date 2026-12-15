@@ -1124,7 +1124,7 @@ mod tests {
         let mut o = crate::SceneObject::new(
             "Hazer",
             crate::Transform::default(),
-            ObjectKind::HazeMachine { output: 0.0, patch: Some(p), fill: 0.0 },
+            ObjectKind::HazeMachine { output: 0.0, patch: Some(p), low_fog: false, fill: 0.0 },
         );
         o.id = ObjectId(1);
         s.objects.push(o);

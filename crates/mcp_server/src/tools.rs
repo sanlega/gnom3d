@@ -320,10 +320,10 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "atmosphere_set",
-        description: "Set haze: density = extinction coefficient in 1/m (0 = clear, 0.01 light, 0.05 heavy), anisotropy = Henyey-Greenstein g (-0.99..0.99).",
+        description: "Set haze: density = extinction coefficient in 1/m (0 = clear, 0.01 light, 0.05 heavy), anisotropy = Henyey-Greenstein g (-0.99..0.99), wind = [x,y,z] air drift in m/s (max 20) that carries haze and low-fog machine plumes.",
         read_only: false,
         destructive: false,
-        schema: || obj(json!({ "density": {"type": "number"}, "anisotropy": {"type": "number"} }), &[]),
+        schema: || obj(json!({ "density": {"type": "number"}, "anisotropy": {"type": "number"}, "wind": vec3() }), &[]),
     },
     Tool {
         name: "fixture_type_import_gdtf",
@@ -1002,6 +1002,7 @@ fn run(s: &mut Server, name: &str, a: &Value) -> ToolResult {
             let mut atm = s.session.doc.scene.atmosphere;
             atm.density = opt(a, "density")?.unwrap_or(atm.density);
             atm.anisotropy = opt(a, "anisotropy")?.unwrap_or(atm.anisotropy);
+            atm.wind = opt(a, "wind")?.unwrap_or(atm.wind);
             exec(s, Command::SetAtmosphere { atmosphere: atm })
         }
         _ => Err(format!("tool '{name}' not implemented")),

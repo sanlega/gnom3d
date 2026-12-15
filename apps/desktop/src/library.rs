@@ -88,7 +88,12 @@ pub const STRUCTURES: &[Structure] = &[
     Structure {
         name: "Máquina de haze",
         hint: "Hazer en el suelo que sopla hacia +Z, al 50 %",
-        make: || (0.0, ObjectKind::HazeMachine { output: 0.5, patch: None, fill: 0.0 }),
+        make: || (0.0, ObjectKind::HazeMachine { output: 0.5, patch: None, low_fog: false, fill: 0.0 }),
+    },
+    Structure {
+        name: "Máquina de humo bajo",
+        hint: "Low fog: capa densa a ras de suelo hacia +Z, al 50 %",
+        make: || (0.0, ObjectKind::HazeMachine { output: 0.5, patch: None, low_fog: true, fill: 0.0 }),
     },
     Structure {
         name: "Pantalla LED",

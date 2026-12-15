@@ -176,7 +176,7 @@ mod tests {
     fn array_copies_of_a_haze_machine_are_unpatched() {
         let mut d = crate::Document::default();
         let patch = Some(crate::dmx::DmxAddress { universe: 1, address: 10 });
-        let kind = ObjectKind::HazeMachine { output: 0.5, patch, fill: 0.0 };
+        let kind = ObjectKind::HazeMachine { output: 0.5, patch, low_fog: false, fill: 0.0 };
         let id = d.execute(Command::Insert { object: SceneObject::new("h", Transform::default(), kind), index: None }).unwrap().affected[0];
         let new = d.execute(Command::Batch { commands: array(&d.scene, &[id], 3, Vec3::X, 0.0, Vec3::ZERO).unwrap() }).unwrap().affected;
         assert!(new.iter().all(|&id| matches!(d.scene.get(id).unwrap().kind, ObjectKind::HazeMachine { patch: None, .. })));

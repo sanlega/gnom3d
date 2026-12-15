@@ -956,16 +956,18 @@ impl Renderer {
         let worlds = scene.world_transforms();
         // Haze volumes, and the plume in front of each running haze machine.
         let volumes = scene.objects.iter().filter(|o| o.visible).filter_map(|o| match o.kind {
-            gnom3d_core::ObjectKind::HazeVolume { size, density } if density > 0.0 => Some((o, Vec3::ZERO, size, density)),
-            gnom3d_core::ObjectKind::HazeMachine { fill, .. } if fill > 0.0 => {
-                let (centre, size, density) = gnom3d_core::haze::plume(fill);
-                Some((o, centre, size, density))
+            gnom3d_core::ObjectKind::HazeVolume { size, density } if density > 0.0 => Some((o, Vec3::ZERO, Vec3::ZERO, size, density)),
+            gnom3d_core::ObjectKind::HazeMachine { fill, low_fog, .. } if fill > 0.0 => {
+                let (centre, size, density) = gnom3d_core::haze::plume(fill, low_fog);
+                Some((o, gnom3d_core::haze::drift(scene.atmosphere.wind, size.z, low_fog), centre, size, density))
             }
             _ => None,
         });
         let mut n = 0;
-        for (o, centre, size, density) in volumes.take(gnom3d_core::MAX_HAZE_VOLUMES) {
-            let world = worlds.get(&o.id).copied().unwrap_or(o.transform).matrix() * glam::Mat4::from_translation(centre);
+        for (o, drift, centre, size, density) in volumes.take(gnom3d_core::MAX_HAZE_VOLUMES) {
+            let world = glam::Mat4::from_translation(drift)
+                * worlds.get(&o.id).copied().unwrap_or(o.transform).matrix()
+                * glam::Mat4::from_translation(centre);
             let inv = world.inverse();
             for r in 0..3 {
                 out[n * 4 + r] = inv.row(r).to_array();

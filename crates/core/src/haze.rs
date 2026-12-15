@@ -16,6 +16,10 @@ pub const DECAY_TIME_S: f32 = 300.0;
 pub const ROOM_DENSITY_PER_MACHINE: f32 = 0.02;
 /// Extinction (1/m) at the heart of a full machine's plume.
 pub const PLUME_DENSITY: f32 = 0.15;
+/// Extinction (1/m) of a full low-fog layer: thick enough to hide feet.
+pub const LOW_FOG_DENSITY: f32 = 0.8;
+/// Speed (m/s) a plume leaves the machine at; wind drifts it while it travels.
+pub const PLUME_SPEED: f32 = 3.0;
 
 /// Keeps each machine's fill between frames (the scene shown is rebuilt every frame).
 #[derive(Default)]
@@ -61,11 +65,23 @@ pub fn settle(scene: &mut Scene) {
 }
 
 /// Plume of a machine with `fill` in its local frame: box centre, full size and density. It
-/// grows away from the nozzle (+Z) and spreads as the machine keeps running.
-pub fn plume(fill: f32) -> (Vec3, Vec3, f32) {
+/// grows away from the nozzle (+Z) and spreads as the machine keeps running; low fog spreads as
+/// a thin layer on the floor instead.
+pub fn plume(fill: f32, low_fog: bool) -> (Vec3, Vec3, f32) {
     let f = fill.clamp(0.0, 1.0);
+    if low_fog {
+        let (spread, height) = (2.0 + 8.0 * f, 0.4 + 0.2 * f);
+        return (Vec3::new(0.0, height / 2.0, spread / 2.0), Vec3::new(spread, height, spread), LOW_FOG_DENSITY * f);
+    }
     let length = 2.0 + 10.0 * f;
     (Vec3::new(0.0, 1.0 + f, length / 2.0), Vec3::new(2.0 + 6.0 * f, 2.0 + 2.0 * f, length), PLUME_DENSITY * f)
+}
+
+/// World offset of a plume `length` metres long in `wind` (m/s): how far the air carries it while
+/// it travels half its length at `PLUME_SPEED`. Low fog is heavy and stays on the floor.
+pub fn drift(wind: Vec3, length: f32, low_fog: bool) -> Vec3 {
+    let w = if low_fog { Vec3::new(wind.x, 0.0, wind.z) } else { wind };
+    w * (length / 2.0 / PLUME_SPEED)
 }
 
 /// Extinction (1/m) the machines of `scene` add to the whole room.
@@ -75,7 +91,7 @@ pub fn room_density(scene: &Scene) -> f32 {
         .iter()
         .filter(|o| o.visible)
         .map(|o| match o.kind {
-            ObjectKind::HazeMachine { fill, .. } => ROOM_DENSITY_PER_MACHINE * fill,
+            ObjectKind::HazeMachine { fill, low_fog: false, .. } => ROOM_DENSITY_PER_MACHINE * fill,
             _ => 0.0,
         })
         .sum::<f32>()
@@ -90,7 +106,11 @@ mod tests {
     #[test]
     fn a_machine_fills_while_on_and_clears_when_off() {
         let mut scene = Scene::default();
-        let mut o = SceneObject::new("Hazer", Transform::default(), ObjectKind::HazeMachine { output: 1.0, patch: None, fill: 0.0 });
+        let mut o = SceneObject::new(
+            "Hazer",
+            Transform::default(),
+            ObjectKind::HazeMachine { output: 1.0, patch: None, low_fog: false, fill: 0.0 },
+        );
         o.id = ObjectId(1);
         scene.objects.push(o);
         let fill = |s: &Scene| match s.objects[0].kind {
@@ -116,9 +136,28 @@ mod tests {
     }
 
     #[test]
+    fn low_fog_hugs_the_floor_and_wind_carries_plumes() {
+        let (centre, size, density) = plume(1.0, true);
+        assert!(centre.y - size.y / 2.0 == 0.0 && size.y <= 0.6, "a layer on the floor: {centre:?} {size:?}");
+        assert!(density > plume(1.0, false).2, "denser than haze");
+        let mut scene = Scene::default();
+        let kind = ObjectKind::HazeMachine { output: 1.0, patch: None, low_fog: true, fill: 1.0 };
+        scene.objects.push(SceneObject::new("Fog", Transform::default(), kind));
+        assert_eq!(room_density(&scene), 0.0, "low fog does not fill the room");
+        let wind = Vec3::new(1.5, 1.0, 0.0);
+        assert_eq!(drift(wind, 12.0, false), Vec3::new(3.0, 2.0, 0.0), "6 m at 3 m/s: 2 s of 1.5 m/s");
+        assert_eq!(drift(wind, 12.0, true).y, 0.0, "fog stays down");
+        assert_eq!(drift(Vec3::ZERO, 12.0, false), Vec3::ZERO);
+    }
+
+    #[test]
     fn a_machine_keeps_changing_until_it_settles_even_at_144_hz() {
         let mut scene = Scene::default();
-        let mut o = SceneObject::new("Hazer", Transform::default(), ObjectKind::HazeMachine { output: 0.0, patch: None, fill: 0.0 });
+        let mut o = SceneObject::new(
+            "Hazer",
+            Transform::default(),
+            ObjectKind::HazeMachine { output: 0.0, patch: None, low_fog: false, fill: 0.0 },
+        );
         o.id = ObjectId(1);
         scene.objects.push(o);
         let mut sim = HazeSim::default();

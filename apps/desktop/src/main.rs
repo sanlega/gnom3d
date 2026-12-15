@@ -1785,23 +1785,29 @@ impl App {
                     theme::warn(ui, &format!("Solo se dibujan los {} primeros volúmenes de haze visibles.", gnom3d_core::MAX_HAZE_VOLUMES));
                 }
             }),
-            ObjectKind::HazeMachine { output, patch, fill } => {
-                theme::section(ui, "Máquina de haze", true, |ui| {
+            ObjectKind::HazeMachine { output, patch, low_fog, fill } => {
+                let title = if *low_fog { "Máquina de humo bajo" } else { "Máquina de haze" };
+                theme::section(ui, title, true, |ui| {
                     theme::props(ui, "haze-machine", |ui| {
                         theme::prop(ui, "Salida", |ui| {
                             ui.add_enabled_ui(patch.is_none(), |ui| kind_changed |= ui.add(theme::percent(output)).changed())
                                 .response
                                 .on_disabled_hover_text("Con patch DMX la salida llega de la consola.");
                         });
+                        theme::prop(ui, "Tipo", |ui| {
+                            kind_changed |= ui
+                                .checkbox(low_fog, "Humo bajo")
+                                .on_hover_text("Low fog: una capa densa a ras de suelo que no llena la sala")
+                                .changed();
+                        });
                     });
                     let live = self.haze_fill.get(&id).copied().unwrap_or(*fill);
-                    theme::hint(
-                        ui,
-                        &format!(
-                            "Lleno al {:.0} %. Sopla hacia su +Z local y llena la sala poco a poco (estimado, sin datos medidos).",
-                            live * 100.0
-                        ),
-                    );
+                    let what = if *low_fog {
+                        "Extiende una capa de humo a ras de suelo hacia su +Z local"
+                    } else {
+                        "Sopla hacia su +Z local y llena la sala poco a poco"
+                    };
+                    theme::hint(ui, &format!("Lleno al {:.0} %. {what} (estimado, sin datos medidos).", live * 100.0));
                 });
                 theme::section(ui, "DMX", true, |ui| {
                     let mut p = patch.unwrap_or(DmxAddress { universe: 1, address: 1 });
@@ -2759,6 +2765,15 @@ impl App {
                         .add(egui::Slider::new(&mut a.anisotropy, -0.9..=0.95))
                         .on_hover_text("Anisotropía g de Henyey-Greenstein: cuánto más brilla el haz mirando hacia el foco.")
                         .changed()
+                });
+                theme::prop(ui, "Viento", |ui| {
+                    let max = gnom3d_core::command::MAX_WIND / 2.0_f32.sqrt();
+                    for (v, axis) in [(&mut a.wind.x, "X "), (&mut a.wind.z, "Z ")] {
+                        changed |= ui
+                            .add(egui::DragValue::new(v).range(-max..=max).speed(0.05).prefix(axis).suffix(" m/s"))
+                            .on_hover_text("Corriente de aire que arrastra los penachos de las máquinas de haze y humo bajo")
+                            .changed();
+                    }
                 });
             });
             if changed {

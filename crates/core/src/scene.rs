@@ -214,10 +214,14 @@ pub enum ObjectKind {
     },
     /// Haze machine on the floor, blowing along local +Z. `output` (0..1) is its level, or the
     /// value of its one DMX channel when patched and receiving. Visual only: GNOM3D never drives it.
+    /// With `low_fog` it is a low (heavy) fog machine: a dense layer that stays near the floor and
+    /// does not fill the room.
     HazeMachine {
         output: f32,
         #[serde(default)]
         patch: Option<DmxAddress>,
+        #[serde(default)]
+        low_fog: bool,
         /// How much haze it has put out so far (0..1), from `haze::HazeSim`; not persisted.
         #[serde(skip)]
         fill: f32,
@@ -294,12 +298,15 @@ impl SceneObject {
 pub struct Atmosphere {
     pub density: f32,
     pub anisotropy: f32,
+    /// Air drift in m/s (world axes). It carries the plumes of haze and fog machines downwind.
+    #[serde(default)]
+    pub wind: Vec3,
 }
 
 impl Default for Atmosphere {
     fn default() -> Self {
         // Estimated values for a light theatrical haze; not measured.
-        Self { density: 0.03, anisotropy: 0.6 }
+        Self { density: 0.03, anisotropy: 0.6, wind: Vec3::ZERO }
     }
 }
 

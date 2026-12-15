@@ -167,7 +167,7 @@ fn validate_kind(scene: &Scene, kind: &mut ObjectKind) -> Result<Vec<String>, Co
                 return err("haze density must be within 0..2 (1/m)");
             }
         }
-        ObjectKind::HazeMachine { output, patch, fill } => {
+        ObjectKind::HazeMachine { output, patch, fill, .. } => {
             if !(output.is_finite() && (0.0..=1.0).contains(output)) {
                 return err("haze machine output must be within 0..1");
             }
@@ -235,6 +235,7 @@ fn validate_kind(scene: &Scene, kind: &mut ObjectKind) -> Result<Vec<String>, Co
 /// commands, clamping what commands clamp. Fixtures of an unknown type keep loading (the type may
 /// come back), but their patch is still checked.
 pub(crate) fn validate_loaded(scene: &mut Scene) -> Result<(), String> {
+    check_atmosphere(&scene.atmosphere).map_err(|e| e.0)?;
     for i in 0..scene.objects.len() {
         // Older versions saved control characters in layers (e.g. a tab from MVR): drop them, keep the file.
         scene.objects[i].layer.retain(|c| !c.is_control());
@@ -256,8 +257,24 @@ pub(crate) fn validate_loaded(scene: &mut Scene) -> Result<(), String> {
     Ok(())
 }
 
+/// Strongest wind accepted (m/s): a strong gale; indoors a fan or an open door is 1–3 m/s.
+pub const MAX_WIND: f32 = 20.0;
+
 /// Longest layer name accepted.
 pub const MAX_LAYER_NAME: usize = 100;
+
+fn check_atmosphere(a: &Atmosphere) -> Result<(), CommandError> {
+    if !(a.density.is_finite() && (0.0..=2.0).contains(&a.density)) {
+        return err("atmosphere density must be within 0..2 (1/m)");
+    }
+    if !(a.wind.is_finite() && a.wind.length() <= MAX_WIND) {
+        return err(format!("wind must be at most {MAX_WIND} m/s"));
+    }
+    if !(a.anisotropy.is_finite() && (-0.99..=0.99).contains(&a.anisotropy)) {
+        return err("atmosphere anisotropy must be within -0.99..0.99");
+    }
+    Ok(())
+}
 
 /// A layer name fits and has no control characters (they do not survive MVR's XML).
 fn check_layer(layer: &str) -> Result<(), CommandError> {
@@ -443,12 +460,7 @@ pub fn apply(scene: &mut Scene, cmd: Command) -> Result<(Command, Outcome), Comm
             (Command::SetLayer { id, layer: old }, one(id))
         }
         Command::SetAtmosphere { atmosphere } => {
-            if !(atmosphere.density.is_finite() && (0.0..=2.0).contains(&atmosphere.density)) {
-                return err("atmosphere density must be within 0..2 (1/m)");
-            }
-            if !(atmosphere.anisotropy.is_finite() && (-0.99..=0.99).contains(&atmosphere.anisotropy)) {
-                return err("atmosphere anisotropy must be within -0.99..0.99");
-            }
+            check_atmosphere(&atmosphere)?;
             let old = std::mem::replace(&mut scene.atmosphere, atmosphere);
             (Command::SetAtmosphere { atmosphere: old }, Outcome::default())
         }

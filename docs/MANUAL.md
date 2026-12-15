@@ -136,7 +136,7 @@ Pulsa `L`, el botón **Añadir desde la biblioteca** en el panel izquierdo o **V
   - `CMY Moving Spot (600 W class)` (mezcla sustractiva CMY + CTO)
   - `Discharge Moving Spot, Colour Wheel (250 W class)` (rueda de color de 8 ranuras)
 
-En el panel izquierdo, debajo de **Añadir desde la biblioteca**, también tienes botones directos para insertar **Escenario**, **Truss**, **Esquina de truss**, **Bloque**, **Pared**, **Escalera**, **Gradas**, **Pantalla LED**, **Público**, **Haze local**, **Máquina de haze**, **Cámara** (crea una cámara fija desde el punto de vista actual) y **GLB…**.
+En el panel izquierdo, debajo de **Añadir desde la biblioteca**, también tienes botones directos para insertar **Escenario**, **Truss**, **Esquina de truss**, **Bloque**, **Pared**, **Escalera**, **Gradas**, **Pantalla LED**, **Público**, **Haze local**, **Máquina de haze**, **Máquina de humo bajo**, **Cámara** (crea una cámara fija desde el punto de vista actual) y **GLB…**.
 
 ### Añadir y colgar focos
 
@@ -198,6 +198,8 @@ Pulsa `2` o la pestaña **En vivo**. El panel derecho agrupa los controles de re
 - **Atmósfera:** controles de **Haze** (densidad en `/m`) y **Brillo frontal** (anisotropía `g` de Henyey-Greenstein).
 - **Haze local:** el botón **Haze local** del panel izquierdo crea una caja de haze (8 × 5 × 8 m, `0,08 /m`) que se suma al haze general; con el haze general a 0 puedes tener haze solo en una zona. En el inspector ajustas **Ancho**, **Alto**, **Fondo** y **Densidad**. La densidad se difumina en el 30 % exterior de la caja. En el visor se ve su contorno (en color de acento si está seleccionada) y solo se ilumina donde la cruzan los haces. Se dibujan como mucho **8** a la vez.
 - **Máquina de haze:** el botón **Máquina de haze** pone un hazer en el suelo que sopla hacia su `+Z` local. Su **Salida** (0–100 %) se ajusta en el inspector o, si le das una dirección DMX (un canal, `0–255`), llega desde la consola. Mientras funciona, delante de ella crece un penacho de haze y toda la sala se va llenando (a plena salida, alrededor del 60 % en un minuto); al pararla, el haze se va en unos minutos. Los ritmos son **estimados**, no medidos. El penacho cuenta dentro de los 8 volúmenes de haze. En los renders fijos (CLI y MCP) la máquina se muestra ya asentada en su salida. GNOM3D solo escucha ese canal: nunca acciona una máquina real.
+- **Máquina de humo bajo (low fog):** el botón **Máquina de humo bajo** (o la casilla **Humo bajo** del inspector de una máquina) extiende una capa densa de unos 40–60 cm de alto hacia su `+Z` local, que no llena la sala. La capa se queda a la altura de la máquina: ponla en el suelo o en la tarima donde quieras el humo (no cae por el borde del escenario). Tiene el mismo canal DMX y los mismos ritmos estimados que el haze.
+- **Viento:** en **Atmósfera › Viento** fija una corriente de aire en X y Z (m/s, hasta 20). Arrastra los penachos de haze y las capas de humo bajo en esa dirección, como si el aire los moviera mientras salen a unos 3 m/s (estimado). No afecta al haze general de la sala. Por MCP: `atmosphere_set` con `wind: [x, y, z]`.
 
 En la barra de estado inferior aparecen las insignias verdes **ART-NET IN** y **SACN IN** cuando entra tráfico activo.
 

@@ -141,6 +141,7 @@ pub fn equipment(scene: &Scene) -> Vec<EquipmentLine> {
     let mut model_count = 0usize;
     let mut camera_count = 0usize;
     let mut hazer_count = 0usize;
+    let mut fog_count = 0usize;
     let mut corner_count = 0usize;
 
     for obj in &scene.objects {
@@ -173,6 +174,7 @@ pub fn equipment(scene: &Scene) -> Vec<EquipmentLine> {
             ObjectKind::Steps { .. } => steps_count += 1,
             ObjectKind::Model { .. } => model_count += 1,
             ObjectKind::Camera { .. } => camera_count += 1,
+            ObjectKind::HazeMachine { low_fog: true, .. } => fog_count += 1,
             ObjectKind::HazeMachine { .. } => hazer_count += 1,
             // People, not equipment.
             ObjectKind::Audience { .. } | ObjectKind::HazeVolume { .. } => {}
@@ -332,6 +334,19 @@ pub fn equipment(scene: &Scene) -> Vec<EquipmentLine> {
             estimated: false,
         });
     }
+    if fog_count > 0 {
+        out.push(EquipmentLine {
+            kind: EquipmentKind::HazeMachine,
+            type_id: None,
+            count: fog_count,
+            model: "Máquina de humo bajo (genérica)".to_owned(),
+            manufacturer: None,
+            total_length_m: None,
+            total_power_w: None,
+            total_weight_kg: None,
+            estimated: false,
+        });
+    }
 
     out
 }
@@ -384,11 +399,12 @@ pub fn patch_sheet(scene: &Scene) -> Vec<PatchLine> {
         .collect();
     // Haze machines take one channel and are patched on the console like any fixture.
     for o in &scene.objects {
-        if let ObjectKind::HazeMachine { patch, .. } = o.kind {
+        if let ObjectKind::HazeMachine { patch, low_fog, .. } = o.kind {
+            let model = if low_fog { "Máquina de humo bajo (genérica)" } else { "Máquina de haze (genérica)" };
             rows.push(PatchLine {
                 id: o.id,
                 name: o.name.clone(),
-                model: "Máquina de haze (genérica)".to_owned(),
+                model: model.to_owned(),
                 mode: "1 canal".to_owned(),
                 patch,
                 address: patch.map(|p| p.to_string()),
@@ -747,7 +763,7 @@ mod tests {
         let mut hazer = SceneObject::new(
             "Hazer",
             Transform::default(),
-            ObjectKind::HazeMachine { output: 0.0, patch: Some(DmxAddress { universe: 3, address: 7 }), fill: 0.0 },
+            ObjectKind::HazeMachine { output: 0.0, patch: Some(DmxAddress { universe: 3, address: 7 }), low_fog: false, fill: 0.0 },
         );
         hazer.id = scene.alloc_id();
         scene.objects.push(hazer);
