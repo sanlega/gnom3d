@@ -1,0 +1,544 @@
+# Manual de usuario de GNOM3D
+
+Guía práctica de uso para diseñadores y técnicos de iluminación. Describe las funciones actuales de la aplicación de escritorio (`gnom3d`), la línea de órdenes (`gnom3d-cli`) y el servidor MCP (`gnom3d-mcp`).
+
+## Índice
+
+1. [Qué es GNOM3D](#1-qué-es-gnom3d)
+2. [Instalación](#2-instalación)
+3. [Primer show](#3-primer-show)
+4. [Conectar la consola](#4-conectar-la-consola)
+5. [Grabación y reproducción de sesiones DMX](#5-grabación-y-reproducción-de-sesiones-dmx)
+6. [Óptica](#6-óptica)
+7. [Focos reales (GDTF)](#7-focos-reales-gdtf)
+8. [Intercambio (MVR)](#8-intercambio-mvr)
+9. [Informes](#9-informes)
+10. [Agentes de IA (MCP)](#10-agentes-de-ia-mcp)
+11. [Atajos de teclado](#11-atajos-de-teclado)
+12. [Formatos de archivo](#12-formatos-de-archivo)
+13. [Solución de problemas](#13-solución-de-problemas)
+14. [Limitaciones conocidas](#14-limitaciones-conocidas)
+
+---
+
+## 1. Qué es GNOM3D
+
+GNOM3D es un visualizador 3D y herramienta de diseño de espectáculos escrito en Rust. Permite montar el recinto, colgar luminarias, hacer el patch DMX y ver en tiempo real lo que emite una consola externa por Art-Net o sACN. Funciona por completo en local; la conexión con agentes de IA mediante MCP es opcional.
+
+GNOM3D **no es una consola ni un controlador**. No tiene listas de cues ni línea de tiempo de espectáculo: la programación del show se hace en tu consola externa, y GNOM3D dibuja el resultado. El ajuste manual de intensidad, color, pan, tilt, zoom y óptica en el inspector sirve para revisar posiciones, probar el rig y preparar vistas o informes.
+
+### Modo simulación y seguridad
+
+- La aplicación de escritorio muestra la insignia **SIMULACIÓN** en la barra superior y arranca con el mensaje «Modo simulación: no se envía DMX a equipos físicos.» en la barra de estado.
+- **Ningún componente de `gnom3d` ni de `gnom3d-mcp` transmite DMX a la red.** Los receptores de Art-Net y sACN solo escuchan.
+- El único programa que envía paquetes DMX es el emisor de pruebas `gnom3d-cli artnet-test`, que apunta a `127.0.0.1` (loopback local) por defecto.
+- La opción **Luz de trabajo** de la barra de herramientas enciende un foco cenital blanco sobre el escenario para trabajar con visibilidad; no forma parte del DMX y no brilla en el haze.
+
+### Convenciones
+
+- **Unidades:** metros y grados en los archivos de proyecto. En el menú **Ver** → **Unidades** puedes mostrar y editar distancias en `m`, `cm`, `mm`, `ft` o `in`.
+- **Ejes:** `+X` hacia la derecha del escenario (mirando desde el público), `+Y` hacia arriba, `+Z` hacia el público.
+- **Universos DMX:** se numeran desde `1` (`1..63999`, convención sACN). En Art-Net, el universo `0` corresponde al universo `1` de GNOM3D (`universo Art-Net + 1 = universo GNOM3D`).
+
+---
+
+## 2. Instalación
+
+### Binarios precompilados
+
+Las versiones etiquetadas (`v*`) se publican en [GitHub Releases](https://github.com/sanlega/gnom3d/releases):
+
+- **Windows (`x86_64`):** `gnom3d-<tag>-windows-x86_64.zip`
+- **Linux (`x86_64`):** `gnom3d-<tag>-linux-x86_64.tar.gz`
+- **macOS (`aarch64`):** `gnom3d-<tag>-macos-aarch64.tar.gz`
+
+Cada archivo contiene los tres ejecutables (`gnom3d`, `gnom3d-cli` y `gnom3d-mcp`), `README.md`, `ASSETS_LICENSES.md` y los ficheros de licencia (`LICENSE*`).
+
+Cada release adjunta `SHA256SUMS.txt` para comprobar la integridad de la descarga:
+
+```sh
+# Linux
+sha256sum -c SHA256SUMS.txt --ignore-missing
+
+# macOS
+shasum -a 256 -c SHA256SUMS.txt --ignore-missing
+```
+
+```powershell
+# Windows (PowerShell)
+Get-FileHash .\gnom3d-<tag>-windows-x86_64.zip -Algorithm SHA256
+```
+
+Descomprime el archivo en la carpeta que prefieras y ejecuta `gnom3d` (o `gnom3d.exe` en Windows).
+
+### Compilar desde el código fuente
+
+Necesitas una toolchain de Rust `1.90` o superior y una GPU compatible con `wgpu`.
+
+```sh
+cargo build --release --workspace
+```
+
+Los ejecutables quedan en `target/release/`. También puedes arrancarlos directamente con Cargo:
+
+```sh
+cargo run --release -p gnom3d                           # abre la app con la plantilla de concierto
+cargo run --release -p gnom3d -- show.g3d               # abre un proyecto concreto
+cargo run --release -p gnom3d-cli -- info show.g3d      # herramienta de línea de órdenes
+cargo run --release -p gnom3d-mcp -- --root .           # servidor MCP por stdio
+```
+
+---
+
+## 3. Primer show
+
+Al abrir `gnom3d` sin argumentos se carga una plantilla de concierto con 24 cabezas móviles. La barra superior organiza el trabajo en cuatro espacios:
+
+- **Diseño** (`1`): montar recinto, estructuras y focos; a la derecha aparece el inspector del objeto seleccionado (o la atmósfera si no hay nada seleccionado).
+- **En vivo** (`2`): recepción Art-Net/sACN, mezcla, estado de universos, grabación y atmósfera. Al entrar en **En vivo**, la **Luz de trabajo** se apaga automáticamente; al volver a otro espacio se enciende de nuevo.
+- **Patch** (`3`): tabla de direcciones DMX, auto-patch y monitor de canales en la parte inferior.
+- **Agentes** (`4`): servidor MCP integrado y registro de actividad.
+
+### Plantillas
+
+Desde **Archivo** puedes empezar en blanco o partir de una escena ya montada y patcheada desde `1.001`:
+
+- **Nuevo proyecto vacío**: escena sin objetos.
+- **Nuevo desde plantilla de concierto**: escenario de 12 × 8 × 1,2 m, filas de truss a 7,5 m con 24 cabezas móviles, 6 LED PAR de contra y 2 PAR 64 frontales.
+- **Nuevo desde plantilla de teatro**: escenario de 10 × 7 × 1 m, escaleras laterales, gradas de público, paredes, barra FOH y truss de wash (6 PAR 64 y 6 washes).
+- **Nuevo desde plantilla de club**: escenario de 6 × 4 × 0,6 m con cabina DJ en sala de 16 × 12 × 5 m, pórtico de ground support con 4 beams y 4 washes, y 4 barras LED en el borde del escenario.
+- **Nuevo desde plantilla de pabellón**: escenario de 16 × 10 × 1,5 m en sala de 40 × 30 × 12 m, ground support frontal y trasero, torres laterales con washes y truss FOH (36 focos).
+- **Nuevo desde plantilla de exterior**: escenario de 18 × 12 × 1,8 m, tres pórticos de ground support de 12 m, torres laterales, 8 uplights (54 focos) y haze más ligero (`0,012 /m`).
+
+Desde la CLI puedes generar cualquiera de estas plantillas en un fichero `.g3d`:
+
+```sh
+gnom3d-cli new show.g3d --template theatre --name "Gira teatro"
+gnom3d-cli new show.g3d --template concert --fixtures 48
+```
+
+Los valores admitidos para `--template` son `empty`, `concert`, `theatre`, `club`, `arena` y `outdoor`.
+
+### La ventana Biblioteca
+
+Pulsa `L`, el botón **Añadir desde la biblioteca** en el panel izquierdo o **Ver** → **Biblioteca**.
+
+- Arriba tienes el campo **Buscar focos, estructuras, modelos…**, los filtros **Todo**, **Cabezas móviles**, **PAR y barras**, **Estructuras** y **Modelos**, y los botones **Importar GDTF…** e **Importar GLB…**.
+- A la izquierda aparecen las tarjetas con miniatura 3D. Al elegir una tarjeta, la columna derecha muestra una vista previa 3D giratoria (arrastra para girar, rueda para zoom, doble clic para reiniciar) y su ficha técnica (**Fabricante**, **Tipo**, **Potencia**, **Flujo**, **Haz**, **Pan / tilt**, **Velocidad**, **Color**, **Peso**, **Modos DMX** y **Datos**).
+- La biblioteca integrada incluye seis tipos genéricos con valores marcados como **Estimados** (no corresponden a un modelo real de fabricante):
+  - `LED Moving Spot (400 W class)`
+  - `Discharge Moving Beam (300 W class)`
+  - `LED Moving Wash (19x15 W class)`
+  - `PAR 64 (1000 W tungsten, CP62)`
+  - `LED PAR RGBW (7x10 W class)`
+  - `LED Batten RGB 1 m (single cell)`
+
+En el panel izquierdo, debajo de **Añadir desde la biblioteca**, también tienes botones directos para insertar **Escenario**, **Truss**, **Bloque**, **Pared**, **Escalera**, **Gradas**, **Cámara** (crea una cámara fija desde el punto de vista actual) y **GLB…**.
+
+### Añadir y colgar focos
+
+- **En el suelo / punto de órbita:** haz doble clic en una tarjeta o pulsa **Añadir a la escena**.
+- **Colgar en un truss:** selecciona un truss en la escena (antes o con la biblioteca abierta). El botón principal de la biblioteca cambia a **Colgar en \<nombre del truss\>**. Al pulsarlo, el foco se añade invertido (`180°` en X), 18 cm por debajo del truss, en el primer hueco libre de 60 cm (un hueco se considera ocupado si ya hay otro foco a menos de 30 cm). Si el truss se llena, el foco se coloca en el suelo y aparece un aviso en la barra de estado. Para volver a colocar en el suelo sin deseleccionar el truss, pulsa **Mejor en el suelo**.
+- **Unir trusses:** al arrastrar un truss con el ratón cerca del extremo de otro (a menos de 40 cm), los extremos se acoplan automáticamente.
+- **Organizar varios objetos:** selecciona varios objetos (`Ctrl+clic` o arrastrando un rectángulo en vacío) y abre la sección **Organizar** del inspector para **Alinear** (respecto al último objeto clicado, requiere 2+), **Repartir** a distancias iguales (requiere 3+) o **Crear matriz** lineal o **Circular**.
+- **Edición en grupo de focos:** si seleccionas varios focos y modificas un control en **Luz** u **Óptica**, solo se aplica el parámetro que tocas a todos los focos seleccionados, manteniendo sus demás valores.
+
+### Patch DMX
+
+Puedes patchear aparato a aparato o en bloque:
+
+1. **Individual:** selecciona un foco y abre la sección **DMX** del inspector. Elige el **Modo** DMX, marca la casilla junto a **Dirección** y ajusta el universo (`U 1..63999`) y el canal (`@ 1..512`).
+2. **En bloque:** cambia al espacio **Patch** (`3`). Elige el **Universo inicial** y pulsa **Patchear los que faltan** (asigna direcciones consecutivas sin partir un foco entre universos) o **Repatchear todo** (recalcula el patch completo desde ese universo).
+
+Si dos focos se solapan o alguno supera el canal 512, aparece un aviso amarillo sobre la tabla (`FOCO`, `TIPO`, `DIRECCIÓN`, `CANALES`). A la derecha está el **MONITOR DMX** de los 512 canales (`000`–`255`) del universo elegido: muestra «lo que llega por la red» cuando hay señal DMX recibida, o «calculado del estado de los focos» si no ha llegado señal. Al hacer clic en un foco de la tabla, el monitor salta a su universo y resalta sus canales en naranja.
+
+### Guardado y autoguardado
+
+Guarda con **Archivo** → **Guardar** (`Ctrl+S`) o **Guardar como…**. Cada 60 segundos, si hay cambios sin guardar, GNOM3D guarda una copia automática en la carpeta temporal del sistema (`gnom3d-autosave.g3d`). Si la aplicación se cerró inesperadamente, al volver a abrirla aparece la ventana **¿Recuperar el trabajo sin guardar?** con las opciones **Recuperar** y **Descartar**.
+
+---
+
+## 4. Conectar la consola
+
+GNOM3D escucha tráfico DMX de red desde el momento en que arranca.
+
+### Puertos y protocolos
+
+| Protocolo | Puerto UDP | Dirección de escucha | Numeración de universos | Notas |
+| --- | --- | --- | --- | --- |
+| Art-Net 4 (`ArtDmx`) | `6454` | `0.0.0.0:6454` | `0..32767` → en GNOM3D `1..32768` (`n + 1`) | Unicast o broadcast. Prioridad fija `100` al arbitrar frente a sACN. |
+| sACN (ANSI E1.31) | `5568` | `0.0.0.0:5568` | `1..63999` → igual en GNOM3D (`n`) | Unicast a este equipo o multicast (`239.255.hi.lo`, suscripción automática a los universos patcheados en la interfaz por defecto). |
+
+En sACN, GNOM3D solo procesa paquetes de datos de dimmer (start code `0x00`), ignora los paquetes marcados con el flag de *preview* y retira inmediatamente una fuente si envía `Stream_Terminated`.
+
+### El panel «En vivo»
+
+Pulsa `2` o la pestaña **En vivo**. El panel derecho se divide en cinco secciones:
+
+- **Entradas:** conmutadores para activar o detener la escucha de **Art-Net** (`UDP 6454`) y **sACN** (`UDP 5568`). Si un puerto no puede abrirse, se muestra el mensaje de error aquí y una insignia roja en la barra de estado.
+- **Grabación:** controles para grabar y reproducir sesiones DMX (ver [sección 5](#5-grabación-y-reproducción-de-sesiones-dmx)).
+- **Mezcla:** selector **HTP** / **LTP** y control del último look.
+  - Si llegan varias fuentes al mismo universo, siempre mandan solo las fuentes activas con la **prioridad más alta** (Art-Net cuenta como `100`; sACN va de `0` a `200`).
+  - Cuando varias fuentes activas comparten la prioridad más alta, sus valores se combinan canal a canal según el modo elegido: **HTP** (por defecto, gana el valor más alto) o **LTP** (gana la fuente que cambió ese canal por última vez).
+  - Se admiten hasta **8 fuentes por universo**; las adicionales se ignoran. Una fuente que deja de emitir durante **2,5 s** sale de la mezcla.
+  - **Retención del último look:** cuando todas las fuentes dejan de transmitir, GNOM3D mantiene el último estado recibido en pantalla (igual que un nodo DMX-GNOME) y muestra «Sin señal · mantiene el último look» en la barra de estado y «Sin señal: se mantiene el último look.» en la sección **Mezcla**.
+  - **Soltar el último look:** borra todos los universos recibidos de memoria y devuelve el visor al estado guardado en el proyecto.
+- **Universos:** tabla con las columnas `UNIV.`, `ORIGEN`, `PRIO.` y `ESTADO` para cada universo patcheado o con tráfico recibido.
+  - `ORIGEN` muestra el protocolo y el nombre de fuente (en sACN) o IP (en Art-Net), o «N fuentes · HTP/LTP» si se están mezclando varias. Al pasar el ratón por encima se listan todas las fuentes con su IP:puerto, prioridad y paquetes recibidos.
+  - `ESTADO` indica **en vivo**, **parado · mantiene** o **sin datos**. Si un universo recibe datos pero ningún foco está patcheado en él, aparece la nota «ningún foco».
+- **Atmósfera:** controles de **Haze** (densidad en `/m`) y **Brillo frontal** (anisotropía `g` de Henyey-Greenstein).
+
+En la barra de estado inferior aparecen las insignias verdes **ART-NET IN** y **SACN IN** cuando entra tráfico activo.
+
+### Timecode
+
+GNOM3D lee paquetes **ArtTimeCode** (Art-Net 4) en el puerto UDP `6454`. Mientras llegan paquetes (con un margen de 2 s desde el último), la barra de estado muestra `TC HH:MM:SS:FF`. Al pasar el ratón se muestra la cadencia detectada (`24 fps`, `25 fps`, `29.97 DF` o `30 fps`). Es solo informativo: no dispara acciones ni cues.
+
+### Probar sin consola (`gnom3d-cli artnet-test`)
+
+Para comprobar el patch y la visualización sin conectar una mesa física, abre el proyecto en `gnom3d` y ejecuta desde otra terminal:
+
+```sh
+# Envía Art-Net (y ArtTimeCode a 25 fps) a 127.0.0.1:6454 durante 30 s
+gnom3d-cli artnet-test show.g3d
+
+# Envía sACN (prioridad 100, fuente "gnom3d-cli") a 127.0.0.1:5568
+gnom3d-cli artnet-test show.g3d --sacn
+
+# Cambiar destino o duración
+gnom3d-cli artnet-test show.g3d --target 127.0.0.1:6454 --seconds 120
+```
+
+Anima pan, tilt y color con dimmer al 100 % y obturador abierto en todos los focos patcheados del archivo, a unos 40 Hz. Pulsa `Ctrl+C` para detenerlo.
+
+### Con un nodo DMX-GNOME
+
+GNOM3D no descubre ni configura nodos DMX-GNOME: toda la configuración del nodo se hace desde la propia interfaz web del nodo.
+
+1. **Conectar a la web del nodo:**
+   - En modo **hotspot** (configuración de fábrica: red WiFi `DMXgnome-XXXX`, contraseña `dmxgnome`), la interfaz web siempre está en `http://2.0.0.1` (subred `2.0.0.0/8`; tu ordenador recibirá una IP `2.x.x.x`).
+   - Si el nodo ya está unido a la WiFi del local (modo **join**), accede por su IP en esa red o por mDNS (`http://<nombre>.local`, servicio `_dmxgnome._tcp`). Si no consigue unirse a la WiFi tras `wifi.joinTimeout` s, vuelve a abrir su propio hotspot (LED 2 en naranja).
+2. **Pasar una consola DMX de cable hacia GNOM3D:**
+   - En la web del nodo, pon el puerto en modo **entrada DMX** (`port.mode = dmx_in`). Este cambio reinicia el nodo unos 4 s (el LED 3 queda en cian cuando entra señal DMX por cable y en blanco si no hay señal).
+   - Configura el destino de entrada (`port.inTarget`) como la **IP de tu ordenador** (recomendado por WiFi para enviar en unicast) o en `auto` (broadcast de la red actual).
+   - Ajusta el universo Art-Net (`port.universe`, `0`–`32767`). Recuerda el desfase de Art-Net: `port.universe = 0` entra en GNOM3D como universo `1`.
+3. **Mezclar la consola de cable con otra fuente de red (opcional):**
+   - El nodo tiene un único transceptor DMX, por lo que no puede leer y sacar DMX por el mismo cable a la vez. Si quieres mezclar la mesa del cable con otra fuente de red antes de enviarla a GNOM3D, activa `port.mergeIn = true` en modo `dmx_in`, elige `port.merge` (`htp` o `ltp`) y configura el universo de red a mezclar (`port.mergeUniverse` en Art-Net —mismo net/subnet que `universe` y distinto de él— o `port.sacnUniverse` en sACN). El nodo enviará el resultado mezclado por Art-Net a `port.universe` hacia `port.inTarget` (hasta 50 fps).
+4. **Usar el nodo en salida (`dmx_out`) en paralelo con GNOM3D:**
+   - Si tu consola ya emite Art-Net o sACN por red, puedes mantener el nodo en `dmx_out` hacia los focos reales y enviar el mismo universo en paralelo a GNOM3D (por broadcast/multicast o añadiendo una segunda salida unicast hacia la IP del ordenador).
+
+---
+
+## 5. Grabación y reproducción de sesiones DMX
+
+En **En vivo** (`2`), la sección **Grabación** permite capturar lo que llega de la consola para revisarlo después sin ella.
+
+### Grabar
+
+1. Con la consola emitiendo hacia GNOM3D, pulsa **Grabar**.
+2. En la barra de estado aparece la insignia roja **REC m:ss.d** y en el panel el texto «Grabando m:ss.d · N cambios». Solo se registran los cambios de cada universo ya mezclado, así que los tramos estáticos apenas ocupan espacio (límite de 512 MiB).
+3. Pulsa **Parar y guardar…** y elige un nombre de archivo `.g3drec` (por defecto `sesion.g3drec`). Si cancelas el diálogo, la grabación se descarta.
+
+### Reproducir
+
+1. Pulsa **Abrir grabación…** y selecciona un archivo `.g3drec`.
+2. La reproducción arranca automáticamente y aparece la insignia ámbar **GRABACIÓN** en la barra de estado.
+3. Usa **Pausa** / **Reproducir** y la barra de tiempo para desplazarte por la sesión. Si pulsas **Reproducir** al llegar al final, vuelve al principio.
+4. Pulsa **Cerrar la grabación** para volver al modo normal.
+
+**Importante:** mientras hay una grabación abierta, la escena sigue a la grabación y no a la red. Al cerrarla, GNOM3D vuelve a mostrar lo que llegue por Art-Net/sACN.
+
+---
+
+## 6. Óptica
+
+GNOM3D simula los efectos ópticos tanto sobre las superficies iluminadas como dentro de los haces volumétricos en la niebla. En el inspector de un foco compatible:
+
+- **Obturador** y **Estrobo** (sección **Luz**): casilla **Abierto** y deslizador **Estrobo** de `0` a `20 Hz` (`0` = luz fija; pulso con ciclo de trabajo del 25 %).
+- **Iris (cierre)** (sección **Óptica**): de `0 %` (abierto) a `100 %` (cierre máximo, reduce el ángulo del haz hasta el 15 % del abierto). Estrecha el haz sin aumentar la intensidad en el centro.
+- **Frost**: de `0 %` a `100 %`. Ensancha el haz hasta ×1,6 conservando los lúmenes totales (la intensidad central baja al repartirse la luz) y suaviza los bordes del haz y del gobo.
+- **Gobo** y **Giro gobo**: cinco gobos procedurales (**Abierto**, **Puntos**, **Estrella**, **Breakup**, **Anillo**, **Barras**) y rotación de `-60` a `+60 rpm` (`0` = quieto, negativo = antihorario).
+- **Prisma** y **Giro prisma**: casilla **3 caras** y rotación de `0` a `30 rpm`.
+
+El cálculo analítico de iluminancia (`lx`) tiene en cuenta intensidad, zoom, frost e iris; ignora estrobo, gobos y prisma.
+
+### Modos DMX «Extended» de los tipos genéricos
+
+Los tipos genéricos arrancan en modo `Standard`, que no incluye canales de óptica. Para controlar iris, frost, gobo o prisma desde la consola externa, selecciona un modo `Extended` en la sección **DMX** → **Modo** del inspector:
+
+| Tipo genérico | Modo estándar | Modo extendido |
+| --- | --- | --- |
+| `LED Moving Spot (400 W class)` | `Standard 11ch` (Pan 16b, Tilt 16b, Dimmer, Shutter, R, G, B, W, Zoom) | `Extended 16ch` (+ Iris, Frost, Gobo, GoboRotation, Prism) |
+| `Discharge Moving Beam (300 W class)` | `Standard 9ch` (Pan 16b, Tilt 16b, Dimmer, Shutter, R, G, B) | `Extended 12ch` (+ Gobo, GoboRotation, Prism) |
+| `LED Moving Wash (19x15 W class)` | `Standard 11ch` (Pan 16b, Tilt 16b, Dimmer, Shutter, R, G, B, W, Zoom) | `Extended 12ch` (+ Frost) |
+| `PAR 64 (1000 W tungsten, CP62)` | `Dimmer 1ch` (Dimmer) | — |
+| `LED PAR RGBW (7x10 W class)` | `Standard 6ch` (Dimmer, R, G, B, W, Shutter) | — |
+| `LED Batten RGB 1 m (single cell)` | `Standard 4ch` (Dimmer, R, G, B) | — |
+
+### Convención de canales DMX de los tipos genéricos
+
+Esta convención es propia de GNOM3D para sus tipos genéricos (`crates/core/src/dmx.rs`):
+
+| Canal | Valores DMX (0–255) | Comportamiento |
+| --- | --- | --- |
+| Obturador / estrobo (`Shutter`) | `0–31` | Cerrado |
+| | `32–63` | Abierto (luz fija) |
+| | `64–223` | Estrobo de lento a rápido (`1` a `20 Hz`) |
+| | `224–255` | Abierto (luz fija) |
+| Iris (`Iris`) | `0` → `255` | `0` abierto → `255` cerrado al máximo |
+| Frost (`Frost`) | `0` → `255` | `0` sin frost → `255` frost al máximo |
+| Gobo (`Gobo`) | `0–9` | Abierto |
+| | `10–19`, `20–29`, `30–39`, `40–49`, `50–255` | Franjas de 10: gobo 1 (Puntos), 2 (Estrella), 3 (Breakup), 4 (Anillo), 5 (Barras) |
+| Rotación de gobo (`GoboRotation`) | `125–131` (`128 ± 3`) | Parado (`0 rpm`) |
+| | `0–124` | Giro antihorario (hasta `-60 rpm` en `0`) |
+| | `132–255` | Giro horario (hasta `+60 rpm` en `255`) |
+| Prisma (`Prism`) | `0–63` | Fuera |
+| | `64–127` | Dentro, parado |
+| | `128–255` | Dentro y girando (`0` a `30 rpm`) |
+
+---
+
+## 7. Focos reales (GDTF)
+
+GNOM3D lee archivos **GDTF 1.1 y 1.2** (`.gdtf`) para trabajar con direcciones y modos de aparatos reales.
+
+### Cómo importar
+
+- **Escritorio:** abre la **Biblioteca** (`L`) y pulsa **Importar GDTF…**. El tipo importado aparece filtrado en la biblioteca y queda listo para añadir o colgar.
+- **CLI:**
+  ```sh
+  gnom3d-cli import-gdtf show.g3d foco.gdtf
+  ```
+- **MCP:** herramienta `fixture_type_import_gdtf`.
+- **MVR:** los `.gdtf` embebidos dentro de un archivo `.mvr` se importan automáticamente al importar el MVR.
+
+Los tipos importados se guardan embebidos dentro del proyecto `.g3d` para que el show se abra igual en otro equipo, y la importación puede deshacerse con `Ctrl+Z`.
+
+### Qué se simula y qué no
+
+**Se simula:**
+
+- Canales con mapeo lineal (en 8 o 16 bits cuando los dos primeros offsets son adyacentes): `Pan`, `Tilt`, `Dimmer`, color aditivo RGB/RGBW (`ColorAdd_R`/`ColorRGB_Red`, `ColorAdd_G`/`ColorRGB_Green`, `ColorAdd_B`/`ColorRGB_Blue`, `ColorAdd_W`), `Zoom` y `Frost1`.
+- Si el aparato no tiene mezcla aditiva RGB(W), usa blanco fijo con la `ColorTemperature` del primer `<Beam>` (o `3200 K` por defecto).
+- Datos físicos y de catálogo: fabricante, modelo, peso, potencia, flujo luminoso, ángulo de haz (y rango físico de pan, tilt y zoom leído de sus funciones), y los modos DMX (hasta 64 modos y 1024 canales por modo; `description.xml` hasta 16 MiB).
+
+**No se simula todavía:**
+
+- Atributos que dependen de tablas de funciones específicas de cada fabricante: obturador/estrobo (`Shutter*`), gobos (`Gobo*`), prisma (`Prism*`), iris (`Iris`), CMY/CTO, ruedas de color, macros, canales virtuales (`Offset="None"`), etc.
+- **Estos canales no desplazan el patch:** conservan su posición dentro del footprint del modo DMX para que las direcciones coincidan con la consola, y GNOM3D avisa de qué atributos no se simulan al importar (también figuran en las notas de la ficha del foco).
+- No se importan las mallas 3D (`<Models>`) ni los espectros ni las imágenes de ruedas del GDTF: el cuerpo 3D y las velocidades de pan/tilt se toman del tipo genérico más parecido (spot, beam, wash, barra LED o PAR). Si el GDTF omite flujo, potencia, peso o ángulo de haz, se rellenan con estimaciones del tipo genérico y el aparato queda etiquetado como **Estimados**; si el GDTF aporta esos datos, queda como **Fabricante**.
+
+---
+
+## 8. Intercambio (MVR)
+
+GNOM3D importa y exporta archivos **MVR 1.6** (`.mvr`) para intercambiar el plano y el patch con otras consolas y visualizadores.
+
+### Cómo importar y exportar
+
+- **Escritorio:** **Archivo** → **Importar MVR…** (añade los objetos al proyecto abierto en un solo paso de deshacer) y **Archivo** → **Exportar MVR…**.
+- **CLI:**
+  ```sh
+  gnom3d-cli import-mvr show.g3d escena.mvr
+  gnom3d-cli export-mvr show.g3d salida.mvr
+  ```
+- **MCP:** herramientas `scene_import_mvr` y `project_export_mvr`.
+
+La conversión de coordenadas entre GNOM3D (metros, `+Y` arriba, `+Z` hacia el público) y MVR (milímetros, `+Z` arriba, `+Y` hacia el fondo) es automática.
+
+### Qué incluye y cuáles son sus límites
+
+- **Al exportar:** escribe `GeneralSceneDescription.xml` (MVR 1.6, una sola capa) con `<Fixture>` (posición, rotación, `GDTFSpec`, `GDTFMode`, dirección DMX primaria `break="0"`, `FixtureID`), `<Truss>` y `<SceneObject>` (escenarios, bloques, escalones y modelos).
+  - Para focos genéricos de GNOM3D escribe `<type_id>.gdtf` en `GDTFSpec`, pero **no fabrica ni incrusta archivos `.gdtf` sintéticos** en el archivo `.mvr`.
+  - No se exportan las cámaras de escena, el estado en vivo de los focos (dimmer/pan/tilt/color) ni la geometría 3D de estructuras y modelos.
+- **Al importar:** lee capas, grupos (`<GroupObject>`) y jerarquías `<ChildList>` componiendo sus matrices; entiende direcciones DMX absolutas y en formato `universo.canal` (toma `break="0"` o la primera `<Address>`); e importa los `.gdtf` embebidos en el ZIP.
+  - Si un foco apunta a un `GDTFSpec` que no viene embebido ni coincide con un tipo ya conocido en GNOM3D, se omite con un aviso. Si no encuentra el modo DMX indicado, usa el modo `0` con aviso.
+  - **Sin geometría 3D en MVR:** los `<Truss>` se importan con longitud fija de **4 m**, y los `<SceneObject>` (incluidos escenarios y bloques en un viaje de ida y vuelta) entran como **bloques genéricos de 1 × 1 × 1 m**.
+  - No se importan `<FocusPoint>`, `<Support>`, `<VideoScreen>`, `<Projector>` (aunque sí se recorren los objetos hijos que cuelguen de ellos), `<Position>`, `<Class>`, `<UserData>`, mallas 3DS/glTF ni parches multi-break más allá del break principal.
+  - Por seguridad, el importador rechaza enlaces simbólicos, rutas fuera del archivo, DTD XML y archivos que superen los límites (1024 entradas ZIP, `GeneralSceneDescription.xml` de 16 MiB, `.gdtf` embebido de 32 MiB y 128 MiB en total, 256 capas, 16 384 elementos o profundidad 64).
+
+---
+
+## 9. Informes
+
+La herramienta de línea de órdenes genera documentación de producción directamente desde un `.g3d`:
+
+```sh
+gnom3d-cli report show.g3d salida_informes
+```
+
+Crea la carpeta de salida si no existe y escribe tres archivos:
+
+- **`rider.md`** (Markdown):
+  - **Resumen:** recuento de objetos, luminarias parcheadas y sin parchear, universos DMX en uso, estructuras y cámaras, potencia total de luminarias (en W y corriente lineal estimada `I = P / 230` en fase de 230 V) y peso total en kg. Los datos procedentes de tipos genéricos se marcan como estimados.
+  - **Listado de equipo:** tabla agrupada por tipo de foco (fabricante, potencia, peso y origen), escenarios por medidas, metros totales de truss, muros/bloques, escaleras/gradas, modelos 3D y cámaras.
+  - **Hoja de patch DMX:** tabla ordenada por universo y dirección (sin parchear al final), con modelo, modo, canales y conflictos.
+  - **Comprobaciones:** lista de `Error`, `Aviso` e `Info`: solapes DMX, focos que superan el canal 512, tipos desconocidos o modos inválidos, focos sin parchear, focos a más de `0,5 m` de cualquier estructura (posiblemente flotando), universos en uso y potencia total estimada.
+- **`patch.csv`** (CSV RFC 4180): hoja de patch lista para hoja de cálculo con columnas `Dirección,Luminaria,Modelo,Modo,Canales,Conflicto`.
+- **`plot.svg`** (SVG autónomo, blanco y negro, 1600 px de ancho): planta en vista superior con cuadrícula de 1 m (etiquetas cada 5 m), indicación `Fondo (-Z) ↑ · Público (+Z) ↓`, escala gráfica y leyenda. Dibuja contornos de escenario/muros/escalones/modelos, líneas gruesas para trusses (cuadrados negros para torres verticales), luminarias orientadas con nombre y dirección DMX, y triángulos para cámaras.
+
+---
+
+## 10. Agentes de IA (MCP)
+
+GNOM3D incluye un servidor Model Context Protocol (`gnom3d-mcp`) que permite a clientes como Claude Code inspeccionar y modificar proyectos, calcular iluminancia y capturar vistas renderizadas.
+
+### Cómo lanzarlo
+
+1. **Integrado en la app de escritorio (HTTP, ves los cambios en directo):**
+   - Abre el espacio **Agentes** (`4`) y pulsa **Iniciar servidor MCP en 127.0.0.1:7431**.
+   - Cuando arranca aparece la insignia **SERVIDOR ACTIVO** (y **MCP** en la barra de estado), el bloque **Conectar Claude Code** con el botón **Copiar comando** y el registro **Actividad**.
+   - También puedes arrancar la app con el servidor ya activo:
+     ```sh
+     gnom3d show.g3d --mcp-http 127.0.0.1:7431
+     ```
+   - Para conectar Claude Code a la app abierta:
+     ```sh
+     claude mcp add --transport http gnom3d http://127.0.0.1:7431/mcp
+     ```
+   - Las operaciones del agente comparten el mismo documento y el mismo historial de deshacer (`Ctrl+Z`) que la interfaz.
+2. **Servidor independiente por stdio (headless):**
+   ```sh
+   gnom3d-mcp --root <carpeta> [--project show.g3d] [--read-only]
+   ```
+   Por ejemplo en Claude Code:
+   ```sh
+   claude mcp add gnom3d -- <ruta>/gnom3d-mcp --root <carpeta>
+   ```
+3. **Servidor independiente por Streamable HTTP (headless):**
+   ```sh
+   gnom3d-mcp --root <carpeta> --http 127.0.0.1:7431 [--token TOKEN] [--project show.g3d] [--read-only]
+   ```
+   El endpoint HTTP es `POST /mcp`.
+
+### Seguridad
+
+- **Carpeta raíz (`--root`):** toda lectura o escritura de ficheros se canonicaliza y debe quedar dentro de la carpeta raíz permitida (por defecto, el directorio actual; en la app de escritorio, la carpeta del `.g3d` abierto por argumento o el directorio de trabajo). Las rutas que salgan de la raíz se rechazan y cada herramienta exige la extensión adecuada (`.g3d`, `.png`, `.glb`, `.gdtf` o `.mvr`).
+- **Modo solo lectura (`--read-only`):** en `gnom3d-mcp`, rechaza todas las herramientas que modifican la escena o escriben en disco.
+- **Confirmación (`confirm: true`):** obligatoria para borrar objetos (`scene_delete_objects`), para descartar cambios sin guardar al crear o abrir un proyecto (`project_create`, `project_open`) y para sobrescribir un archivo al exportar MVR (`project_export_mvr`).
+- **Red HTTP:** por defecto solo acepta direcciones loopback (`127.*`, `localhost:*`, `[::1]:*`); escuchar en otra dirección exige `--token` (`Authorization: Bearer <token>`). Valida la cabecera `Origin` permitiendo solo orígenes locales.
+- **Sin salida física ni ejecución de órdenes:** no existe ninguna herramienta para ejecutar comandos del sistema ni para emitir DMX a equipos reales. El texto contenido en archivos importados se declara como dato, nunca como instrucción.
+
+### Herramientas disponibles (37)
+
+| Grupo | Herramientas (`tools.rs`) | Para qué sirven |
+| --- | --- | --- |
+| Proyecto | `project_create`, `project_open`, `project_save`, `project_get_info`, `project_validate` | Crear (con plantillas), abrir y guardar `.g3d`, consultar resumen y comprobar conflictos de patch. |
+| Escena y edición | `scene_list_objects`, `scene_get_object`, `scene_create_object`, `scene_update_object`, `scene_delete_objects`, `scene_duplicate_object`, `scene_arrange`, `scene_array`, `scene_batch_execute`, `scene_undo`, `scene_redo` | Listar, consultar, crear, editar, borrar (`confirm:true`), duplicar, alinear/repartir, crear matrices lineales o circulares, ejecutar lotes atómicos y deshacer/rehacer. |
+| Transacciones | `transaction_begin`, `transaction_diff`, `transaction_commit`, `transaction_rollback` | Agrupar varios pasos, inspeccionar qué cambió y confirmar o revertir todo el bloque. |
+| Recinto | `venue_create_stage`, `venue_create_truss` | Crear un escenario rectangular o un truss recto genérico. |
+| Focos, luz y DMX | `fixture_search_library`, `fixture_get_specifications`, `fixture_add`, `fixture_set_attributes`, `fixture_set_patch`, `fixture_auto_patch`, `fixture_get_dmx_state`, `lighting_calculate_illuminance`, `atmosphere_set` | Buscar y consultar la biblioteca, añadir/colgar focos, ajustar luz y óptica, patchear, leer canales DMX, calcular lux en puntos y configurar haze. |
+| Importar y exportar | `fixture_type_import_gdtf`, `scene_import_mvr`, `project_export_mvr`, `scene_import_model` | Importar focos `.gdtf`, importar/exportar escenas `.mvr` e importar modelos `.glb` dentro de la raíz. |
+| Cámaras y render | `camera_create`, `render_capture_view` | Crear cámaras en escena y capturar vistas renderizadas en PNG (devueltas al cliente y opcionalmente guardadas). |
+
+Además expone 6 recursos de solo lectura (`gnom3d://project/current`, `gnom3d://scene/objects`, `gnom3d://fixtures/library`, `gnom3d://dmx/universes`, `gnom3d://reports/validation`, `gnom3d://system/capabilities`) y el prompt guiado `design_stage`.
+
+---
+
+## 11. Atajos de teclado
+
+En macOS, sustituye `Ctrl` por `Cmd`. Los atajos de una sola tecla solo se desactivan mientras escribes dentro de un campo de texto.
+
+### Teclado
+
+| Atajo | Acción |
+| --- | --- |
+| `Ctrl+O` | Abrir proyecto (`.g3d`) |
+| `Ctrl+S` | Guardar proyecto |
+| `Ctrl+Z` | Deshacer |
+| `Ctrl+Y` o `Ctrl+Mayús+Z` | Rehacer |
+| `Ctrl+A` | Seleccionar todos los objetos visibles y no bloqueados |
+| `Ctrl+D` | Duplicar la selección (las copias de focos se crean sin patch) |
+| `Supr` | Eliminar la selección |
+| `F` | Encuadrar la selección en el visor |
+| `1` / `2` / `3` / `4` | Cambiar a **Diseño**, **En vivo**, **Patch** o **Agentes** |
+| `L` | Abrir o cerrar la ventana **Biblioteca** |
+| `W` | Herramienta **Mover** |
+| `E` | Herramienta **Rotar** |
+| `M` | Herramienta **Medir** (clic en dos puntos) |
+| `Esc` | Si la **Biblioteca** está abierta, la cierra; si no, deselecciona, borra la medida y sale de **Mirar por la cámara** |
+
+### Ratón y modificadores en el visor
+
+| Gesto | Acción |
+| --- | --- |
+| Clic izquierdo | Seleccionar un objeto (`Ctrl+clic` añade o quita de la selección) |
+| Arrastrar clic izquierdo en vacío | Selección por rectángulo (`Ctrl` suma a la selección actual) |
+| Arrastrar objeto o gizmo | Mover o rotar la selección (`Mayús` al arrastrar libremente: mover en altura `Y`; `Ctrl`: paso de `25 cm` al mover o `15°` al rotar) |
+| Clic derecho | Menú contextual del objeto (en el visor o en la lista **Escena**) |
+| Arrastrar botón derecho | Orbitar cámara (en vista **Perspectiva**) |
+| Arrastrar botón central o `Mayús` + botón derecho | Desplazar cámara (pan) |
+| Rueda del ratón | Zoom |
+
+---
+
+## 12. Formatos de archivo
+
+### Proyecto `.g3d`
+
+JSON legible y versionado (`format: "gnom3d-project"`, `version: 1`). Almacena el nombre del proyecto, todos los objetos de la escena, la atmósfera, los modelos `.glb` importados (embebidos y deduplicados por contenido) y los tipos de foco GDTF importados (`fixture_types`). De este modo el archivo es autocontenido y no depende de ficheros externos al moverlo de equipo.
+
+Al guardar se usa escritura atómica: escribe primero `<archivo>.g3d.tmp`, copia la versión previa a `<archivo>.g3d.bak` si ya existía y sustituye el destino. Si intentas abrir un `.g3d` de una versión superior a la que soporta tu compilación, GNOM3D avisa y no lo sobrescribe.
+
+### Grabación DMX `.g3drec`
+
+Formato binario compacto: cabecera de 8 bytes `G3DREC1\n` seguida de registros de 518 bytes (`u32` milisegundos desde el inicio en little-endian, `u16` universo en little-endian y los 512 bytes de canales). Solo guarda un universo cuando cambia al menos un canal. Al abrir se valida la cabecera, la integridad de los registros, que el tiempo no retroceda y que el tamaño no supere 512 MiB.
+
+### Resumen de extensiones
+
+| Extensión | Uso | Dónde se usa |
+| --- | --- | --- |
+| `.g3d` | Proyecto de GNOM3D | Escritorio, CLI, MCP |
+| `.g3d.bak` / `.g3d.tmp` | Copia de seguridad anterior y archivo temporal de guardado | Escritorio, CLI, MCP |
+| `.g3drec` | Grabación de sesión DMX | Escritorio (**En vivo** → **Grabación**) |
+| `.gdtf` | Ficha de luminaria GDTF 1.1/1.2 | Importación en escritorio, CLI, MCP y dentro de `.mvr` |
+| `.mvr` | Intercambio de escena MVR 1.6 | Importar y exportar en escritorio, CLI, MCP |
+| `.glb` | Modelo 3D glTF binario (solo geometría triangular, máx. 2 M triángulos, sin texturas) | Importación en escritorio y MCP (se incrusta en el `.g3d`) |
+| `.png` | Imagen renderizada (1920×1080 calidad alta desde el menú del escritorio) | Escritorio, CLI (`render`), MCP (`render_capture_view`) |
+| `.md`, `.csv`, `.svg` | Rider técnico (`rider.md`), hoja de patch (`patch.csv`) y plano en planta (`plot.svg`) | CLI (`gnom3d-cli report`) |
+
+---
+
+## 13. Solución de problemas
+
+### Puerto ocupado (`ART-NET: ERROR` o `SACN: ERROR`)
+
+Si al arrancar aparece la insignia roja **ART-NET: ERROR** o **SACN: ERROR** en la barra de estado y el aviso «No se puede escuchar en UDP 6454/5568 (¿otra aplicación lo usa?)» en **En vivo** → **Entradas**, otro programa en el mismo equipo ya tiene reservado ese puerto (por ejemplo otra instancia de GNOM3D, un software de consola escuchando el mismo protocolo o un puente Art-Net).
+
+- Cierra el programa que ocupa el puerto (o cambia su protocolo/configuración de red).
+- En **En vivo** → **Entradas**, vuelve a activar el conmutador `UDP 6454` o `UDP 5568` (si estaba marcado en error, desactívalo y vuélvelo a activar para reintentar la apertura del puerto).
+- Si usas una consola en el mismo equipo y ocupa Art-Net, prueba a enviar desde la consola por **sACN** (UDP `5568`) o viceversa.
+
+### No llega señal DMX
+
+1. **Descarta problemas de red con la prueba local:** con el proyecto abierto en `gnom3d`, ejecuta `gnom3d-cli artnet-test <tu_show.g3d>` (o añade `--sacn`). Si los focos se mueven, GNOM3D y tu patch funcionan bien y el problema está en la consola o en la red.
+2. **Comprueba si hay una grabación abierta:** si aparece la insignia **GRABACIÓN** en la barra de estado, GNOM3D está reproduciendo un `.g3drec` e ignora la red. Pulsa **Cerrar la grabación** en **En vivo**.
+3. **Revisa las entradas:** en **En vivo** → **Entradas**, verifica que el protocolo que usas está encendido.
+4. **Revisa el número de universo:** en Art-Net, el universo `0` de la consola llega como universo `1` en GNOM3D. En la tabla **Universos** de **En vivo**, si ves tráfico `en vivo` pero junto a él aparece «ningún foco», el patch del show no coincide con el universo que está llegando.
+5. **En sACN:**
+   - Comprueba que la consola no esté emitiendo en modo *Preview* (GNOM3D ignora paquetes sACN marcados como preview).
+   - Comprueba que los focos estén patcheados en el universo que envías (el receptor se une al multicast solo para los universos usados por el rig).
+   - Si el equipo tiene varias tarjetas de red (por ejemplo Ethernet y WiFi a la vez), sACN multicast se une únicamente en la interfaz por defecto del sistema; prueba a enviar sACN en **unicast** a la IP del ordenador o usa Art-Net unicast.
+6. **Luz congelada:** si aparece «Sin señal · mantiene el último look», la red dejó de transmitir y GNOM3D conserva el último frame recibido. Pulsa **Soltar el último look** en **En vivo** para volver al estado del proyecto.
+
+### Cortafuegos en Windows
+
+Si `gnom3d-cli artnet-test` funciona en el mismo ordenador pero los paquetes desde una consola externa o un nodo DMX-GNOME no llegan, es probable que **Windows Defender Firewall** esté bloqueando el tráfico UDP entrante hacia `gnom3d.exe`:
+
+1. Comprueba el perfil de la red a la que estás conectado (Privada o Pública) en la configuración de red de Windows.
+2. Abre **Seguridad de Windows** → **Firewall y protección de red** → **Permitir una aplicación a través de firewall** y asegúrate de que `gnom3d.exe` tiene permiso en el perfil de esa red (o crea reglas de entrada para **UDP 6454** y **UDP 5568**).
+3. Comprueba que la IP y la máscara de subred del ordenador coinciden con las de la consola o el nodo (por ejemplo, `2.x.x.x` con máscara `255.0.0.0` al conectar al hotspot de DMX-GNOME en `2.0.0.1`).
+
+---
+
+## 14. Limitaciones conocidas
+
+Según `FEATURES.md` y `ROADMAP.md`, estas capacidades aún no están disponibles o son parciales en esta versión:
+
+- **Óptica y color:** CMY/CTO, rueda de color, gobos de imagen (atlas vía GDTF), aparatos multipíxel (la barra LED genérica se simula como una sola fuente) y niebla de densidad variable o volúmenes locales.
+- **Focos GDTF:** aún no se simulan obturador, gobos ni prisma por tablas de funciones ni se exporta GDTF.
+- **Fotometría y render:** los perfiles medidos IES/LDT cuentan con lector en el núcleo pero aún no se asignan a focos desde la aplicación; el sombreado de superficies es Lambert + Blinn-Phong sin IBL ni texturas en `.glb`; solo las primeras 48 luces en orden de escena proyectan sombras y ocluyen haces en la niebla; el cálculo de lux es directo sin oclusión; sin light culling clustered.
+- **Intercambio y 3D:** MVR no lee ni escribe geometría 3D (los trusses importan con 4 m y escenarios/bloques como cubos de 1 m); en modelos 3D solo se importa `.glb` (sin OBJ, FBX ni STEP).
+- **Editor:** sin capas ni jerarquías de grupos con padre, y sin piezas de esquina o unión para truss.
+- **Red y sincronía:** RDM, OSC, MIDI y timecode MIDI/LTC están planificados; sACN multicast solo se une en la interfaz de red por defecto y falta validarlo con consola física; no hay configuración ni descubrimiento integrado de nodos DMX-GNOME.
+- **Fuera de alcance por diseño:** cues y línea de tiempo de espectáculo (se programan en la consola externa).

@@ -73,6 +73,8 @@ Conectar Claude Code a la app abierta: `claude mcp add --transport http gnom3d h
 Documentación: [ARCHITECTURE.md](ARCHITECTURE.md) · [MCP.md](MCP.md) · [PERFORMANCE.md](PERFORMANCE.md) ·
 [ASSETS_LICENSES.md](ASSETS_LICENSES.md) · [docs/adr](docs/adr) · [CHANGELOG.md](CHANGELOG.md)
 
+Manual de usuario: [docs/MANUAL.md](docs/MANUAL.md)
+
 ## Seguridad
 
 La aplicación arranca en simulación aislada: **ningún componente transmite DMX a equipos reales**.
