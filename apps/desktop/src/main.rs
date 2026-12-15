@@ -12,7 +12,7 @@ use gnom3d_core::arrange::{self, Axis};
 use gnom3d_core::camera::Camera;
 use gnom3d_core::command::Command;
 use gnom3d_core::dmx::{self, DmxAddress};
-use gnom3d_core::fixtures;
+use gnom3d_core::fixtures::{self, Attribute};
 use gnom3d_core::motion::MotionSim;
 use gnom3d_core::project::{self, ProjectFile};
 use gnom3d_core::{Fixture, FixtureState, ObjectId, ObjectKind, Scene, SceneObject, Transform, geometry, model, templates};
@@ -193,6 +193,8 @@ struct App {
     recovery: Option<PathBuf>,
     motion: MotionSim,
     last_frame: Instant,
+    /// Show clock for strobes and rotating optics.
+    started: Instant,
     frame: u32,
     stats: FrameStats,
     frame_ms: f32,
@@ -263,6 +265,7 @@ impl App {
             recovery: autosave_path().exists().then(autosave_path),
             motion: MotionSim::default(),
             last_frame: Instant::now(),
+            started: Instant::now(),
             frame: 0,
             stats: FrameStats::default(),
             frame_ms: 0.0,
@@ -833,6 +836,7 @@ impl App {
             grid: self.mode != Mode::Live || self.work_light,
             selected: self.selection.clone(),
             frame: self.frame,
+            time_s: self.started.elapsed().as_secs_f32(),
             ..Default::default()
         }
     }
@@ -1526,25 +1530,76 @@ impl App {
                     });
                 }
                 if !matches!(t.color, fixtures::ColorSystem::FixedCct { .. }) {
-                    theme::prop(ui, "Color", |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing.x = 4.0;
-                            for (name, value, chip) in theme::LIGHT_PRESETS {
-                                if theme::swatch(ui, chip, name).clicked() {
-                                    s.color = value;
-                                    changed = true;
-                                }
-                            }
-                            changed |= ui.color_edit_button_rgb(&mut s.color).on_hover_text("Color libre").changed();
-                        });
-                    });
+                    theme::prop(ui, "Color", |ui| changed |= ui.color_edit_button_rgb(&mut s.color).on_hover_text("Color libre").changed());
                 }
                 theme::prop(ui, "Obturador", |ui| changed |= ui.checkbox(&mut s.shutter_open, "Abierto").changed());
+                if t.supports(Attribute::Shutter) {
+                    theme::prop(ui, "Estrobo", |ui| {
+                        changed |= ui
+                            .add(egui::Slider::new(&mut s.strobe_hz, 0.0..=fixtures::MAX_STROBE_HZ).suffix(" Hz"))
+                            .on_hover_text("0 = luz fija")
+                            .changed()
+                    });
+                }
             });
+            if !matches!(t.color, fixtures::ColorSystem::FixedCct { .. }) {
+                // Own row below the grid so the chips wrap with the panel instead of widening it.
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    for (name, value, chip) in theme::LIGHT_PRESETS {
+                        if theme::swatch(ui, chip, name).clicked() {
+                            s.color = value;
+                            changed = true;
+                        }
+                    }
+                });
+            }
             if n > 1 {
                 theme::hint(ui, &format!("Los cambios se aplican a los {n} focos seleccionados (solo el valor que tocas)."));
             }
         });
+        let optics = [Attribute::Iris, Attribute::Frost, Attribute::Gobo, Attribute::Prism];
+        if optics.iter().any(|&a| t.supports(a)) {
+            theme::section(ui, "Óptica", true, |ui| {
+                let here = t.mode(f.mode).is_some_and(|m| optics.iter().any(|&a| m.channels.iter().any(|c| c.attribute == a)));
+                theme::props(ui, "fixture-optics", |ui| {
+                    if t.supports(Attribute::Iris) {
+                        theme::prop(ui, "Iris (cierre)", |ui| changed |= ui.add(theme::percent(&mut s.iris)).changed());
+                    }
+                    if t.supports(Attribute::Frost) {
+                        theme::prop(ui, "Frost", |ui| changed |= ui.add(theme::percent(&mut s.frost)).changed());
+                    }
+                    if t.supports(Attribute::Gobo) {
+                        theme::prop(ui, "Gobo", |ui| {
+                            egui::ComboBox::from_id_salt("gobo").selected_text(library::GOBOS[s.gobo as usize]).show_ui(ui, |ui| {
+                                for (i, name) in library::GOBOS.iter().enumerate() {
+                                    changed |= ui.selectable_value(&mut s.gobo, i as u8, *name).changed();
+                                }
+                            })
+                        });
+                        theme::prop(ui, "Giro gobo", |ui| {
+                            let m = fixtures::MAX_GOBO_RPM;
+                            changed |= ui
+                                .add(egui::Slider::new(&mut s.gobo_rpm, -m..=m).suffix(" rpm"))
+                                .on_hover_text("0 = quieto; negativo = antihorario")
+                                .changed()
+                        });
+                    }
+                    if t.supports(Attribute::Prism) {
+                        theme::prop(ui, "Prisma", |ui| changed |= ui.checkbox(&mut s.prism, "3 caras").changed());
+                        theme::prop(ui, "Giro prisma", |ui| {
+                            ui.add_enabled_ui(s.prism, |ui| {
+                                changed |=
+                                    ui.add(egui::Slider::new(&mut s.prism_rpm, 0.0..=fixtures::MAX_PRISM_RPM).suffix(" rpm")).changed();
+                            });
+                        });
+                    }
+                });
+                if !here {
+                    theme::hint(ui, "El modo DMX actual no controla la óptica: elige un modo «Extended» para que la consola la mueva.");
+                }
+            });
+        }
         if changed {
             // Only the edited fields are copied, so other fixtures keep their own pan, colour, etc.
             let old = f.state;
@@ -1571,6 +1626,27 @@ impl App {
                 if s.shutter_open != old.shutter_open {
                     x.shutter_open = s.shutter_open;
                 }
+                if s.strobe_hz != old.strobe_hz {
+                    x.strobe_hz = s.strobe_hz;
+                }
+                if s.iris != old.iris {
+                    x.iris = s.iris;
+                }
+                if s.frost != old.frost {
+                    x.frost = s.frost;
+                }
+                if s.gobo != old.gobo {
+                    x.gobo = s.gobo;
+                }
+                if s.gobo_rpm != old.gobo_rpm {
+                    x.gobo_rpm = s.gobo_rpm;
+                }
+                if s.prism != old.prism {
+                    x.prism = s.prism;
+                }
+                if s.prism_rpm != old.prism_rpm {
+                    x.prism_rpm = s.prism_rpm;
+                }
             });
         }
         theme::section(ui, "DMX", true, |ui| {
@@ -1578,8 +1654,21 @@ impl App {
             let mut patched = f.patch.is_some();
             let mut pc = false;
             theme::props(ui, "fixture-dmx", |ui| {
-                let mode = t.mode(f.mode).map(|m| format!("{} · {} canales", m.name, m.footprint())).unwrap_or_default();
-                theme::prop(ui, "Modo", |ui| ui.label(mode));
+                let label = |m: &fixtures::DmxMode| format!("{} · {} canales", m.name, m.footprint());
+                theme::prop(ui, "Modo", |ui| {
+                    let mut mode = f.mode;
+                    egui::ComboBox::from_id_salt("dmx-mode").selected_text(t.mode(f.mode).map(label).unwrap_or_default()).show_ui(
+                        ui,
+                        |ui| {
+                            for (i, m) in t.modes.iter().enumerate() {
+                                ui.selectable_value(&mut mode, i, label(m));
+                            }
+                        },
+                    );
+                    if mode != f.mode {
+                        self.exec(Command::SetKind { id, kind: ObjectKind::Fixture(Fixture { mode, ..f.clone() }) });
+                    }
+                });
                 theme::prop(ui, "Dirección", |ui| {
                     pc |= ui.checkbox(&mut patched, "").on_hover_text("Patcheado").changed();
                     ui.add_enabled_ui(patched, |ui| {
@@ -2039,7 +2128,11 @@ impl App {
         self.stats = self.renderer.render(&view_scene, &cam, &opts);
         self.frame_ms = self.frame_ms * 0.9 + t0.elapsed().as_secs_f32() * 1000.0 * 0.1;
         self.frame = self.frame.wrapping_add(1);
-        if moving || live {
+        let animated = view_scene.fixtures().any(|(_, f)| {
+            let s = &f.state;
+            s.dimmer > 0.0 && (s.strobe_hz > 0.0 || s.gobo_rpm != 0.0 || (s.prism && s.prism_rpm > 0.0))
+        });
+        if moving || live || animated {
             ui.ctx().request_repaint_after(Duration::from_millis(16));
         } else if self.input.listening() {
             // Idle but listening: wake up often enough to notice a console starting to send.

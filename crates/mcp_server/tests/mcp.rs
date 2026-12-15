@@ -72,6 +72,13 @@ fn full_project_built_through_mcp() {
     assert_eq!(clamped["status"], "ok");
     let first = ok(&mut s, "scene_get_object", json!({ "id": heads["affected"][0] }));
     assert_eq!(first["kind"]["state"]["pan_deg"], 270.0, "pan clamped to the mechanical range");
+    ok(
+        &mut s,
+        "fixture_set_attributes",
+        json!({ "ids": [heads["affected"][0]], "gobo": 3, "gobo_rpm": 20, "prism": true, "strobe_hz": 8 }),
+    );
+    let st = &ok(&mut s, "scene_get_object", json!({ "id": heads["affected"][0] }))["kind"]["state"];
+    assert_eq!((st["gobo"].as_u64(), st["prism"].as_bool(), st["strobe_hz"].as_f64()), (Some(3), Some(true), Some(8.0)), "{st}");
     ok(&mut s, "atmosphere_set", json!({ "density": 0.04 }));
     assert_eq!(ok(&mut s, "project_validate", json!({}))["valid"], true);
     let diff = ok(&mut s, "transaction_diff", json!({}));

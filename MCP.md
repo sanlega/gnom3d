@@ -28,7 +28,7 @@ Nombres `area_accion` (los clientes rechazan puntos). Todas devuelven `structure
 | transacciones | `transaction_begin`, `transaction_diff`, `transaction_commit`, `transaction_rollback` |
 | venue.create_stage / create_truss | `venue_create_stage`, `venue_create_truss` |
 | fixture.search_library / get_specifications / add | `fixture_search_library`, `fixture_get_specifications`, `fixture_add` (count, spacing, hung) |
-| fixture.set_attributes / lighting.set_color / set_intensity | `fixture_set_attributes` (ids o `all`) |
+| fixture.set_attributes / lighting.set_color / set_intensity | `fixture_set_attributes` (ids o `all`; también `strobe_hz`, `iris`, `frost`, `gobo`, `gobo_rpm`, `prism`, `prism_rpm`) |
 | fixture.auto_patch / get_dmx_state | `fixture_auto_patch`, `fixture_set_patch`, `fixture_get_dmx_state` |
 | lighting.calculate_illuminance | `lighting_calculate_illuminance` (lux, min/max/media, uniformidad) |
 | atmosphere.set_density / configure_haze | `atmosphere_set` |

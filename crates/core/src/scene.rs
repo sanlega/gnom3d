@@ -50,6 +50,7 @@ impl Transform {
 
 /// Live, controllable state of a luminaire. Values are always inside the type's mechanical range.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct FixtureState {
     pub pan_deg: f32,
     pub tilt_deg: f32,
@@ -60,11 +61,39 @@ pub struct FixtureState {
     /// Beam angle (full angle, 50 % of peak intensity) in degrees.
     pub zoom_deg: f32,
     pub shutter_open: bool,
+    /// Flashes per second while the shutter strobes; 0 = steady light.
+    pub strobe_hz: f32,
+    /// Iris closure: 0 = open, 1 = smallest aperture.
+    pub iris: f32,
+    /// Frost 0..1: widens and softens the beam.
+    pub frost: f32,
+    /// Gobo slot: 0 = open, 1..=`fixtures::GOBO_COUNT`.
+    pub gobo: u8,
+    /// Gobo rotation in revolutions per minute (sign = direction).
+    pub gobo_rpm: f32,
+    /// Three-facet prism in the beam.
+    pub prism: bool,
+    /// Prism rotation in revolutions per minute.
+    pub prism_rpm: f32,
 }
 
 impl Default for FixtureState {
     fn default() -> Self {
-        Self { pan_deg: 0.0, tilt_deg: 0.0, dimmer: 0.0, color: [1.0; 3], zoom_deg: 20.0, shutter_open: true }
+        Self {
+            pan_deg: 0.0,
+            tilt_deg: 0.0,
+            dimmer: 0.0,
+            color: [1.0; 3],
+            zoom_deg: 20.0,
+            shutter_open: true,
+            strobe_hz: 0.0,
+            iris: 0.0,
+            frost: 0.0,
+            gobo: 0,
+            gobo_rpm: 0.0,
+            prism: false,
+            prism_rpm: 0.0,
+        }
     }
 }
 

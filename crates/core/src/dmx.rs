@@ -122,8 +122,26 @@ fn normalized(raw: u16, fine: bool) -> f32 {
     if fine { raw as f32 / 65535.0 } else { (raw >> 8) as f32 / 255.0 }
 }
 
-/// Shutter channel convention for the generic types: 0..=31 closed, 32..=255 open.
-const SHUTTER_OPEN: f32 = 32.0 / 255.0;
+// Channel conventions of the generic types (GNOM3D's own; real fixtures will come from GDTF):
+// Shutter 0–31 closed, 32–63 open, 64–223 strobe slow→fast (1..20 Hz), 224–255 open.
+// Iris 0 open → 255 closed. Frost 0 → 255 full. Gobo: slots of 10 (0–9 open, 10–19 gobo 1, …).
+// Gobo rotation: 128 stop (±3), below CCW, above CW, up to 60 rpm at the ends.
+// Prism: 0–63 out, 64–127 in, 128–255 in and rotating 0..30 rpm.
+fn shutter_raw(s: &FixtureState) -> f32 {
+    match (s.shutter_open, s.strobe_hz > 0.0) {
+        (false, _) => 0.0,
+        (true, true) => 64.0 + ((s.strobe_hz - 1.0) / (fixtures::MAX_STROBE_HZ - 1.0)).clamp(0.0, 1.0) * 159.0,
+        (true, false) => 255.0,
+    }
+}
+
+fn prism_raw(s: &FixtureState) -> f32 {
+    match (s.prism, s.prism_rpm > 0.0) {
+        (false, _) => 0.0,
+        (true, false) => 96.0,
+        (true, true) => 128.0 + (s.prism_rpm / fixtures::MAX_PRISM_RPM).clamp(0.0, 1.0) * 127.0,
+    }
+}
 
 fn attr_to_normalized(t: &FixtureType, s: &FixtureState, attr: Attribute, white: f32) -> f32 {
     let lerp_inv = |v: f32, (lo, hi): (f32, f32)| if hi > lo { (v - lo) / (hi - lo) } else { 0.0 };
@@ -131,13 +149,12 @@ fn attr_to_normalized(t: &FixtureType, s: &FixtureState, attr: Attribute, white:
         Attribute::Pan => lerp_inv(s.pan_deg, (-t.pan_range_deg / 2.0, t.pan_range_deg / 2.0)),
         Attribute::Tilt => lerp_inv(s.tilt_deg, (-t.tilt_range_deg / 2.0, t.tilt_range_deg / 2.0)),
         Attribute::Dimmer => s.dimmer,
-        Attribute::Shutter => {
-            if s.shutter_open {
-                1.0
-            } else {
-                0.0
-            }
-        }
+        Attribute::Shutter => shutter_raw(s) / 255.0,
+        Attribute::Iris => s.iris,
+        Attribute::Frost => s.frost,
+        Attribute::Gobo => (s.gobo as f32 * 10.0 + 5.0).min(255.0) / 255.0,
+        Attribute::GoboRotation => 0.5 + s.gobo_rpm / (2.0 * fixtures::MAX_GOBO_RPM),
+        Attribute::Prism => prism_raw(s) / 255.0,
         Attribute::Red => s.color[0] - white,
         Attribute::Green => s.color[1] - white,
         Attribute::Blue => s.color[2] - white,
@@ -190,7 +207,23 @@ pub fn decode_into(scene: &mut Scene, universes: &Universes) {
                 Attribute::Pan => s.pan_deg = lerp((-t.pan_range_deg / 2.0, t.pan_range_deg / 2.0)),
                 Attribute::Tilt => s.tilt_deg = lerp((-t.tilt_range_deg / 2.0, t.tilt_range_deg / 2.0)),
                 Attribute::Dimmer => s.dimmer = n,
-                Attribute::Shutter => s.shutter_open = n >= SHUTTER_OPEN,
+                Attribute::Shutter => {
+                    let v = (n * 255.0).round();
+                    s.shutter_open = v >= 32.0;
+                    s.strobe_hz = if (64.0..224.0).contains(&v) { 1.0 + (v - 64.0) / 159.0 * (fixtures::MAX_STROBE_HZ - 1.0) } else { 0.0 };
+                }
+                Attribute::Iris => s.iris = n,
+                Attribute::Frost => s.frost = n,
+                Attribute::Gobo => s.gobo = (((n * 255.0).round() as u16 / 10) as u8).min(fixtures::GOBO_COUNT),
+                Attribute::GoboRotation => {
+                    let v = (n * 255.0).round();
+                    s.gobo_rpm = if (v - 128.0).abs() <= 3.0 { 0.0 } else { (n - 0.5) * 2.0 * fixtures::MAX_GOBO_RPM };
+                }
+                Attribute::Prism => {
+                    let v = (n * 255.0).round();
+                    s.prism = v >= 64.0;
+                    s.prism_rpm = if v >= 128.0 { (v - 128.0) / 127.0 * fixtures::MAX_PRISM_RPM } else { 0.0 };
+                }
                 Attribute::Red => s.color[0] = n,
                 Attribute::Green => s.color[1] = n,
                 Attribute::Blue => s.color[2] = n,
@@ -267,8 +300,15 @@ mod tests {
         let mut s = scene_with(1, "generic.spot");
         let id = s.objects[0].id;
         set_patch(&mut s, &[(id, DmxAddress { universe: 3, address: 100 })]);
-        let state =
-            FixtureState { pan_deg: 123.4, tilt_deg: -56.7, dimmer: 0.5, color: [1.0, 0.25, 0.5], zoom_deg: 30.0, shutter_open: true };
+        let state = FixtureState {
+            pan_deg: 123.4,
+            tilt_deg: -56.7,
+            dimmer: 0.5,
+            color: [1.0, 0.25, 0.5],
+            zoom_deg: 30.0,
+            shutter_open: true,
+            ..Default::default()
+        };
         if let ObjectKind::Fixture(f) = &mut s.objects[0].kind {
             f.state = state;
         }
@@ -292,5 +332,53 @@ mod tests {
         }
         assert!((got.zoom_deg - 30.0).abs() < 0.2);
         assert!(got.shutter_open);
+    }
+
+    #[test]
+    fn extended_mode_roundtrips_optics() {
+        let mut s = scene_with(1, "generic.spot");
+        let id = s.objects[0].id;
+        set_patch(&mut s, &[(id, DmxAddress { universe: 1, address: 1 })]);
+        let state = FixtureState {
+            dimmer: 1.0,
+            zoom_deg: 20.0,
+            strobe_hz: 10.0,
+            iris: 0.4,
+            frost: 0.75,
+            gobo: 3,
+            gobo_rpm: -30.0,
+            prism: true,
+            prism_rpm: 15.0,
+            ..Default::default()
+        };
+        if let ObjectKind::Fixture(f) = &mut s.objects[0].kind {
+            f.mode = 1;
+            f.state = state;
+        }
+        let dmx = encode(&s);
+        // pan(2) tilt(2) dimmer shutter R G B W zoom iris frost gobo gobo-rot prism
+        assert_eq!(dmx[&1][13], 35, "gobo 3 sits in the middle of its slot");
+        assert_eq!(dmx[&1][14], 64, "30 rpm counter-clockwise");
+        let mut t = s.clone();
+        if let ObjectKind::Fixture(f) = &mut t.objects[0].kind {
+            f.state = FixtureState::default();
+        }
+        decode_into(&mut t, &dmx);
+        let got = t.objects[0].fixture().unwrap().state;
+        assert!((got.strobe_hz - 10.0).abs() < 0.1, "{}", got.strobe_hz);
+        assert!((got.iris - 0.4).abs() < 0.003 && (got.frost - 0.75).abs() < 0.003);
+        assert_eq!((got.gobo, got.prism), (3, true));
+        assert!((got.gobo_rpm + 30.0).abs() < 0.5, "{}", got.gobo_rpm);
+        assert!((got.prism_rpm - 15.0).abs() < 0.2, "{}", got.prism_rpm);
+        // Rest positions decode to rest.
+        let mut rest = s.clone();
+        if let ObjectKind::Fixture(f) = &mut rest.objects[0].kind {
+            f.state = FixtureState { dimmer: 1.0, ..Default::default() };
+        }
+        let mut back = rest.clone();
+        decode_into(&mut back, &encode(&rest));
+        let r = back.objects[0].fixture().unwrap().state;
+        assert_eq!((r.strobe_hz, r.gobo, r.gobo_rpm, r.prism), (0.0, 0, 0.0, false));
+        assert!(r.shutter_open);
     }
 }

@@ -233,12 +233,12 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "fixture_set_attributes",
-        description: "Set pan/tilt (deg), dimmer (0..1), color [r,g,b] (0..1 linear), zoom_deg, shutter_open on the given fixtures (or all:true). Unspecified attributes are kept. Values are clamped to each type's limits.",
+        description: "Set pan/tilt (deg), dimmer (0..1), color [r,g,b] (0..1 linear), zoom_deg, shutter_open, strobe_hz (0 = steady), iris and frost (0..1), gobo (0 = open, 1..5), gobo_rpm (signed), prism, prism_rpm on the given fixtures (or all:true). Unspecified attributes are kept. Values are clamped to each type's limits; features a type lacks stay at rest. Simulation only: nothing is sent to real devices.",
         read_only: false,
         destructive: false,
         schema: || {
             obj(
-                json!({ "ids": ids(), "all": {"type": "boolean"}, "pan_deg": {"type": "number"}, "tilt_deg": {"type": "number"}, "dimmer": {"type": "number"}, "color": vec3(), "zoom_deg": {"type": "number"}, "shutter_open": {"type": "boolean"} }),
+                json!({ "ids": ids(), "all": {"type": "boolean"}, "pan_deg": {"type": "number"}, "tilt_deg": {"type": "number"}, "dimmer": {"type": "number"}, "color": vec3(), "zoom_deg": {"type": "number"}, "shutter_open": {"type": "boolean"}, "strobe_hz": {"type": "number", "minimum": 0}, "iris": {"type": "number"}, "frost": {"type": "number"}, "gobo": {"type": "integer", "minimum": 0, "maximum": 255}, "gobo_rpm": {"type": "number"}, "prism": {"type": "boolean"}, "prism_rpm": {"type": "number"} }),
                 &[],
             )
         },
@@ -643,6 +643,10 @@ fn run(s: &mut Server, name: &str, a: &Value) -> ToolResult {
             let (pan, tilt, dim): (Option<f32>, Option<f32>, Option<f32>) = (opt(a, "pan_deg")?, opt(a, "tilt_deg")?, opt(a, "dimmer")?);
             let (color, zoom, shutter): (Option<[f32; 3]>, Option<f32>, Option<bool>) =
                 (opt(a, "color")?, opt(a, "zoom_deg")?, opt(a, "shutter_open")?);
+            let (strobe, iris, frost, gobo): (Option<f32>, Option<f32>, Option<f32>, Option<u8>) =
+                (opt(a, "strobe_hz")?, opt(a, "iris")?, opt(a, "frost")?, opt(a, "gobo")?);
+            let (gobo_rpm, prism, prism_rpm): (Option<f32>, Option<bool>, Option<f32>) =
+                (opt(a, "gobo_rpm")?, opt(a, "prism")?, opt(a, "prism_rpm")?);
             let mut cmds = Vec::new();
             for id in targets {
                 let f = get(s, id)?.fixture().ok_or_else(|| format!("object {id} is not a fixture"))?;
@@ -653,6 +657,13 @@ fn run(s: &mut Server, name: &str, a: &Value) -> ToolResult {
                 st.color = color.unwrap_or(st.color);
                 st.zoom_deg = zoom.unwrap_or(st.zoom_deg);
                 st.shutter_open = shutter.unwrap_or(st.shutter_open);
+                st.strobe_hz = strobe.unwrap_or(st.strobe_hz);
+                st.iris = iris.unwrap_or(st.iris);
+                st.frost = frost.unwrap_or(st.frost);
+                st.gobo = gobo.unwrap_or(st.gobo);
+                st.gobo_rpm = gobo_rpm.unwrap_or(st.gobo_rpm);
+                st.prism = prism.unwrap_or(st.prism);
+                st.prism_rpm = prism_rpm.unwrap_or(st.prism_rpm);
                 cmds.push(Command::SetFixtureState { id, state: st });
             }
             exec(s, Command::Batch { commands: cmds })

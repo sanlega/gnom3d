@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.0 — 2026-12-15 — óptica (Fase 3, parte 1)
+
+- Estrobo, iris, frost, gobos con rotación y prisma de 3 caras, dibujados en superficies y en los
+  haces dentro de la niebla. Los 5 gobos son procedurales (sin imágenes que licenciar). El frost
+  ensancha el haz conservando los lúmenes y suaviza los bordes; el iris lo estrecha sin subir el
+  centro. Los valores de óptica de los tipos genéricos son estimaciones, como el resto de sus datos.
+- Modos DMX «Extended» en el spot (16 canales), beam (12) y wash (12, con frost); la consola externa
+  mueve la óptica. Selector de modo en el inspector. Convención de canales documentada en `dmx.rs`.
+- Inspector: sección Óptica; muestras de color en su propia fila para no ensanchar el panel.
+- MCP: `fixture_set_attributes` acepta `strobe_hz`, `iris`, `frost`, `gobo`, `gobo_rpm`, `prism`,
+  `prism_rpm`.
+
 ## 0.3.0 — 2026-12-15 — usabilidad y editor (Fase 2, parte 1)
 
 - GNOM3D es un visualizador: el DMX llega de fuera. Entrada sACN (E1.31) junto a Art-Net, las dos

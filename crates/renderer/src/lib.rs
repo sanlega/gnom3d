@@ -84,6 +84,18 @@ impl Quality {
     }
 }
 
+/// Fraction of each strobe period the light is on (estimate for an LED strobe flash).
+const STROBE_DUTY: f32 = 0.25;
+/// Angle between the beam axis and each prism facet's copy (estimate for a 3-facet prism).
+const PRISM_SPREAD_RAD: f32 = 0.105;
+
+/// Same frame as `gobo_mask` in common.wgsl, so prism facets and gobos agree.
+fn beam_basis(a: Vec3) -> (Vec3, Vec3) {
+    let up = if a.y.abs() > 0.99 { Vec3::X } else { Vec3::Y };
+    let u = up.cross(a).normalize();
+    (u, a.cross(u))
+}
+
 #[derive(Clone, Debug)]
 pub struct RenderOptions {
     /// Output size in pixels (the internal size is scaled by the quality profile).
@@ -103,6 +115,8 @@ pub struct RenderOptions {
     /// Objects drawn with the selection tint.
     pub selected: Vec<ObjectId>,
     pub frame: u32,
+    /// Show clock in seconds: drives strobes and gobo/prism rotation.
+    pub time_s: f32,
 }
 
 impl Default for RenderOptions {
@@ -118,6 +132,7 @@ impl Default for RenderOptions {
             bloom: 0.05,
             selected: Vec::new(),
             frame: 0,
+            time_s: 0.0,
         }
     }
 }
@@ -757,15 +772,36 @@ impl Renderer {
             self.model_batches.push((asset.to_owned(), start..self.instances.len() as u32));
         }
         self.lights.clear();
+        let t = opts.time_s;
+        let turns = |rpm: f32| (t * rpm / 60.0).fract() * std::f32::consts::TAU;
         for e in photometry::emitters(scene) {
+            let o = e.optics;
+            if o.strobe_hz > 0.0 && (t * o.strobe_hz).fract() >= STROBE_DUTY {
+                continue;
+            }
             let peak = photometry::luminance(e.intensity);
             let cutoff = (e.beam_half_rad * CUTOFF_TO_BEAM).min(85f32.to_radians());
-            self.lights.push(GpuLight {
-                pos: [e.position.x, e.position.y, e.position.z, (peak / 1.0).sqrt().clamp(1.0, 300.0)],
-                dir: [e.direction.x, e.direction.y, e.direction.z, cutoff.cos()],
-                color: [e.intensity.x, e.intensity.y, e.intensity.z, 0.0],
-                cone: [e.beam_half_rad, 0.0, 0.0, 0.0],
-            });
+            let cone = [e.beam_half_rad, o.gobo as f32, turns(o.gobo_rpm), 0.03 + 0.3 * o.frost];
+            let mut push = |dir: Vec3, intensity: Vec3| {
+                self.lights.push(GpuLight {
+                    pos: [e.position.x, e.position.y, e.position.z, (peak / 1.0).sqrt().clamp(1.0, 300.0)],
+                    dir: [dir.x, dir.y, dir.z, cutoff.cos()],
+                    color: [intensity.x, intensity.y, intensity.z, 0.0],
+                    cone,
+                });
+            };
+            if o.prism {
+                // Three facets: three copies of the beam tilted off-axis, sharing the light.
+                let (u, v) = beam_basis(e.direction);
+                let spin = turns(o.prism_rpm);
+                for k in 0..3 {
+                    let phi = spin + k as f32 * std::f32::consts::TAU / 3.0;
+                    let off = u * phi.cos() + v * phi.sin();
+                    push((e.direction * PRISM_SPREAD_RAD.cos() + off * PRISM_SPREAD_RAD.sin()).normalize(), e.intensity / 3.0);
+                }
+            } else {
+                push(e.direction, e.intensity);
+            }
         }
         self.beam_lights = self.lights.len() as u32;
         if let Some(p) = opts.work_light {
@@ -1148,6 +1184,39 @@ mod tests {
         scene.atmosphere.density = 0.0;
         let clear = mean_luma(&r.capture(&scene, &cam, &on).unwrap().0);
         assert!(hazy <= clear + 0.5, "work light must not glow in haze: {hazy} vs {clear}");
+    }
+
+    #[test]
+    fn strobe_prism_and_gobo_shape_the_light() {
+        let mut r = match Renderer::headless() {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("SKIPPED: {e}");
+                return;
+            }
+        };
+        let mut scene = gnom3d_core::templates::concert(12);
+        let cam = Camera::default();
+        let opts = RenderOptions { width: 160, height: 90, ambient_lux: 0.0, ..Default::default() };
+        let set = |scene: &mut Scene, f: &dyn Fn(&mut gnom3d_core::FixtureState)| {
+            for o in &mut scene.objects {
+                if let gnom3d_core::ObjectKind::Fixture(x) = &mut o.kind {
+                    f(&mut x.state);
+                }
+            }
+        };
+        let (open, s) = r.capture(&scene, &cam, &opts).unwrap();
+        let lights = s.active_lights;
+        set(&mut scene, &|s| s.strobe_hz = 10.0);
+        assert_eq!(r.capture(&scene, &cam, &opts).unwrap().1.active_lights, lights, "flash at the start of each period");
+        let dark = RenderOptions { time_s: 0.05, ..opts.clone() };
+        assert_eq!(r.capture(&scene, &cam, &dark).unwrap().1.active_lights, 0, "half a period later the strobe is off");
+        set(&mut scene, &|s| (s.strobe_hz, s.prism) = (0.0, true));
+        assert_eq!(r.capture(&scene, &cam, &opts).unwrap().1.active_lights, lights * 3, "a 3-facet prism makes three beams");
+        set(&mut scene, &|s| (s.prism, s.gobo) = (false, 5));
+        let (bars, _) = r.capture(&scene, &cam, &opts).unwrap();
+        let (lo, hi) = (mean_luma(&bars), mean_luma(&open));
+        assert!(lo < hi - 0.5 && lo > 0.2, "a gobo blocks part of the beam, not all of it: {lo} vs {hi}");
     }
 
     #[test]

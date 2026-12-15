@@ -17,7 +17,7 @@ struct Light {
     pos: vec4<f32>,   // xyz position, w = range (m)
     dir: vec4<f32>,   // xyz unit beam axis, w = cos(cut-off angle)
     color: vec4<f32>, // rgb = linear colour × peak candela
-    cone: vec4<f32>,  // x = half beam angle (rad)
+    cone: vec4<f32>,  // x = half beam angle (rad), y = gobo slot (0 open), z = gobo turn (rad), w = edge softness
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;
@@ -47,6 +47,61 @@ fn shadow(i: u32, p: vec3<f32>) -> f32 {
 fn profile(cos_a: f32, beam_half: f32) -> f32 {
     let x = acos(clamp(cos_a, -1.0, 1.0)) / beam_half;
     return select(0.0, exp(-0.6931472 * x * x), x < 2.2782688);
+}
+
+fn hash2(p: vec2<f32>) -> f32 {
+    return fract(sin(dot(p, vec2<f32>(127.1, 311.7))) * 43758.5453);
+}
+
+fn value_noise(p: vec2<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let a = mix(hash2(i), hash2(i + vec2<f32>(1.0, 0.0)), u.x);
+    let b = mix(hash2(i + vec2<f32>(0.0, 1.0)), hash2(i + vec2<f32>(1.0, 1.0)), u.x);
+    return mix(a, b, u.y);
+}
+
+// Transmission of the gobo for light leaving along unit direction `l`. Procedural patterns (no
+// image assets): 1 dots, 2 star, 3 breakup, 4 ring, 5 bars. The gate (r = 1) sits at 1.6 × the
+// half beam angle; frost widens every edge. Basis matches `beam_basis` in lib.rs.
+fn gobo_mask(light: Light, l: vec3<f32>) -> f32 {
+    let id = u32(light.cone.y + 0.5);
+    if id == 0u {
+        return 1.0;
+    }
+    let a = light.dir.xyz;
+    let up = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(a.y) > 0.99);
+    let u = normalize(cross(up, a));
+    let v = cross(a, u);
+    let r = acos(clamp(dot(l, a), -1.0, 1.0)) / (light.cone.x * 1.6);
+    let theta = atan2(dot(l, v), dot(l, u)) + light.cone.z;
+    let q = r * vec2<f32>(cos(theta), sin(theta));
+    let w = light.cone.w;
+    var m = 1.0;
+    switch id {
+        case 1u: {
+            let slot = PI / 4.0;
+            let k = round(theta / slot);
+            let c = 0.62 * vec2<f32>(cos(k * slot), sin(k * slot));
+            let centre = 1.0 - smoothstep(0.16 - w, 0.16 + w, r);
+            m = max(1.0 - smoothstep(0.17 - w, 0.17 + w, length(q - c)), centre);
+        }
+        case 2u: {
+            let spoke = abs(cos(3.0 * theta)) * r;
+            m = max(smoothstep(0.82 * r - w, 0.82 * r + w, spoke), 1.0 - smoothstep(0.2 - w, 0.2 + w, r));
+        }
+        case 3u: {
+            m = smoothstep(0.52 - w, 0.52 + w, value_noise(q * 3.5 + vec2<f32>(7.0, 3.0)));
+        }
+        case 4u: {
+            m = 1.0 - smoothstep(0.12 - w, 0.12 + w, abs(r - 0.68));
+        }
+        default: {
+            m = smoothstep(-w * 4.0, w * 4.0, sin(q.x * 11.0));
+        }
+    }
+    return m * (1.0 - smoothstep(1.0 - w, 1.0 + w, r));
 }
 
 @vertex

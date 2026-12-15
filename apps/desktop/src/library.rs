@@ -108,6 +108,9 @@ pub fn category(c: Category) -> &'static str {
     }
 }
 
+/// Names of the gobo slots (0 = open), in the order of `fixtures::GOBO_COUNT`.
+pub const GOBOS: [&str; 1 + gnom3d_core::fixtures::GOBO_COUNT as usize] = ["Abierto", "Puntos", "Estrella", "Breakup", "Anillo", "Barras"];
+
 pub fn source_short(d: DataSource) -> &'static str {
     match d {
         DataSource::Estimated => "Estimados",

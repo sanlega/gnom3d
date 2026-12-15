@@ -19,7 +19,18 @@ pub enum Attribute {
     Blue,
     White,
     Zoom,
+    Iris,
+    Frost,
+    Gobo,
+    GoboRotation,
+    Prism,
 }
+
+/// Generic optics shared by the built-in types (engineering estimates, like the rest of their data).
+pub const GOBO_COUNT: u8 = 5;
+pub const MAX_STROBE_HZ: f32 = 20.0;
+pub const MAX_GOBO_RPM: f32 = 60.0;
+pub const MAX_PRISM_RPM: f32 = 30.0;
 
 #[derive(Clone, Copy, Debug, Serialize)]
 pub struct ChannelDef {
@@ -125,6 +136,10 @@ impl FixtureType {
     pub fn mode(&self, index: usize) -> Option<&DmxMode> {
         self.modes.get(index)
     }
+    /// True if any DMX mode of the type controls `attr` (the hardware has that feature).
+    pub fn supports(&self, attr: Attribute) -> bool {
+        self.modes.iter().any(|m| m.channels.iter().any(|c| c.attribute == attr))
+    }
     /// Clamp a requested state into what the hardware can physically do.
     pub fn clamp_state(&self, s: &mut crate::FixtureState) {
         let half_pan = self.pan_range_deg / 2.0;
@@ -139,6 +154,15 @@ impl FixtureType {
             s.color = [1.0; 3];
         }
         s.zoom_deg = finite_or(s.zoom_deg, self.beam_angle_deg.0).clamp(self.beam_angle_deg.0, self.beam_angle_deg.1);
+        // Features the hardware does not have stay at rest.
+        let has = |a| self.supports(a);
+        s.strobe_hz = if has(Attribute::Shutter) { finite_or(s.strobe_hz, 0.0).clamp(0.0, MAX_STROBE_HZ) } else { 0.0 };
+        s.iris = if has(Attribute::Iris) { finite_or(s.iris, 0.0).clamp(0.0, 1.0) } else { 0.0 };
+        s.frost = if has(Attribute::Frost) { finite_or(s.frost, 0.0).clamp(0.0, 1.0) } else { 0.0 };
+        s.gobo = if has(Attribute::Gobo) { s.gobo.min(GOBO_COUNT) } else { 0 };
+        s.gobo_rpm = if has(Attribute::GoboRotation) { finite_or(s.gobo_rpm, 0.0).clamp(-MAX_GOBO_RPM, MAX_GOBO_RPM) } else { 0.0 };
+        s.prism &= has(Attribute::Prism);
+        s.prism_rpm = if s.prism { finite_or(s.prism_rpm, 0.0).clamp(0.0, MAX_PRISM_RPM) } else { 0.0 };
     }
 }
 
@@ -186,6 +210,13 @@ fn build_library() -> Vec<FixtureType> {
         }
         DmxMode { name: if zoom { "Standard 11ch" } else { "Standard 10ch" }, channels: c }
     };
+    // Extended modes add the optics. Channel conventions are GNOM3D's own for these generic types.
+    let extended = |name, base: DmxMode, extra: &[Attribute]| DmxMode {
+        name,
+        channels: base.channels.into_iter().chain(extra.iter().map(|&a| ch(a))).collect(),
+    };
+    let beam_std =
+        DmxMode { name: "Standard 9ch", channels: vec![ch16(Pan), ch16(Tilt), ch(Dimmer), ch(Shutter), ch(Red), ch(Green), ch(Blue)] };
     const NOTE: &str = "Generic class-representative type. All figures are engineering estimates, not manufacturer data.";
     vec![
         FixtureType {
@@ -205,7 +236,7 @@ fn build_library() -> Vec<FixtureType> {
             pan_speed_deg_s: 200.0,
             tilt_speed_deg_s: 170.0,
             color: ColorSystem::Rgbw,
-            modes: vec![moving_rgbw(true)],
+            modes: vec![moving_rgbw(true), extended("Extended 16ch", moving_rgbw(true), &[Iris, Frost, Gobo, GoboRotation, Prism])],
         },
         FixtureType {
             id: "generic.beam",
@@ -224,10 +255,7 @@ fn build_library() -> Vec<FixtureType> {
             pan_speed_deg_s: 300.0,
             tilt_speed_deg_s: 250.0,
             color: ColorSystem::Rgb,
-            modes: vec![DmxMode {
-                name: "Standard 9ch",
-                channels: vec![ch16(Pan), ch16(Tilt), ch(Dimmer), ch(Shutter), ch(Red), ch(Green), ch(Blue)],
-            }],
+            modes: vec![beam_std.clone(), extended("Extended 12ch", beam_std, &[Gobo, GoboRotation, Prism])],
         },
         FixtureType {
             id: "generic.wash",
@@ -246,7 +274,7 @@ fn build_library() -> Vec<FixtureType> {
             pan_speed_deg_s: 220.0,
             tilt_speed_deg_s: 180.0,
             color: ColorSystem::Rgbw,
-            modes: vec![moving_rgbw(true)],
+            modes: vec![moving_rgbw(true), extended("Extended 12ch", moving_rgbw(true), &[Frost])],
         },
         FixtureType {
             id: "generic.par64",
@@ -324,6 +352,32 @@ mod tests {
         }
         assert_eq!(find("generic.spot").unwrap().modes[0].footprint(), 11);
         assert_eq!(find("generic.beam").unwrap().modes[0].footprint(), 9);
+        assert_eq!(find("generic.spot").unwrap().modes[1].footprint(), 16);
+        assert_eq!(find("generic.beam").unwrap().modes[1].footprint(), 12);
+        assert_eq!(find("generic.wash").unwrap().modes[1].footprint(), 12);
+    }
+
+    #[test]
+    fn clamp_keeps_missing_features_at_rest() {
+        let s0 = crate::FixtureState {
+            strobe_hz: 99.0,
+            iris: 0.5,
+            frost: 0.5,
+            gobo: 9,
+            gobo_rpm: -500.0,
+            prism: true,
+            prism_rpm: 99.0,
+            ..Default::default()
+        };
+        let mut s = s0;
+        find("generic.spot").unwrap().clamp_state(&mut s);
+        assert_eq!(
+            (s.strobe_hz, s.gobo, s.gobo_rpm, s.prism, s.prism_rpm),
+            (MAX_STROBE_HZ, GOBO_COUNT, -MAX_GOBO_RPM, true, MAX_PRISM_RPM)
+        );
+        let mut p = s0;
+        find("generic.par64").unwrap().clamp_state(&mut p);
+        assert_eq!((p.strobe_hz, p.iris, p.frost, p.gobo, p.prism), (0.0, 0.0, 0.0, 0, false), "a PAR 64 has no shutter or optics");
     }
 
     #[test]

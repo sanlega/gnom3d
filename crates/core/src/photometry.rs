@@ -68,8 +68,27 @@ pub struct Emitter {
     pub position: Vec3,
     pub direction: Vec3,
     pub intensity: Vec3,
+    /// Half beam angle after zoom, frost and iris.
     pub beam_half_rad: f32,
+    pub optics: Optics,
 }
+
+/// What shapes the beam beyond its cone; the renderer draws these, the lux maths ignores them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+pub struct Optics {
+    pub strobe_hz: f32,
+    pub gobo: u8,
+    pub gobo_rpm: f32,
+    pub prism: bool,
+    pub prism_rpm: f32,
+    /// 0..1, softens beam and gobo edges.
+    pub frost: f32,
+}
+
+/// Frost widens the beam up to this factor at full (estimate for a light frost filter).
+pub const FROST_WIDEN: f32 = 1.6;
+/// Smallest iris aperture as a fraction of the open beam (estimate).
+pub const IRIS_MIN: f32 = 0.15;
 
 impl Emitter {
     /// Candela (RGB) toward `dir` (unit vector from the source).
@@ -92,13 +111,26 @@ pub fn emitters(scene: &Scene) -> Vec<Emitter> {
             ColorSystem::FixedCct { kelvin } => cct_to_rgb(kelvin),
             _ => f.state.color,
         };
-        let cd = peak_candela(t.luminous_flux_lm, f.state.zoom_deg) * f.state.dimmer;
+        let s = &f.state;
+        // Frost spreads the same lumens over a wider beam; the iris then cuts the beam down,
+        // which narrows it without raising the centre.
+        let spread = s.zoom_deg * (1.0 + (FROST_WIDEN - 1.0) * s.frost);
+        let cd = peak_candela(t.luminous_flux_lm, spread) * s.dimmer;
+        let iris = 1.0 - (1.0 - IRIS_MIN) * s.iris;
         out.push(Emitter {
             id: o.id,
             position: beam.origin,
             direction: beam.direction,
             intensity: Vec3::from(color) * cd,
-            beam_half_rad: (f.state.zoom_deg / 2.0).to_radians(),
+            beam_half_rad: (spread * iris / 2.0).to_radians(),
+            optics: Optics {
+                strobe_hz: s.strobe_hz,
+                gobo: s.gobo,
+                gobo_rpm: s.gobo_rpm,
+                prism: s.prism,
+                prism_rpm: s.prism_rpm,
+                frost: s.frost,
+            },
         });
     }
     out
@@ -140,6 +172,27 @@ mod tests {
         o.id = s.alloc_id();
         s.objects.push(o);
         s
+    }
+
+    #[test]
+    fn frost_widens_and_iris_narrows_without_brightening() {
+        let mut scene = one_spot_pointing_down(5.0);
+        let base = emitters(&scene)[0];
+        let set = |scene: &mut Scene, f: &dyn Fn(&mut FixtureState)| {
+            if let ObjectKind::Fixture(x) = &mut scene.objects[0].kind {
+                x.state = FixtureState { dimmer: 1.0, zoom_deg: 20.0, ..Default::default() };
+                f(&mut x.state);
+            }
+        };
+        set(&mut scene, &|s| s.frost = 1.0);
+        let frosted = emitters(&scene)[0];
+        assert!(frosted.beam_half_rad > base.beam_half_rad * 1.5);
+        assert!(frosted.intensity.x < base.intensity.x, "same lumens over a wider beam: dimmer centre");
+        set(&mut scene, &|s| s.iris = 1.0);
+        let irised = emitters(&scene)[0];
+        assert!((irised.beam_half_rad / base.beam_half_rad - IRIS_MIN).abs() < 1e-4);
+        assert_eq!(irised.intensity, base.intensity, "an iris cuts the beam, it does not brighten the centre");
+        assert_eq!(irised.optics, Optics::default());
     }
 
     #[test]

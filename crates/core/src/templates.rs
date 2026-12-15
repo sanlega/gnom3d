@@ -40,6 +40,7 @@ pub fn concert(moving_heads: usize) -> Scene {
                 color: PALETTE[(r + i / 4) % PALETTE.len()],
                 zoom_deg: 14.0,
                 shutter_open: true,
+                ..Default::default()
             };
             let t = Transform { position: Vec3::new(x, y - 0.18, z), rotation_deg: Vec3::new(180.0, 0.0, 0.0) };
             cmds.push(insert(format!("MH {}", placed + 1), t, fixture(types[(r + i) % 3], state)));
