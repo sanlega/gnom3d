@@ -1,0 +1,15 @@
+[package]
+name = "gnom3d"
+description = "GNOM3D desktop application"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+gnom3d-core = { workspace = true }
+gnom3d-renderer = { workspace = true }
+gnom3d-mcp = { workspace = true }
+gnom3d-artnet = { workspace = true }
+eframe = { workspace = true }
+glam = { workspace = true }
+rfd = "0.18"

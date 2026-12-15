@@ -1,0 +1,221 @@
+//! gnom3d-cli — headless access to the GNOM3D core.
+
+use glam::Vec3;
+use gnom3d_core::camera::Camera;
+use gnom3d_core::project::{self, ProjectFile};
+use gnom3d_core::{ObjectKind, dmx, templates};
+use gnom3d_renderer::{Quality, RenderOptions, Renderer};
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+const USAGE: &str = "gnom3d-cli — GNOM3D command line
+
+USAGE:
+  gnom3d-cli new <file.g3d> [--template empty|concert] [--fixtures N] [--name NAME]
+  gnom3d-cli info <file.g3d>
+  gnom3d-cli validate <file.g3d>
+  gnom3d-cli render <file.g3d> <out.png> [--width W] [--height H] [--quality Q]
+                    [--eye x,y,z] [--target x,y,z] [--exposure E]
+  gnom3d-cli bench [--fixtures 100,500] [--frames N] [--width W] [--height H] [--quality Q]
+  gnom3d-cli artnet-test <file.g3d> [--target 127.0.0.1:6454] [--seconds S]
+
+Quality: ultra_low | low | medium | high | ultra";
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Err(e) = run(&args) {
+        eprintln!("error: {e}");
+        std::process::exit(1);
+    }
+}
+
+fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
+    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).map(String::as_str)
+}
+
+fn num<T: std::str::FromStr>(args: &[String], name: &str, default: T) -> Result<T, String> {
+    flag(args, name).map_or(Ok(default), |v| v.parse().map_err(|_| format!("{name}: invalid number '{v}'")))
+}
+
+fn vec3(s: &str) -> Result<Vec3, String> {
+    let v: Vec<f32> = s.split(',').map(|x| x.trim().parse::<f32>()).collect::<Result<_, _>>().map_err(|_| format!("bad vector '{s}'"))?;
+    (v.len() == 3).then(|| Vec3::new(v[0], v[1], v[2])).ok_or(format!("expected x,y,z, got '{s}'"))
+}
+
+fn quality(args: &[String]) -> Result<Quality, String> {
+    flag(args, "--quality").map_or(Ok(Quality::Medium), |q| {
+        serde_json::from_value(serde_json::Value::String(q.into())).map_err(|_| format!("unknown quality '{q}'"))
+    })
+}
+
+fn positional(args: &[String], i: usize) -> Result<&str, String> {
+    args.get(i).map(String::as_str).filter(|a| !a.starts_with("--")).ok_or_else(|| USAGE.to_string())
+}
+
+fn run(args: &[String]) -> Result<(), String> {
+    match args.first().map(String::as_str) {
+        Some("new") => {
+            let path = positional(args, 1)?;
+            let scene = match flag(args, "--template").unwrap_or("concert") {
+                "empty" => templates::empty(),
+                "concert" => templates::concert(num(args, "--fixtures", 24)?),
+                t => return Err(format!("unknown template '{t}'")),
+            };
+            let name = flag(args, "--name").unwrap_or("Untitled show");
+            project::save(Path::new(path), &ProjectFile::new(name, scene))?;
+            println!("created {path}");
+            Ok(())
+        }
+        Some("info") => {
+            let p = project::load(Path::new(positional(args, 1)?))?;
+            let count = |k: &str| p.scene.objects.iter().filter(|o| o.kind.label() == k).count();
+            println!("name: {}\nformat: {} v{}", p.name, p.format, p.version);
+            println!(
+                "objects: {} (stages {}, trusses {}, fixtures {}, blocks {})",
+                p.scene.objects.len(),
+                count("stage"),
+                count("truss"),
+                count("fixture"),
+                count("block")
+            );
+            let universes = dmx::encode(&p.scene);
+            println!("patched universes: {:?}", universes.keys().collect::<Vec<_>>());
+            println!("atmosphere: density {} /m, g {}", p.scene.atmosphere.density, p.scene.atmosphere.anisotropy);
+            Ok(())
+        }
+        Some("validate") => {
+            let p = project::load(Path::new(positional(args, 1)?))?;
+            let issues = dmx::find_conflicts(&p.scene);
+            let unpatched: Vec<_> = p.scene.fixtures().filter(|(_, f)| f.patch.is_none()).map(|(o, _)| o.name.clone()).collect();
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({ "patch_issues": issues, "unpatched_fixtures": unpatched })).unwrap()
+            );
+            if issues.is_empty() { Ok(()) } else { Err(format!("{} patch issue(s)", issues.len())) }
+        }
+        Some("render") => {
+            let p = project::load(Path::new(positional(args, 1)?))?;
+            let out = positional(args, 2)?;
+            let mut cam = Camera::default();
+            if let Some(e) = flag(args, "--eye") {
+                cam.eye = vec3(e)?;
+            }
+            if let Some(t) = flag(args, "--target") {
+                cam.target = vec3(t)?;
+            }
+            let opts = RenderOptions {
+                width: num(args, "--width", 1920)?,
+                height: num(args, "--height", 1080)?,
+                quality: quality(args)?,
+                exposure: num(args, "--exposure", RenderOptions::default().exposure)?,
+                ..Default::default()
+            };
+            let mut r = Renderer::headless()?;
+            let (img, stats) = r.capture(&p.scene, &cam, &opts)?;
+            img.save(out).map_err(|e| e.to_string())?;
+            println!(
+                "wrote {out} ({}x{}), {} active lights, {} draw calls",
+                img.width(),
+                img.height(),
+                stats.active_lights,
+                stats.draw_calls
+            );
+            Ok(())
+        }
+        Some("bench") => bench(args),
+        Some("artnet-test") => artnet_test(args),
+        _ => Err(USAGE.into()),
+    }
+}
+
+fn bench(args: &[String]) -> Result<(), String> {
+    let counts: Vec<usize> = flag(args, "--fixtures")
+        .unwrap_or("100,500")
+        .split(',')
+        .map(|s| s.trim().parse().map_err(|_| format!("bad count '{s}'")))
+        .collect::<Result<_, _>>()?;
+    let frames: usize = num(args, "--frames", 60)?;
+    let opts = RenderOptions {
+        width: num(args, "--width", 1920)?,
+        height: num(args, "--height", 1080)?,
+        quality: quality(args)?,
+        ..Default::default()
+    };
+    let mut r = Renderer::headless()?;
+    if let Some(i) = &r.adapter_info {
+        println!("adapter: {} ({:?}, {:?})", i.name, i.device_type, i.backend);
+    }
+    println!(
+        "output {}x{}, quality {}, {} frames per scene (CPU+GPU, waits for the GPU every frame)",
+        opts.width,
+        opts.height,
+        opts.quality.label(),
+        frames
+    );
+    println!("{:>9} {:>7} {:>9} {:>11} {:>9} {:>9} {:>9}", "fixtures", "lights", "instances", "triangles", "avg ms", "p95 ms", "cpu ms");
+    let cam = Camera { eye: Vec3::new(0.0, 8.0, 30.0), target: Vec3::new(0.0, 3.0, 0.0), ..Default::default() };
+    for n in counts {
+        let scene = templates::concert(n);
+        for f in 0..5 {
+            r.render(&scene, &cam, &RenderOptions { frame: f, ..opts });
+        }
+        r.wait_idle();
+        let mut times = Vec::with_capacity(frames);
+        let mut cpu = 0.0;
+        let mut stats = Default::default();
+        for f in 0..frames {
+            let t = Instant::now();
+            stats = r.render(&scene, &cam, &RenderOptions { frame: f as u32, ..opts });
+            r.wait_idle();
+            times.push(t.elapsed().as_secs_f64() * 1000.0);
+            cpu += stats.cpu_ms as f64;
+        }
+        times.sort_by(f64::total_cmp);
+        let avg = times.iter().sum::<f64>() / frames as f64;
+        let p95 = times[((frames as f64 * 0.95) as usize).min(frames - 1)];
+        println!(
+            "{:>9} {:>7} {:>9} {:>11} {:>9.2} {:>9.2} {:>9.2}",
+            n,
+            stats.active_lights,
+            stats.instances,
+            stats.triangles,
+            avg,
+            p95,
+            cpu / frames as f64
+        );
+    }
+    Ok(())
+}
+
+/// Virtual DMX source: animates every patched fixture of a project and sends it as Art-Net.
+fn artnet_test(args: &[String]) -> Result<(), String> {
+    let mut scene = project::load(Path::new(positional(args, 1)?))?.scene;
+    let target = flag(args, "--target").unwrap_or("127.0.0.1:6454");
+    let seconds: f32 = num(args, "--seconds", 30.0)?;
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0").map_err(|e| e.to_string())?;
+    if target.starts_with("255.") || target.ends_with(".255:6454") {
+        socket.set_broadcast(true).map_err(|e| e.to_string())?;
+    }
+    println!("sending Art-Net to {target} for {seconds} s (Ctrl+C to stop)");
+    let start = Instant::now();
+    let mut seq = 1u8;
+    while start.elapsed().as_secs_f32() < seconds {
+        let t = start.elapsed().as_secs_f32();
+        for (i, o) in scene.objects.iter_mut().enumerate() {
+            if let ObjectKind::Fixture(f) = &mut o.kind {
+                let ph = t * 0.6 + i as f32 * 0.35;
+                f.state.pan_deg = 60.0 * ph.sin();
+                f.state.tilt_deg = -30.0 + 25.0 * (ph * 0.7).cos();
+                f.state.dimmer = 1.0;
+                f.state.shutter_open = true;
+                f.state.color = [0.5 + 0.5 * ph.sin(), 0.5 + 0.5 * (ph + 2.1).sin(), 0.5 + 0.5 * (ph + 4.2).sin()];
+            }
+        }
+        for (u, data) in dmx::encode(&scene) {
+            socket.send_to(&gnom3d_artnet::encode(u - 1, seq, &data), target).map_err(|e| e.to_string())?;
+        }
+        seq = seq.wrapping_add(1).max(1);
+        std::thread::sleep(Duration::from_millis(25)); // ~40 Hz, typical DMX refresh
+    }
+    Ok(())
+}

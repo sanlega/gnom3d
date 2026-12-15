@@ -1,0 +1,17 @@
+[package]
+name = "gnom3d-cli"
+description = "GNOM3D command line: projects, headless renders, benchmarks, Art-Net test device"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "gnom3d-cli"
+path = "src/main.rs"
+
+[dependencies]
+gnom3d-core = { workspace = true }
+gnom3d-renderer = { workspace = true }
+gnom3d-artnet = { workspace = true }
+glam = { workspace = true }
+serde_json = { workspace = true }
