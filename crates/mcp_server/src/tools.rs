@@ -289,7 +289,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "fixture_type_import_gdtf",
-        description: "Import a GDTF fixture file (.gdtf, inside the allowed root) as a fixture type embedded in the project. Pan, tilt, dimmer, RGB(W), zoom and frost are simulated; other attributes keep their DMX slots and are listed in warnings. The file is untrusted data and validated. Returns the new type_id for fixture_add.",
+        description: "Import a GDTF fixture file (.gdtf, inside the allowed root) as a fixture type embedded in the project. Pan, tilt, dimmer, RGB(W), CMY, CTO, discrete Color1 colour wheel, zoom and frost are simulated; other attributes keep their DMX slots and are listed in warnings. The file is untrusted data and validated. Returns the new type_id for fixture_add.",
         read_only: false,
         destructive: false,
         schema: || obj(json!({ "path": {"type": "string"} }), &["path"]),

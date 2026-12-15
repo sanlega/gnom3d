@@ -7,7 +7,18 @@
 use serde::{Deserialize, Serialize};
 use std::sync::{OnceLock, RwLock};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// Maximum number of slots accepted on a single colour wheel channel (untrusted data bound).
+pub const MAX_COLOR_WHEEL_SLOTS: usize = 64;
+
+/// One discrete slot on a colour wheel: active from `start_dmx` up to the next slot's `start_dmx`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ColorSlot {
+    pub start_dmx: u8,
+    /// Linear sRGB transmission tint, each component in 0..=1.
+    pub color: [f32; 3],
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Attribute {
     Pan,
@@ -18,6 +29,18 @@ pub enum Attribute {
     Green,
     Blue,
     White,
+    /// Subtractive cyan filter: 0 = white (open), full = red removed.
+    Cyan,
+    /// Subtractive magenta filter: 0 = white (open), full = green removed.
+    Magenta,
+    /// Subtractive yellow filter: 0 = white (open), full = blue removed.
+    Yellow,
+    /// Colour temperature orange: 0 = lamp white, full = warm white (~3200 K).
+    Cto,
+    /// Discrete colour wheel with sorted `(start_dmx, linear sRGB)` slots.
+    ColorWheel {
+        slots: Vec<ColorSlot>,
+    },
     Zoom,
     Iris,
     Frost,
@@ -35,7 +58,7 @@ pub const MAX_STROBE_HZ: f32 = 20.0;
 pub const MAX_GOBO_RPM: f32 = 60.0;
 pub const MAX_PRISM_RPM: f32 = 30.0;
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ChannelDef {
     pub attribute: Attribute,
     /// 16-bit: coarse channel followed by fine channel.
@@ -99,6 +122,10 @@ pub enum Body {
 pub enum ColorSystem {
     Rgb,
     Rgbw,
+    /// Subtractive cyan/magenta/yellow mixing (optionally with CTO and/or a colour wheel).
+    Cmy,
+    /// Discrete colour wheel.
+    ColorWheel,
     /// Fixed white source with this correlated colour temperature.
     FixedCct {
         kelvin: f32,
@@ -149,6 +176,21 @@ impl FixtureType {
         if let Some(m) = self.modes.iter().find(|m| m.channels.is_empty() || m.footprint() > 512) {
             return bad(&format!("mode '{}' must use 1..512 channels", m.name));
         }
+        for m in &self.modes {
+            for c in &m.channels {
+                if let Attribute::ColorWheel { slots } = &c.attribute {
+                    if slots.is_empty() || slots.len() > MAX_COLOR_WHEEL_SLOTS {
+                        return bad(&format!("mode '{}': colour wheel must have 1..={MAX_COLOR_WHEEL_SLOTS} slots", m.name));
+                    }
+                    if slots.windows(2).any(|w| w[0].start_dmx >= w[1].start_dmx) {
+                        return bad(&format!("mode '{}': colour wheel slots must have strictly increasing start_dmx", m.name));
+                    }
+                    if slots.iter().any(|s| s.color.iter().any(|v| !v.is_finite() || !(0.0..=1.0).contains(v))) {
+                        return bad(&format!("mode '{}': colour wheel slot colours must be finite values within 0..=1", m.name));
+                    }
+                }
+            }
+        }
         let finite = [
             self.weight_kg,
             self.power_w,
@@ -185,8 +227,9 @@ impl FixtureType {
         self.modes.get(index)
     }
     /// True if any DMX mode of the type controls `attr` (the hardware has that feature).
-    pub fn supports(&self, attr: Attribute) -> bool {
-        self.modes.iter().any(|m| m.channels.iter().any(|c| c.attribute == attr))
+    pub fn supports(&self, attr: &Attribute) -> bool {
+        let wanted = std::mem::discriminant(attr);
+        self.modes.iter().any(|m| m.channels.iter().any(|c| std::mem::discriminant(&c.attribute) == wanted))
     }
     /// Clamp a requested state into what the hardware can physically do.
     pub fn clamp_state(&self, s: &mut crate::FixtureState) {
@@ -203,13 +246,13 @@ impl FixtureType {
         }
         s.zoom_deg = finite_or(s.zoom_deg, self.beam_angle_deg.0).clamp(self.beam_angle_deg.0, self.beam_angle_deg.1);
         // Features the hardware does not have stay at rest.
-        let has = |a| self.supports(a);
-        s.strobe_hz = if has(Attribute::Shutter) { finite_or(s.strobe_hz, 0.0).clamp(0.0, MAX_STROBE_HZ) } else { 0.0 };
-        s.iris = if has(Attribute::Iris) { finite_or(s.iris, 0.0).clamp(0.0, 1.0) } else { 0.0 };
-        s.frost = if has(Attribute::Frost) { finite_or(s.frost, 0.0).clamp(0.0, 1.0) } else { 0.0 };
-        s.gobo = if has(Attribute::Gobo) { s.gobo.min(GOBO_COUNT) } else { 0 };
-        s.gobo_rpm = if has(Attribute::GoboRotation) { finite_or(s.gobo_rpm, 0.0).clamp(-MAX_GOBO_RPM, MAX_GOBO_RPM) } else { 0.0 };
-        s.prism &= has(Attribute::Prism);
+        let has = |a: &Attribute| self.supports(a);
+        s.strobe_hz = if has(&Attribute::Shutter) { finite_or(s.strobe_hz, 0.0).clamp(0.0, MAX_STROBE_HZ) } else { 0.0 };
+        s.iris = if has(&Attribute::Iris) { finite_or(s.iris, 0.0).clamp(0.0, 1.0) } else { 0.0 };
+        s.frost = if has(&Attribute::Frost) { finite_or(s.frost, 0.0).clamp(0.0, 1.0) } else { 0.0 };
+        s.gobo = if has(&Attribute::Gobo) { s.gobo.min(GOBO_COUNT) } else { 0 };
+        s.gobo_rpm = if has(&Attribute::GoboRotation) { finite_or(s.gobo_rpm, 0.0).clamp(-MAX_GOBO_RPM, MAX_GOBO_RPM) } else { 0.0 };
+        s.prism &= has(&Attribute::Prism);
         s.prism_rpm = if s.prism { finite_or(s.prism_rpm, 0.0).clamp(0.0, MAX_PRISM_RPM) } else { 0.0 };
     }
 }
@@ -218,10 +261,10 @@ fn finite_or(v: f32, d: f32) -> f32 {
     if v.is_finite() { v } else { d }
 }
 
-const fn ch(attribute: Attribute) -> ChannelDef {
+fn ch(attribute: Attribute) -> ChannelDef {
     ChannelDef { attribute, fine: false }
 }
-const fn ch16(attribute: Attribute) -> ChannelDef {
+fn ch16(attribute: Attribute) -> ChannelDef {
     ChannelDef { attribute, fine: true }
 }
 
@@ -294,11 +337,32 @@ fn build_library() -> Vec<FixtureType> {
     // Extended modes add the optics. Channel conventions are GNOM3D's own for these generic types.
     let extended = |name: &str, base: DmxMode, extra: &[Attribute]| DmxMode {
         name: name.into(),
-        channels: base.channels.into_iter().chain(extra.iter().map(|&a| ch(a))).collect(),
+        channels: base.channels.into_iter().chain(extra.iter().cloned().map(ch)).collect(),
     };
     let beam_std = DmxMode {
         name: "Standard 9ch".into(),
         channels: vec![ch16(Pan), ch16(Tilt), ch(Dimmer), ch(Shutter), ch(Red), ch(Green), ch(Blue)],
+    };
+    let cmy_std = DmxMode {
+        name: "Standard 11ch".into(),
+        channels: vec![ch16(Pan), ch16(Tilt), ch(Dimmer), ch(Shutter), ch(Cyan), ch(Magenta), ch(Yellow), ch(Cto), ch(Zoom)],
+    };
+    // Plain 32-value DMX ranges for the generic colour wheel (8 slots, linear sRGB tints).
+    let generic_wheel = ColorWheel {
+        slots: vec![
+            ColorSlot { start_dmx: 0, color: [1.0, 1.0, 1.0] },     // Open / white (0–31)
+            ColorSlot { start_dmx: 32, color: [1.0, 0.04, 0.02] },  // Red (32–63)
+            ColorSlot { start_dmx: 64, color: [0.04, 1.0, 0.08] },  // Green (64–95)
+            ColorSlot { start_dmx: 96, color: [0.03, 0.12, 1.0] },  // Blue (96–127)
+            ColorSlot { start_dmx: 128, color: [1.0, 0.45, 0.02] }, // Amber (128–159)
+            ColorSlot { start_dmx: 160, color: [0.02, 0.85, 1.0] }, // Cyan (160–191)
+            ColorSlot { start_dmx: 192, color: [1.0, 0.04, 0.75] }, // Magenta (192–223)
+            ColorSlot { start_dmx: 224, color: [1.0, 0.90, 0.02] }, // Yellow (224–255)
+        ],
+    };
+    let wheel_std = DmxMode {
+        name: "Standard 8ch".into(),
+        channels: vec![ch16(Pan), ch16(Tilt), ch(Dimmer), ch(Shutter), ch(generic_wheel), ch(Zoom)],
     };
     const NOTE: &str = "Generic class-representative type. All figures are engineering estimates, not manufacturer data.";
     vec![
@@ -425,6 +489,46 @@ fn build_library() -> Vec<FixtureType> {
             modes: vec![DmxMode { name: "Standard 4ch".into(), channels: vec![ch(Dimmer), ch(Red), ch(Green), ch(Blue)] }],
             beam_profile: None,
         },
+        FixtureType {
+            id: "generic.cmy_spot".into(),
+            manufacturer: "Generic".into(),
+            model: "CMY Moving Spot (600 W class)".into(),
+            category: Category::MovingSpot,
+            data_source: DataSource::Estimated,
+            notes: NOTE.into(),
+            body: Body::MovingHead { base: [0.42, 0.15, 0.32], head_radius: 0.16, head_length: 0.46 },
+            weight_kg: 28.0,
+            power_w: 750.0,
+            luminous_flux_lm: 18_000.0,
+            beam_angle_deg: (6.0, 45.0),
+            pan_range_deg: 540.0,
+            tilt_range_deg: 270.0,
+            pan_speed_deg_s: 190.0,
+            tilt_speed_deg_s: 160.0,
+            color: ColorSystem::Cmy,
+            modes: vec![cmy_std.clone(), extended("Extended 16ch", cmy_std, &[Iris, Frost, Gobo, GoboRotation, Prism])],
+            beam_profile: None,
+        },
+        FixtureType {
+            id: "generic.wheel_spot".into(),
+            manufacturer: "Generic".into(),
+            model: "Discharge Moving Spot, Colour Wheel (250 W class)".into(),
+            category: Category::MovingSpot,
+            data_source: DataSource::Estimated,
+            notes: NOTE.into(),
+            body: Body::MovingHead { base: [0.36, 0.13, 0.28], head_radius: 0.13, head_length: 0.38 },
+            weight_kg: 19.0,
+            power_w: 350.0,
+            luminous_flux_lm: 8_500.0,
+            beam_angle_deg: (10.0, 28.0),
+            pan_range_deg: 540.0,
+            tilt_range_deg: 270.0,
+            pan_speed_deg_s: 230.0,
+            tilt_speed_deg_s: 190.0,
+            color: ColorSystem::ColorWheel,
+            modes: vec![wheel_std.clone(), extended("Extended 13ch", wheel_std, &[Iris, Frost, Gobo, GoboRotation, Prism])],
+            beam_profile: None,
+        },
     ]
 }
 
@@ -438,6 +542,7 @@ mod tests {
         for (i, a) in lib.iter().enumerate() {
             assert!(lib[i + 1..].iter().all(|b| b.id != a.id), "duplicate id {}", a.id);
             assert_eq!(a.data_source, DataSource::Estimated, "generic types must stay labelled as estimates");
+            a.validate().unwrap_or_else(|e| panic!("built-in {} failed validation: {e}", a.id));
             for m in &a.modes {
                 assert!(m.footprint() > 0 && m.footprint() <= 512);
             }
@@ -447,6 +552,43 @@ mod tests {
         assert_eq!(find("generic.spot").unwrap().modes[1].footprint(), 16);
         assert_eq!(find("generic.beam").unwrap().modes[1].footprint(), 12);
         assert_eq!(find("generic.wash").unwrap().modes[1].footprint(), 12);
+        assert_eq!(find("generic.cmy_spot").unwrap().modes[0].footprint(), 11);
+        assert_eq!(find("generic.cmy_spot").unwrap().modes[1].footprint(), 16);
+        assert_eq!(find("generic.wheel_spot").unwrap().modes[0].footprint(), 8);
+        assert_eq!(find("generic.wheel_spot").unwrap().modes[1].footprint(), 13);
+    }
+
+    #[test]
+    fn color_wheel_validation_rejects_untrusted_slots() {
+        let base_with = |slots: Vec<ColorSlot>| {
+            let mut t = find("generic.wheel_spot").unwrap().clone();
+            t.id = "custom.wheel_test".into();
+            t.modes = vec![DmxMode { name: "1ch".into(), channels: vec![ch(Attribute::ColorWheel { slots })] }];
+            t
+        };
+        assert!(base_with(vec![]).validate().is_err(), "empty wheel");
+        let too_many: Vec<_> = (0..=MAX_COLOR_WHEEL_SLOTS).map(|i| ColorSlot { start_dmx: i as u8, color: [1.0; 3] }).collect();
+        assert!(base_with(too_many).validate().is_err(), "too many slots");
+        assert!(
+            base_with(vec![ColorSlot { start_dmx: 32, color: [1.0; 3] }, ColorSlot { start_dmx: 16, color: [1.0, 0.0, 0.0] }])
+                .validate()
+                .is_err(),
+            "unsorted start_dmx"
+        );
+        assert!(
+            base_with(vec![ColorSlot { start_dmx: 10, color: [1.0; 3] }, ColorSlot { start_dmx: 10, color: [1.0, 0.0, 0.0] }])
+                .validate()
+                .is_err(),
+            "duplicate start_dmx"
+        );
+        assert!(base_with(vec![ColorSlot { start_dmx: 0, color: [f32::NAN, 0.0, 0.0] }]).validate().is_err(), "NaN colour");
+        assert!(base_with(vec![ColorSlot { start_dmx: 0, color: [-0.1, 0.0, 0.0] }]).validate().is_err(), "negative colour");
+        assert!(base_with(vec![ColorSlot { start_dmx: 0, color: [1.1, 0.0, 0.0] }]).validate().is_err(), "out-of-range colour");
+        assert!(
+            base_with(vec![ColorSlot { start_dmx: 0, color: [1.0; 3] }, ColorSlot { start_dmx: 128, color: [1.0, 0.0, 0.0] }])
+                .validate()
+                .is_ok()
+        );
     }
 
     #[test]

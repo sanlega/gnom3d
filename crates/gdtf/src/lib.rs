@@ -22,9 +22,9 @@
 //!   `offsets` empty (`Vec::new()`). Because virtual channels have no physical DMX byte
 //!   width in the spec, their `DMXValue` fields (`default`, `dmx_from`) are normalised
 //!   to 1 byte (8-bit, `0..=255`) so consumers have a consistent scale.
-//! - **Not parsed in this subset**: `<ChannelSet>`, `<SubChannelSet>`, `<Relations>`,
+//! - **Not parsed in this subset**: `<SubChannelSet>`, `<Relations>`,
 //!   `<FTMacros>`, 3D `<Models>`/geometry transforms, `<Emitter>`/`<Filter>` spectra,
-//!   `<Revisions>`, `<Protocols>`, and wheel slot colours/media assets.
+//!   `<Revisions>`, `<Protocols>`, and wheel media assets.
 //!
 //! # Untrusted input safety
 //!
@@ -66,6 +66,15 @@ pub const MAX_MODES: usize = 64;
 
 /// Maximum number of `<DMXChannel>` entries accepted in a single DMX mode.
 pub const MAX_CHANNELS_PER_MODE: usize = 1024;
+
+/// Maximum number of `<Wheel>` entries accepted in a single fixture file.
+pub const MAX_WHEELS: usize = 64;
+
+/// Maximum number of `<Slot>` entries accepted in a single `<Wheel>`.
+pub const MAX_WHEEL_SLOTS: usize = 256;
+
+/// Maximum number of `<ChannelSet>` entries accepted in a single `<ChannelFunction>`.
+pub const MAX_CHANNEL_SETS: usize = 256;
 
 const DEFAULT_BEAM_ANGLE_DEG: f32 = 25.0;
 const DEFAULT_BEAM_TYPE: &str = "Wash";
@@ -121,6 +130,16 @@ pub struct Channel {
     pub functions: Vec<ChannelFunction>,
 }
 
+/// A discrete DMX range (`<ChannelSet>`) inside a [`ChannelFunction`].
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ChannelSet {
+    pub name: String,
+    /// Start DMX value normalised to the parent channel's full resolution.
+    pub dmx_from: u32,
+    /// Optional 1-based index into the linked [`Wheel`]'s slots (`WheelSlotIndex`).
+    pub wheel_slot_index: Option<usize>,
+}
+
 /// A functional DMX sub-range (`<ChannelFunction>`).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ChannelFunction {
@@ -131,13 +150,22 @@ pub struct ChannelFunction {
     pub physical_from: f32,
     pub physical_to: f32,
     pub wheel: Option<String>,
+    pub channel_sets: Vec<ChannelSet>,
 }
 
-/// A physical or virtual wheel (`<Wheel>`) and its ordered slot names (`<Slot>`).
+/// A single `<Slot>` inside a [`Wheel`].
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct WheelSlot {
+    pub name: String,
+    /// Optional CIE 1931 `Color="x,y,Y"` attribute (`Y` in `0..=100` per DIN SPEC 15800).
+    pub color_xyy: Option<[f32; 3]>,
+}
+
+/// A physical or virtual wheel (`<Wheel>`) and its ordered slots (`<Slot>`).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Wheel {
     pub name: String,
-    pub slots: Vec<String>,
+    pub slots: Vec<WheelSlot>,
 }
 
 /// Reads a `.gdtf` ZIP archive from memory and parses its root `description.xml`.
@@ -192,7 +220,7 @@ pub fn parse_description(xml: &str) -> Result<GdtfFixture, String> {
     let (weight_kg, props_power_w) = parse_properties(fixture_node)?;
     let beam = parse_first_beam(fixture_node)?;
     let power_w = props_power_w.or_else(|| beam.as_ref().and_then(|b| b.power_w));
-    let wheels = parse_wheels(fixture_node);
+    let wheels = parse_wheels(fixture_node)?;
     let modes = parse_modes(fixture_node)?;
 
     Ok(GdtfFixture { manufacturer, name, short_name, description, fixture_type_id, weight_kg, power_w, beam, modes, wheels })
@@ -257,24 +285,51 @@ fn parse_first_beam(fixture_node: Node<'_, '_>) -> Result<Option<Beam>, String> 
     Ok(Some(Beam { beam_angle_deg, field_angle_deg, luminous_flux_lm, power_w, color_temperature_k, beam_type }))
 }
 
-fn parse_wheels(fixture_node: Node<'_, '_>) -> Vec<Wheel> {
+fn parse_color_xyy(raw: &str) -> Result<[f32; 3], String> {
+    let parts: Vec<&str> = raw.split(',').collect();
+    if parts.len() != 3 {
+        return Err(format!("invalid CIE xyY Color `{raw}`: expected `x,y,Y`"));
+    }
+    let mut vals = [0.0f32; 3];
+    for (i, part) in parts.iter().enumerate() {
+        let v: f32 = part.trim().parse().map_err(|_| format!("invalid float in Color `{raw}`"))?;
+        if !v.is_finite() {
+            return Err(format!("non-finite float in Color `{raw}`"));
+        }
+        vals[i] = v;
+    }
+    if vals[0] < 0.0 || vals[1] <= 0.0 || vals[2] < 0.0 {
+        return Err(format!("out-of-range CIE xyY Color `{raw}`"));
+    }
+    Ok(vals)
+}
+
+fn parse_wheels(fixture_node: Node<'_, '_>) -> Result<Vec<Wheel>, String> {
     let Some(wheels_node) = find_child(fixture_node, "Wheels") else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
 
-    wheels_node
-        .children()
-        .filter(|n| n.is_element() && n.has_tag_name("Wheel"))
-        .map(|wheel_node| {
-            let name = attr_str(wheel_node, "Name").to_string();
-            let slots = wheel_node
-                .children()
-                .filter(|n| n.is_element() && n.has_tag_name("Slot"))
-                .map(|slot_node| attr_str(slot_node, "Name").to_string())
-                .collect();
-            Wheel { name, slots }
-        })
-        .collect()
+    let mut wheels = Vec::new();
+    for wheel_node in wheels_node.children().filter(|n| n.is_element() && n.has_tag_name("Wheel")) {
+        if wheels.len() >= MAX_WHEELS {
+            return Err(format!("fixture exceeds maximum of {MAX_WHEELS} wheels"));
+        }
+        let name = attr_str(wheel_node, "Name").to_string();
+        let mut slots = Vec::new();
+        for slot_node in wheel_node.children().filter(|n| n.is_element() && n.has_tag_name("Slot")) {
+            if slots.len() >= MAX_WHEEL_SLOTS {
+                return Err(format!("wheel `{name}` exceeds maximum of {MAX_WHEEL_SLOTS} slots"));
+            }
+            let slot_name = attr_str(slot_node, "Name").to_string();
+            let color_xyy = match slot_node.attribute("Color").map(str::trim).filter(|s| !s.is_empty()) {
+                Some(raw) => Some(parse_color_xyy(raw)?),
+                None => None,
+            };
+            slots.push(WheelSlot { name: slot_name, color_xyy });
+        }
+        wheels.push(Wheel { name, slots });
+    }
+    Ok(wheels)
 }
 
 fn parse_modes(fixture_node: Node<'_, '_>) -> Result<Vec<Mode>, String> {
@@ -361,10 +416,29 @@ fn parse_channel(ch_node: Node<'_, '_>) -> Result<Channel, String> {
             let physical_from = parse_opt_f32(cf_node, "PhysicalFrom")?.unwrap_or(0.0);
             let physical_to = parse_opt_f32(cf_node, "PhysicalTo")?.unwrap_or(1.0);
             let wheel = cf_node.attribute("Wheel").map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+            let mut channel_sets = Vec::new();
+            for cs_node in cf_node.children().filter(|n| n.is_element() && n.has_tag_name("ChannelSet")) {
+                if channel_sets.len() >= MAX_CHANNEL_SETS {
+                    return Err(format!("channel function exceeds maximum of {MAX_CHANNEL_SETS} channel sets"));
+                }
+                let cs_name = attr_str(cs_node, "Name").to_string();
+                let cs_dmx_from = match cs_node.attribute("DMXFrom").map(str::trim).filter(|s| !s.is_empty()) {
+                    Some(raw) => parse_dmx_value(raw, target_bytes)?,
+                    None => continue,
+                };
+                let wheel_slot_index = match cs_node.attribute("WheelSlotIndex").map(str::trim).filter(|s| !s.is_empty()) {
+                    Some(raw) => {
+                        let idx: usize = raw.parse().map_err(|_| format!("invalid WheelSlotIndex `{raw}`"))?;
+                        (idx > 0).then_some(idx)
+                    }
+                    None => None,
+                };
+                channel_sets.push(ChannelSet { name: cs_name, dmx_from: cs_dmx_from, wheel_slot_index });
+            }
 
             parsed_fns.push(ParsedFunction {
                 logical_attr: logical_attr.to_string(),
-                func: ChannelFunction { name, attribute, dmx_from, physical_from, physical_to, wheel },
+                func: ChannelFunction { name, attribute, dmx_from, physical_from, physical_to, wheel, channel_sets },
                 default: fn_default,
             });
         }
@@ -417,9 +491,9 @@ mod tests {
       FixtureTypeID="11111111-2222-3333-4444-555555555555">
     <Wheels>
       <Wheel Name="ColorWheel1">
-        <Slot Name="Open"/>
-        <Slot Name="Red"/>
-        <Slot Name="Blue"/>
+        <Slot Name="Open" Color="0.3127,0.3290,100.0"/>
+        <Slot Name="Red" Color="0.6400,0.3300,21.26"/>
+        <Slot Name="Blue" Color="0.1500,0.0600,7.22"/>
       </Wheel>
       <Wheel Name="GoboWheel1">
         <Slot Name="Open"/>
@@ -520,7 +594,7 @@ mod tests {
   </FixtureType>
 </GDTF>"#;
 
-    fn zip_description(xml: &[u8]) -> Vec<u8> {
+    pub(crate) fn zip_description(xml: &[u8]) -> Vec<u8> {
         let mut cursor = Cursor::new(Vec::new());
         {
             let mut writer = ZipWriter::new(&mut cursor);
@@ -554,9 +628,19 @@ mod tests {
 
         assert_eq!(fixture.wheels.len(), 2);
         assert_eq!(fixture.wheels[0].name, "ColorWheel1");
-        assert_eq!(fixture.wheels[0].slots, vec!["Open", "Red", "Blue"]);
+        assert_eq!(
+            fixture.wheels[0].slots,
+            vec![
+                WheelSlot { name: "Open".into(), color_xyy: Some([0.3127, 0.3290, 100.0]) },
+                WheelSlot { name: "Red".into(), color_xyy: Some([0.6400, 0.3300, 21.26]) },
+                WheelSlot { name: "Blue".into(), color_xyy: Some([0.1500, 0.0600, 7.22]) },
+            ]
+        );
         assert_eq!(fixture.wheels[1].name, "GoboWheel1");
-        assert_eq!(fixture.wheels[1].slots, vec!["Open", "Dots"]);
+        assert_eq!(
+            fixture.wheels[1].slots,
+            vec![WheelSlot { name: "Open".into(), color_xyy: None }, WheelSlot { name: "Dots".into(), color_xyy: None }]
+        );
 
         assert_eq!(fixture.modes.len(), 1);
         let mode = &fixture.modes[0];
@@ -672,6 +756,14 @@ mod tests {
         // Non-finite float rejected.
         let nan_beam = r#"<GDTF><FixtureType Name="X"><Geometries><Beam BeamAngle="NaN"/></Geometries></FixtureType></GDTF>"#;
         assert!(parse_description(nan_beam).is_err());
+        // Malformed wheel slot Color / WheelSlotIndex rejected.
+        let bad_color = r#"<GDTF><FixtureType Name="X"><Wheels><Wheel Name="W"><Slot Name="R" Color="0.6,0.0,20"/></Wheel></Wheels></FixtureType></GDTF>"#;
+        assert!(parse_description(bad_color).is_err());
+        let bad_color_parts =
+            r#"<GDTF><FixtureType Name="X"><Wheels><Wheel Name="W"><Slot Name="R" Color="0.6,0.3"/></Wheel></Wheels></FixtureType></GDTF>"#;
+        assert!(parse_description(bad_color_parts).is_err());
+        let bad_slot_idx = r#"<GDTF><FixtureType Name="X"><DMXModes><DMXMode Name="M"><DMXChannels><DMXChannel Offset="1"><LogicalChannel Attribute="Color1"><ChannelFunction Attribute="Color1" DMXFrom="0/1"><ChannelSet DMXFrom="0/1" WheelSlotIndex="nope"/></ChannelFunction></LogicalChannel></DMXChannel></DMXChannels></DMXMode></DMXModes></FixtureType></GDTF>"#;
+        assert!(parse_description(bad_slot_idx).is_err());
         // Corrupt zip bytes.
         assert!(read_gdtf(b"not a zip file").is_err());
         // Zip without root description.xml (including nested or traversal entry names).

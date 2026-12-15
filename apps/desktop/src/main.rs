@@ -847,6 +847,20 @@ impl App {
                 let color = match t.color {
                     fixtures::ColorSystem::Rgb => "Mezcla RGB".to_owned(),
                     fixtures::ColorSystem::Rgbw => "Mezcla RGBW".to_owned(),
+                    fixtures::ColorSystem::Cmy => match (
+                        t.supports(&Attribute::Cyan) || t.supports(&Attribute::Magenta) || t.supports(&Attribute::Yellow),
+                        t.supports(&Attribute::Cto),
+                        t.supports(&Attribute::ColorWheel { slots: Vec::new() }),
+                    ) {
+                        (true, true, true) => "CMY + CTO + rueda de color".to_owned(),
+                        (true, true, false) => "Mezcla CMY + CTO".to_owned(),
+                        (true, false, true) => "CMY + rueda de color".to_owned(),
+                        (true, false, false) => "Mezcla CMY".to_owned(),
+                        (false, true, true) => "CTO + rueda de color".to_owned(),
+                        (false, true, false) => "Blanco con CTO".to_owned(),
+                        (false, false, _) => "Mezcla sustractiva".to_owned(),
+                    },
+                    fixtures::ColorSystem::ColorWheel => "Rueda de color".to_owned(),
                     fixtures::ColorSystem::FixedCct { kelvin } => format!("Blanco, {kelvin:.0} K"),
                 };
                 row(ui, "Color", color);
@@ -1851,7 +1865,7 @@ impl App {
                     theme::prop(ui, "Color", |ui| changed |= ui.color_edit_button_rgb(&mut s.color).on_hover_text("Color libre").changed());
                 }
                 theme::prop(ui, "Obturador", |ui| changed |= ui.checkbox(&mut s.shutter_open, "Abierto").changed());
-                if t.supports(Attribute::Shutter) {
+                if t.supports(&Attribute::Shutter) {
                     theme::prop(ui, "Estrobo", |ui| {
                         changed |= ui
                             .add(egui::Slider::new(&mut s.strobe_hz, 0.0..=fixtures::MAX_STROBE_HZ).suffix(" Hz"))
@@ -1877,17 +1891,17 @@ impl App {
             }
         });
         let optics = [Attribute::Iris, Attribute::Frost, Attribute::Gobo, Attribute::Prism];
-        if optics.iter().any(|&a| t.supports(a)) {
+        if optics.iter().any(|a| t.supports(a)) {
             theme::section(ui, "Óptica", true, |ui| {
-                let here = t.mode(f.mode).is_some_and(|m| optics.iter().any(|&a| m.channels.iter().any(|c| c.attribute == a)));
+                let here = t.mode(f.mode).is_some_and(|m| optics.iter().any(|a| m.channels.iter().any(|c| c.attribute == *a)));
                 theme::props(ui, "fixture-optics", |ui| {
-                    if t.supports(Attribute::Iris) {
+                    if t.supports(&Attribute::Iris) {
                         theme::prop(ui, "Iris (cierre)", |ui| changed |= ui.add(theme::percent(&mut s.iris)).changed());
                     }
-                    if t.supports(Attribute::Frost) {
+                    if t.supports(&Attribute::Frost) {
                         theme::prop(ui, "Frost", |ui| changed |= ui.add(theme::percent(&mut s.frost)).changed());
                     }
-                    if t.supports(Attribute::Gobo) {
+                    if t.supports(&Attribute::Gobo) {
                         theme::prop(ui, "Gobo", |ui| {
                             egui::ComboBox::from_id_salt("gobo").selected_text(library::GOBOS[s.gobo as usize]).show_ui(ui, |ui| {
                                 for (i, name) in library::GOBOS.iter().enumerate() {
@@ -1903,7 +1917,7 @@ impl App {
                                 .changed()
                         });
                     }
-                    if t.supports(Attribute::Prism) {
+                    if t.supports(&Attribute::Prism) {
                         theme::prop(ui, "Prisma", |ui| changed |= ui.checkbox(&mut s.prism, "3 caras").changed());
                         theme::prop(ui, "Giro prisma", |ui| {
                             ui.add_enabled_ui(s.prism, |ui| {
@@ -1975,7 +1989,7 @@ impl App {
                 let label = |m: &fixtures::DmxMode| format!("{} · {} canales", m.name, m.footprint());
                 theme::prop(ui, "Modo", |ui| {
                     let mut mode = f.mode;
-                    egui::ComboBox::from_id_salt("dmx-mode").selected_text(t.mode(f.mode).map(label).unwrap_or_default()).show_ui(
+                    let r = egui::ComboBox::from_id_salt("dmx-mode").selected_text(t.mode(f.mode).map(label).unwrap_or_default()).show_ui(
                         ui,
                         |ui| {
                             for (i, m) in t.modes.iter().enumerate() {
@@ -1983,6 +1997,9 @@ impl App {
                             }
                         },
                     );
+                    if let Some(m) = t.mode(f.mode) {
+                        r.response.on_hover_text(mode_channels_summary(m));
+                    }
                     if mode != f.mode {
                         self.exec(Command::SetKind { id, kind: ObjectKind::Fixture(Fixture { mode, ..f.clone() }) });
                     }
@@ -2108,19 +2125,26 @@ impl App {
                 .primary()
                 .and_then(|id| self.scene().get(id))
                 .and_then(|o| o.fixture())
-                .and_then(|f| Some((f.patch?, dmx::footprint(f)?)));
+                .and_then(|f| Some((f.patch?, dmx::footprint(f)?, fixtures::find(&f.type_id)?.mode(f.mode)?)));
             egui::ScrollArea::vertical().id_salt("monitor").show(ui, |ui| {
                 egui::Grid::new("dmx").spacing([2.0, 2.0]).show(ui, |ui| {
                     for (i, v) in values.iter().enumerate() {
                         let ch = i as u16 + 1;
-                        let owned = sel.is_some_and(|(p, n)| p.universe == self.monitor_universe && ch >= p.address && ch < p.address + n);
+                        let owned =
+                            sel.is_some_and(|(p, n, _)| p.universe == self.monitor_universe && ch >= p.address && ch < p.address + n);
+                        let hover = match sel {
+                            Some((p, _, m)) if owned => match channel_label_at(m, (ch - p.address) as usize) {
+                                Some(name) => format!("Canal {ch} · {name}"),
+                                None => format!("Canal {ch}"),
+                            },
+                            _ => format!("Canal {ch}"),
+                        };
                         let level = *v as f32 / 255.0;
                         let bg = if owned { ACCENT.gamma_multiply(0.35) } else { theme::WELL.lerp_to_gamma(theme::HOVER, level) };
                         let fg = if *v == 0 { theme::FAINT } else { theme::TEXT };
                         egui::Frame::new().fill(bg).corner_radius(3).inner_margin(1).show(ui, |ui| {
                             ui.set_min_width(26.0);
-                            ui.label(RichText::new(format!("{v:03}")).monospace().size(10.0).color(fg))
-                                .on_hover_text(format!("Canal {ch}"));
+                            ui.label(RichText::new(format!("{v:03}")).monospace().size(10.0).color(fg)).on_hover_text(hover);
                         });
                         if ch.is_multiple_of(16) {
                             ui.end_row();
@@ -2724,6 +2748,62 @@ fn kind_names(label: &str) -> (&'static str, &'static str) {
         "camera" => ("Cámara", "Cámaras"),
         _ => ("Objeto", "Objetos"),
     }
+}
+
+fn attribute_name(a: &Attribute) -> &'static str {
+    match a {
+        Attribute::Pan => "Pan",
+        Attribute::Tilt => "Tilt",
+        Attribute::Dimmer => "Dimmer",
+        Attribute::Shutter => "Obturador",
+        Attribute::Red => "Rojo",
+        Attribute::Green => "Verde",
+        Attribute::Blue => "Azul",
+        Attribute::White => "Blanco",
+        Attribute::Cyan => "Cian",
+        Attribute::Magenta => "Magenta",
+        Attribute::Yellow => "Amarillo",
+        Attribute::Cto => "CTO",
+        Attribute::ColorWheel { .. } => "Rueda de color",
+        Attribute::Zoom => "Zoom",
+        Attribute::Iris => "Iris",
+        Attribute::Frost => "Frost",
+        Attribute::Gobo => "Gobo",
+        Attribute::GoboRotation => "Giro gobo",
+        Attribute::Prism => "Prisma",
+        Attribute::Other => "Otro",
+    }
+}
+
+fn channel_label_at(m: &fixtures::DmxMode, offset: usize) -> Option<String> {
+    let mut pos = 0usize;
+    for c in &m.channels {
+        let name = attribute_name(&c.attribute);
+        if offset == pos {
+            return Some(name.to_owned());
+        }
+        if c.fine && offset == pos + 1 {
+            return Some(format!("{name} (fino)"));
+        }
+        pos += if c.fine { 2 } else { 1 };
+    }
+    None
+}
+
+fn mode_channels_summary(m: &fixtures::DmxMode) -> String {
+    let mut out = Vec::with_capacity(m.channels.len());
+    let mut ch = 1usize;
+    for c in &m.channels {
+        let name = attribute_name(&c.attribute);
+        if c.fine {
+            out.push(format!("{ch}–{} {name}", ch + 1));
+            ch += 2;
+        } else {
+            out.push(format!("{ch} {name}"));
+            ch += 1;
+        }
+    }
+    out.join(" · ")
 }
 
 impl eframe::App for App {
