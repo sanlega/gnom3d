@@ -78,7 +78,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "scene_list_objects",
-        description: "Paginated object summaries. Filter by kind (stage, truss, block, fixture, model, steps, camera, led_screen) and/or name substring.",
+        description: "Paginated object summaries. Filter by kind (stage, truss, truss_corner, block, fixture, model, steps, camera, led_screen, audience, haze_volume, haze_machine) and/or name substring.",
         read_only: true,
         destructive: false,
         schema: || {
@@ -547,6 +547,7 @@ fn run(s: &mut Server, name: &str, a: &Value) -> ToolResult {
                 t => return Err(format!("unknown template '{t}'")),
             };
             s.session = Session::new(req::<String>(a, "name")?, scene);
+            s.session_changes += 1;
             s.transaction = None;
             Ok(json!({ "status": "ok", "objects": s.session.doc.scene.objects.len() }))
         }
@@ -554,6 +555,7 @@ fn run(s: &mut Server, name: &str, a: &Value) -> ToolResult {
             confirm_discard(s, a)?;
             let path = s.resolve(&req::<String>(a, "path")?, "g3d")?;
             s.session = Session::open(&path)?;
+            s.session_changes += 1;
             s.transaction = None;
             Ok(json!({ "status": "ok", "name": s.session.name, "objects": s.session.doc.scene.objects.len() }))
         }
@@ -572,7 +574,7 @@ fn run(s: &mut Server, name: &str, a: &Value) -> ToolResult {
             Ok(json!({
                 "name": s.session.name, "path": s.session.path, "unsaved_changes": s.session.is_dirty(),
                 "objects": sc.objects.len(),
-                "counts": { "stage": count("stage"), "truss": count("truss"), "block": count("block"), "fixture": count("fixture"), "model": count("model"), "camera": count("camera"), "led_screen": count("led_screen") },
+                "counts": { "stage": count("stage"), "truss": count("truss"), "truss_corner": count("truss_corner"), "block": count("block"), "fixture": count("fixture"), "model": count("model"), "camera": count("camera"), "led_screen": count("led_screen") },
                 "assets": sc.assets.len(),
                 "history": { "undo": undo, "redo": redo },
                 "atmosphere": sc.atmosphere,

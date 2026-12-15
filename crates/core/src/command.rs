@@ -236,6 +236,8 @@ fn validate_kind(scene: &Scene, kind: &mut ObjectKind) -> Result<Vec<String>, Co
 /// come back), but their patch is still checked.
 pub(crate) fn validate_loaded(scene: &mut Scene) -> Result<(), String> {
     for i in 0..scene.objects.len() {
+        // Older versions saved control characters in layers (e.g. a tab from MVR): drop them, keep the file.
+        scene.objects[i].layer.retain(|c| !c.is_control());
         let o = &scene.objects[i];
         if !o.transform.is_finite() {
             return Err(format!("object {} ('{}') has a non-finite transform", o.id, o.name));
@@ -837,5 +839,9 @@ mod tests {
         assert_eq!(d.scene.get(id).unwrap().layer, "");
         assert!(d.execute(Command::SetLayer { id, layer: "x".repeat(MAX_LAYER_NAME + 1) }).is_err());
         assert!(d.execute(Command::SetLayer { id, layer: "Foo\nBar".into() }).is_err(), "control characters");
+        // A file saved before that rule still opens, without the control characters.
+        d.scene.objects[0].layer = "Truss\tFOH".into();
+        validate_loaded(&mut d.scene).unwrap();
+        assert_eq!(d.scene.objects[0].layer, "TrussFOH");
     }
 }

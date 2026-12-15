@@ -143,10 +143,11 @@ fn run(args: &[String]) -> Result<(), String> {
             let count = |k: &str| p.scene.objects.iter().filter(|o| o.kind.label() == k).count();
             println!("name: {}\nformat: {} v{}", p.name, p.format, p.version);
             println!(
-                "objects: {} (stages {}, trusses {}, fixtures {}, led_screens {}, blocks {})",
+                "objects: {} (stages {}, trusses {}, truss corners {}, fixtures {}, led_screens {}, blocks {})",
                 p.scene.objects.len(),
                 count("stage"),
                 count("truss"),
+                count("truss_corner"),
                 count("fixture"),
                 count("led_screen"),
                 count("block")

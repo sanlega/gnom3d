@@ -452,6 +452,15 @@ pub fn encode(scene: &Scene) -> Universes {
             _ => {}
         }
     }
+    // Safety: even a fixture patched over a haze machine must not reach it (see the arm above).
+    for o in &scene.objects {
+        if let ObjectKind::HazeMachine { patch: Some(p), .. } = o.kind
+            && let Some(u) = out.get_mut(&p.universe)
+            && (1..=512).contains(&p.address)
+        {
+            u[p.address as usize - 1] = 0;
+        }
+    }
     out
 }
 
@@ -1126,5 +1135,23 @@ mod tests {
         assert!((output - 128.0 / 255.0).abs() < 1e-6);
         assert_eq!(encode(&s)[&2][511], 0, "a haze machine is never driven, even while it is on");
         assert_eq!(scene_universes(&s), [2].into());
+        // A fixture patched over it still leaves its channel at 0.
+        let mut spot = crate::SceneObject::new(
+            "Spot",
+            crate::Transform::default(),
+            ObjectKind::Fixture(crate::scene::Fixture {
+                type_id: "generic.spot".into(),
+                mode: 0,
+                patch: Some(p),
+                state: Default::default(),
+            }),
+        );
+        spot.id = ObjectId(2);
+        if let ObjectKind::Fixture(f) = &mut spot.kind {
+            f.state.dimmer = 1.0;
+            f.state.shutter_open = true;
+        }
+        s.objects.push(spot);
+        assert_eq!(encode(&s)[&2][511], 0);
     }
 }

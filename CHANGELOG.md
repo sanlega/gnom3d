@@ -6,7 +6,7 @@
   truss se enganchan a sus caras al arrastrarlos. Sale en el rider y en el plano, y en MVR como un
   truss corto.
 - Correcciones tras revisión:
-  - Seguridad: el canal DMX de una máquina de haze sale siempre a 0. `gnom3d-cli artnet-test` ya no
+  - Seguridad: el canal DMX de una máquina de haze sale siempre a 0, aunque un foco esté patcheado encima. `gnom3d-cli artnet-test` ya no
     puede encender una máquina real.
   - La máquina de haze sigue simulándose hasta llegar a su nivel final (antes se congelaba antes de
     tiempo a altas tasas de refresco, y con salidas bajas ni arrancaba).
@@ -18,6 +18,8 @@
   - Capas: se rechazan los nombres con caracteres de control. La lista de capas tiene su propio
     desplazamiento. Seleccionar una capa deja fuera los objetos ocultos y bloqueados.
     `scene_list_objects` devuelve la capa.
+  - Un `.g3d` guardado con caracteres de control en una capa se sigue abriendo (se quitan al cargar).
+  - Abrir o crear otro show por MCP también reinicia las máquinas de haze.
 - Capas: cada objeto puede ir en una capa (inspector y MCP). El explorador agrupa las capas para
   seleccionar, ocultar o bloquear todos sus objetos de una vez. Las capas de MVR se conservan al importar
   y se escriben al exportar.

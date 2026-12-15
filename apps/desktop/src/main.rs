@@ -451,9 +451,13 @@ impl App {
     fn serve_mcp(&mut self) {
         let Some(h) = &self.http else { return };
         let reqs: Vec<_> = h.requests.try_iter().collect();
+        let changes = self.mcp.session_changes;
         for r in reqs {
             let resp = self.mcp.handle_text(&r.body);
             let _ = r.reply.send(resp);
+        }
+        if self.mcp.session_changes != changes {
+            self.haze = Default::default(); // an agent opened another show: its ids start over
         }
         let scene = &self.mcp.session.doc.scene;
         self.selection.retain(|id| scene.get(*id).is_some());

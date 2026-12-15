@@ -67,11 +67,13 @@ pub struct Server {
     transaction: Option<Transaction>,
     /// Append-only operation log (tool name + status); the desktop shows it in the AI panel.
     pub log: Vec<String>,
+    /// Bumped whenever a tool replaces `session` (another show: object ids start over).
+    pub session_changes: u64,
 }
 
 impl Server {
     pub fn new(config: Config, session: Session) -> Self {
-        Self { session, config, renderer: None, transaction: None, log: Vec::new() }
+        Self { session, config, renderer: None, transaction: None, log: Vec::new(), session_changes: 0 }
     }
 
     /// Use an existing renderer (e.g. on the desktop's GPU device) for captures.
