@@ -482,6 +482,33 @@ impl App {
         }
     }
 
+    fn import_mvr_dialog(&mut self) {
+        let Some(p) = rfd::FileDialog::new().add_filter("MVR", &["mvr"]).pick_file() else { return };
+        match std::fs::read(&p).map_err(|e| e.to_string()).and_then(|b| gnom3d_mvr::import_commands(&b)) {
+            Ok((commands, warnings)) => {
+                if let Some(o) = self.exec(Command::Batch { commands }) {
+                    let n = o.affected.len();
+                    self.status = match warnings.first() {
+                        Some(w) => format!("Aviso: {n} objetos importados de MVR ({} avisos). {w}", warnings.len()),
+                        None => format!("{n} objetos importados de {}", p.display()),
+                    };
+                }
+            }
+            Err(e) => self.status = format!("Error: no se pudo importar el MVR: {e}"),
+        }
+    }
+
+    fn export_mvr_dialog(&mut self) {
+        let Some(p) = rfd::FileDialog::new().add_filter("MVR", &["mvr"]).set_file_name("show.mvr").save_file() else { return };
+        let session = &self.mcp.session;
+        self.status = match gnom3d_mvr::export_mvr(&session.doc.scene, &session.name)
+            .and_then(|b| std::fs::write(&p, b).map_err(|e| e.to_string()))
+        {
+            Ok(()) => format!("MVR exportado a {}", p.display()),
+            Err(e) => format!("Error: no se pudo exportar el MVR: {e}"),
+        };
+    }
+
     fn import_gdtf_dialog(&mut self) {
         let Some(p) = rfd::FileDialog::new().add_filter("GDTF", &["gdtf"]).pick_file() else { return };
         match std::fs::read(&p).map_err(|e| e.to_string()).and_then(|b| gnom3d_gdtf::import_command(&b)) {
@@ -975,6 +1002,12 @@ impl App {
                     self.save(true);
                 }
                 ui.separator();
+                if ui.button("Importar MVR…").clicked() {
+                    self.import_mvr_dialog();
+                }
+                if ui.button("Exportar MVR…").clicked() {
+                    self.export_mvr_dialog();
+                }
                 if ui.button("Importar modelo GLB…").clicked() {
                     self.import_dialog();
                 }

@@ -16,6 +16,8 @@
   cambios) y «Abrir grabación…» lo reproduce con barra de tiempo, sin consola.
 - Timecode: GNOM3D muestra el ArtTimeCode de la consola en la barra de estado; el emisor de pruebas
   de la CLI lo manda a 25 fps.
+- MVR: importar y exportar (Archivo, `gnom3d-cli import-mvr`/`export-mvr`, MCP `scene_import_mvr` y
+  `project_export_mvr`). Los GDTF incluidos en un MVR se importan como tipos.
 - Informes: `gnom3d-cli report` genera rider (Markdown), hoja de patch (CSV) y plano en planta (SVG).
 - Fotometría medida (`gnom3d_core::ies`): lectores para IESNA LM-63 (`.ies`, 1986 sin cabecera, 1991,
   1995 y 2002; tipo C, `TILT=NONE`) y EULUMDAT (`.ldt`, `Isym` 0–4) con validación estricta de entrada

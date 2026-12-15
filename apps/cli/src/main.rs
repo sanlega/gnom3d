@@ -20,6 +20,8 @@ USAGE:
   gnom3d-cli artnet-test <file.g3d> [--sacn] [--target 127.0.0.1:6454|5568] [--seconds S]
   gnom3d-cli report <file.g3d> <out_dir>
   gnom3d-cli import-gdtf <file.g3d> <fixture.gdtf>
+  gnom3d-cli export-mvr <file.g3d> <out.mvr>
+  gnom3d-cli import-mvr <file.g3d> <in.mvr>
 
 Quality: ultra_low | low | medium | high | ultra";
 
@@ -81,6 +83,27 @@ fn run(args: &[String]) -> Result<(), String> {
             doc.execute(cmd).map_err(|e| e.to_string())?;
             project::save(path, &ProjectFile::new(p.name, doc.scene))?;
             println!("imported {id}");
+            for w in warnings {
+                println!("  {w}");
+            }
+            Ok(())
+        }
+        Some("export-mvr") => {
+            let p = project::load(Path::new(positional(args, 1)?))?;
+            let out = positional(args, 2)?;
+            std::fs::write(out, gnom3d_mvr::export_mvr(&p.scene, &p.name)?).map_err(|e| e.to_string())?;
+            println!("wrote {out}");
+            Ok(())
+        }
+        Some("import-mvr") => {
+            let path = Path::new(positional(args, 1)?);
+            let p = project::load(path)?;
+            let bytes = std::fs::read(positional(args, 2)?).map_err(|e| e.to_string())?;
+            let (commands, warnings) = gnom3d_mvr::import_commands(&bytes)?;
+            let mut doc = gnom3d_core::Document::new(p.scene);
+            let out = doc.execute(gnom3d_core::Command::Batch { commands }).map_err(|e| e.to_string())?;
+            project::save(path, &ProjectFile::new(p.name, doc.scene))?;
+            println!("imported {} objects", out.affected.len());
             for w in warnings {
                 println!("  {w}");
             }

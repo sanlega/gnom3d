@@ -12,6 +12,7 @@ path = "src/main.rs"
 [dependencies]
 gnom3d-core = { workspace = true }
 gnom3d-gdtf = { workspace = true }
+gnom3d-mvr = { workspace = true }
 gnom3d-renderer = { workspace = true }
 glam = { workspace = true }
 serde = { workspace = true }

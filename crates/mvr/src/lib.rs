@@ -333,6 +333,40 @@ pub fn parse_general_scene_description(xml: &str) -> Result<MvrScene, String> {
     Ok(out)
 }
 
+/// Reads an `.mvr` and returns the commands that add it to a show: first the fixture types of its
+/// embedded `.gdtf` files, then the objects. A `GDTFSpec` that is neither embedded nor a type
+/// GNOM3D knows (`<type id>.gdtf`, as `export_mvr` writes) is skipped with a warning.
+pub fn import_commands(bytes: &[u8]) -> Result<(Vec<Command>, Vec<String>), String> {
+    let mvr = import_mvr(bytes)?;
+    let mut commands = Vec::new();
+    let mut warnings = Vec::new();
+    let mut embedded = std::collections::BTreeMap::new();
+    for g in &mvr.gdtf_files {
+        match gnom3d_gdtf::import_command(&g.bytes) {
+            Ok((cmd, id, w)) => {
+                // Registered now so `to_commands` can resolve modes; the command embeds it in the show.
+                if let Command::SetFixtureType { fixture_type: Some(t), .. } = &cmd {
+                    gnom3d_core::fixtures::register((**t).clone())?;
+                }
+                warnings.extend(w.into_iter().map(|w| format!("{}: {w}", g.name)));
+                embedded.insert(g.name.clone(), id);
+                commands.push(cmd);
+            }
+            Err(e) => warnings.push(format!("{}: GDTF no válido: {e}", g.name)),
+        }
+    }
+    let type_for = |spec: &str| {
+        embedded.get(spec).cloned().or_else(|| {
+            let id = spec.strip_suffix(".gdtf").unwrap_or(spec);
+            gnom3d_core::fixtures::find(id).map(|t| t.id.clone())
+        })
+    };
+    let (objects, w) = to_commands(&mvr, type_for);
+    commands.extend(objects);
+    warnings.extend(w);
+    Ok((commands, warnings))
+}
+
 /// Converts an [`MvrScene`] into [`Command::Insert`] commands for a GNOM3D `Document`.
 ///
 /// `type_for` maps an MVR `GDTFSpec` string (e.g. `"generic.spot.gdtf"`) to a GNOM3D

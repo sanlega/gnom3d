@@ -36,6 +36,7 @@ Nombres `area_accion` (los clientes rechazan puntos). Todas devuelven `structure
 | camera.create | `camera_create` (cámara persistente en la escena) |
 | scene.align / distribute / create_array | `scene_arrange` (align, distribute), `scene_array` (lineal o circular) |
 | import de modelos | `scene_import_model` (`.glb` dentro de la raíz; geometría embebida y validada) |
+| MVR | `scene_import_mvr`, `project_export_mvr` (`.mvr` dentro de la raíz; sobrescribir pide `confirm:true`) |
 | fixture.import_gdtf | `fixture_type_import_gdtf` (`.gdtf` dentro de la raíz; devuelve `type_id` y lo no simulado) |
 
 **No implementadas todavía** (ver ROADMAP.md): project.list/snapshot/restore/export/get_statistics,

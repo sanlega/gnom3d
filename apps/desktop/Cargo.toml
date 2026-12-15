@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 gnom3d-core = { workspace = true }
 gnom3d-gdtf = { workspace = true }
+gnom3d-mvr = { workspace = true }
 gnom3d-renderer = { workspace = true }
 gnom3d-mcp = { workspace = true }
 gnom3d-artnet = { workspace = true }

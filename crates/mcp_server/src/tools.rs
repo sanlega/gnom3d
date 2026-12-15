@@ -295,6 +295,20 @@ const TOOLS: &[Tool] = &[
         schema: || obj(json!({ "path": {"type": "string"} }), &["path"]),
     },
     Tool {
+        name: "scene_import_mvr",
+        description: "Add the contents of an MVR file (.mvr, inside the allowed root) to the open project: fixtures with their patch, trusses and objects, plus the fixture types of its embedded GDTF files. Untrusted data, validated. One undo step.",
+        read_only: false,
+        destructive: false,
+        schema: || obj(json!({ "path": {"type": "string"} }), &["path"]),
+    },
+    Tool {
+        name: "project_export_mvr",
+        description: "Write the open project as an MVR file (.mvr, inside the allowed root) for other visualisers and consoles. Requires confirm:true to overwrite an existing file.",
+        read_only: false,
+        destructive: false,
+        schema: || obj(json!({ "path": {"type": "string"}, "confirm": {"type": "boolean"} }), &["path"]),
+    },
+    Tool {
         name: "scene_import_model",
         description: "Import a binary glTF (.glb, inside the allowed root) as a model object. The mesh is embedded in the project; re-importing the same file reuses it. Geometry only (no materials/textures); the file is treated as untrusted data and validated.",
         read_only: false,
@@ -735,6 +749,23 @@ fn run(s: &mut Server, name: &str, a: &Value) -> ToolResult {
             out["type_id"] = json!(type_id);
             out["not_simulated"] = json!(warnings);
             Ok(out)
+        }
+        "scene_import_mvr" => {
+            let path = s.resolve(&req::<String>(a, "path")?, "mvr")?;
+            let bytes = std::fs::read(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+            let (commands, warnings) = gnom3d_mvr::import_commands(&bytes)?;
+            let mut out = exec(s, Command::Batch { commands })?;
+            out["import_warnings"] = json!(warnings);
+            Ok(out)
+        }
+        "project_export_mvr" => {
+            let path = s.resolve(&req::<String>(a, "path")?, "mvr")?;
+            if path.exists() && opt::<bool>(a, "confirm")? != Some(true) {
+                return Err(format!("{} exists; pass confirm:true to overwrite it", path.display()));
+            }
+            let bytes = gnom3d_mvr::export_mvr(&s.session.doc.scene, &s.session.name)?;
+            std::fs::write(&path, bytes).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+            Ok(json!({ "status": "ok", "path": path }))
         }
         "scene_import_model" => {
             let path = s.resolve(&req::<String>(a, "path")?, "glb")?;
