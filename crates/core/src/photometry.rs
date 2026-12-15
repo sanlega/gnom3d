@@ -42,17 +42,36 @@ pub fn shaped_intensity(angle_rad: f32, beam_half_rad: f32, profile: Option<&[f3
 
 /// `peak_candela` for a beam of the given shape: the same lumens spread by the measured profile.
 pub fn peak_candela_shaped(flux_lm: f32, beam_angle_deg: f32, profile: Option<&[f32]>) -> f32 {
+    let integral = match profile {
+        // Every fixture asks every frame, mostly with a handful of zooms: remember the analytic integral.
+        None => INTEGRALS.with(|c| {
+            let mut c = c.borrow_mut();
+            if c.len() > 4096 {
+                c.clear();
+            }
+            *c.entry(beam_angle_deg.to_bits()).or_insert_with(|| beam_integral(beam_angle_deg, None))
+        }),
+        Some(_) => beam_integral(beam_angle_deg, profile),
+    };
+    if integral <= 0.0 { 0.0 } else { flux_lm / (std::f32::consts::TAU * integral) }
+}
+
+thread_local! {
+    static INTEGRALS: std::cell::RefCell<std::collections::HashMap<u32, f32>> = Default::default();
+}
+
+/// ∫ I(θ)/I0 · sin θ dθ over the beam, so that lumens = 2π · I0 · this.
+fn beam_integral(beam_angle_deg: f32, profile: Option<&[f32]>) -> f32 {
     let b = (beam_angle_deg / 2.0).to_radians();
     let max = (b * CUTOFF_TO_BEAM).min(std::f32::consts::PI);
     let n = 512;
     let d = max / n as f32;
-    let integral: f32 = (0..n)
+    (0..n)
         .map(|i| {
             let t = (i as f32 + 0.5) * d;
             shaped_intensity(t, b, profile) * t.sin() * d
         })
-        .sum();
-    if integral <= 0.0 { 0.0 } else { flux_lm / (std::f32::consts::TAU * integral) }
+        .sum()
 }
 
 /// Approximate linear-sRGB colour of a black body, normalised to unit luminance.
@@ -279,6 +298,14 @@ mod tests {
         let at = |d: f32| illuminance(&e, beam - Vec3::Y * d, Vec3::Y);
         let ratio = at(4.0) / at(8.0);
         assert!((ratio - 4.0).abs() < 1e-3, "ratio {ratio}");
+    }
+
+    #[test]
+    fn cached_peak_matches_a_fresh_integral() {
+        for beam in [4.0, 25.0, 25.0, 60.0] {
+            let fresh = 1000.0 / (std::f32::consts::TAU * beam_integral(beam, None));
+            assert_eq!(peak_candela(1000.0, beam), fresh);
+        }
     }
 
     #[test]
