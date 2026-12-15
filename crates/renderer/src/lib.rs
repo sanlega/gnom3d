@@ -1,8 +1,9 @@
 //! GNOM3D Engine. Renders a `gnom3d_core::Scene` into an offscreen sRGB texture:
 //!
-//! 1. forward HDR pass (instanced primitives, every luminaire evaluated per pixel),
-//! 2. volumetric single-scattering pass (analytic cone segments, additive),
-//! 3. exposure + ACES tone mapping.
+//! 1. shadow pass: one depth map per luminaire (up to `MAX_SHADOWED_LIGHTS`),
+//! 2. forward HDR pass (instanced primitives, every luminaire evaluated per pixel, shadowed),
+//! 3. volumetric single-scattering pass (analytic cone segments, shadowed per sample, additive),
+//! 4. exposure + ACES tone mapping.
 //!
 //! The same code path serves the desktop viewport (shared egui device), headless captures for
 //! MCP/CLI and the benchmarks.
@@ -23,6 +24,10 @@ pub use wgpu;
 const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 pub const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+// shortcut: lights after the first 48 in scene order are unshadowed; pick the most visible ones if shows outgrow it.
+const MAX_SHADOWED_LIGHTS: usize = 48;
+/// Dynamic-offset stride for the per-light shadow matrix (uniform alignment).
+const SHADOW_STRIDE: u64 = 256;
 
 /// Graphics profiles. Each trades resolution and volumetric sampling for speed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,6 +51,16 @@ impl Quality {
             Quality::Low => 0.75,
             Quality::Medium | Quality::High => 1.0,
             Quality::Ultra => 1.5,
+        }
+    }
+    /// Shadow map resolution per luminaire.
+    pub fn shadow_size(self) -> u32 {
+        match self {
+            Quality::UltraLow => 256,
+            Quality::Low => 384,
+            Quality::Medium => 512,
+            Quality::High => 768,
+            Quality::Ultra => 1024,
         }
     }
     /// Samples per beam segment in the volumetric pass.
@@ -146,6 +161,13 @@ struct Instance {
     material: [f32; 4],
 }
 
+struct Shadows {
+    size: u32,
+    layers: u32,
+    array_view: wgpu::TextureView,
+    layer_views: Vec<wgpu::TextureView>,
+}
+
 struct Targets {
     size: (u32, u32),
     hdr_view: wgpu::TextureView,
@@ -162,6 +184,13 @@ pub struct Renderer {
     scene_pipeline: wgpu::RenderPipeline,
     volume_pipeline: wgpu::RenderPipeline,
     tonemap_pipeline: wgpu::RenderPipeline,
+    shadow_pipeline: wgpu::RenderPipeline,
+    shadow_uniform: wgpu::Buffer,
+    shadow_group: wgpu::BindGroup,
+    shadow_mats_buf: wgpu::Buffer,
+    shadow_sampler: wgpu::Sampler,
+    shadows: Shadows,
+    shadow_count: u32,
     globals_buf: wgpu::Buffer,
     lights_buf: wgpu::Buffer,
     lights_cap: usize,
@@ -216,6 +245,10 @@ impl Renderer {
         let scene_sm = module("scene.wgsl", include_str!("../../../shaders/scene.wgsl"));
         let volume_sm = module("volume.wgsl", include_str!("../../../shaders/volume.wgsl"));
         let tonemap_sm = module("tonemap.wgsl", include_str!("../../../shaders/tonemap.wgsl"));
+        let shadow_sm = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("shadow.wgsl"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("../../../shaders/shadow.wgsl").into()),
+        });
 
         let vf = wgpu::ShaderStages::VERTEX_FRAGMENT;
         let group0_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -241,7 +274,46 @@ impl Renderer {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: vf,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
             ],
+        });
+        let shadow_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("shadow matrix"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: true,
+                    min_binding_size: wgpu::BufferSize::new(64),
+                },
+                count: None,
+            }],
         });
         let tex_layout = |label: &str, sample_type| {
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -263,6 +335,7 @@ impl Renderer {
         let scene_layout = layout(&[Some(&group0_layout)]);
         let volume_layout = layout(&[Some(&group0_layout), Some(&depth_layout)]);
         let tonemap_layout = layout(&[Some(&group0_layout), Some(&hdr_layout)]);
+        let shadow_pipeline_layout = layout(&[Some(&shadow_layout)]);
 
         let vertex_layouts = [
             Some(wgpu::VertexBufferLayout {
@@ -303,6 +376,61 @@ impl Renderer {
             multiview_mask: None,
             cache: None,
         });
+        let shadow_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("shadow"),
+            layout: Some(&shadow_pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shadow_sm,
+                entry_point: Some("vs_shadow"),
+                compilation_options: Default::default(),
+                buffers: &vertex_layouts,
+            },
+            // Thin parts (truss tubes, decks seen edge-on) must cast from both sides.
+            primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: Default::default(),
+                bias: wgpu::DepthBiasState { constant: 2, slope_scale: 2.0, clamp: 0.0 },
+            }),
+            multisample: Default::default(),
+            fragment: None,
+            multiview_mask: None,
+            cache: None,
+        });
+        let shadow_uniform = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("shadow matrices (uniform)"),
+            size: SHADOW_STRIDE * MAX_SHADOWED_LIGHTS as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let shadow_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("shadow matrix"),
+            layout: &shadow_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: &shadow_uniform,
+                    offset: 0,
+                    size: wgpu::BufferSize::new(64),
+                }),
+            }],
+        });
+        let shadow_mats_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("shadow matrices (storage)"),
+            size: 64 * MAX_SHADOWED_LIGHTS as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("shadow"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            compare: Some(wgpu::CompareFunction::LessEqual),
+            ..Default::default()
+        });
+        let shadows = Self::shadow_maps(&device, 1, 1);
         let fullscreen = |label, layout: &wgpu::PipelineLayout, sm: &wgpu::ShaderModule, entry, format: wgpu::TextureFormat, blend| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
@@ -345,7 +473,8 @@ impl Renderer {
         });
         let lights_cap = 64;
         let lights_buf = Self::storage(&device, lights_cap);
-        let group0 = Self::make_group0(&device, &group0_layout, &globals_buf, &lights_buf);
+        let group0 =
+            Self::make_group0(&device, &group0_layout, &globals_buf, &lights_buf, &shadows.array_view, &shadow_sampler, &shadow_mats_buf);
         let instance_cap = 1024;
         let instance_buf = Self::instance_buffer(&device, instance_cap);
         let meshes = [mesh::GpuMesh::new(&device, &mesh::cube()), mesh::GpuMesh::new(&device, &mesh::cylinder(24))];
@@ -356,6 +485,13 @@ impl Renderer {
             scene_pipeline,
             volume_pipeline,
             tonemap_pipeline,
+            shadow_pipeline,
+            shadow_uniform,
+            shadow_group,
+            shadow_mats_buf,
+            shadow_sampler,
+            shadows,
+            shadow_count: 0,
             globals_buf,
             lights_buf,
             lights_cap,
@@ -402,6 +538,9 @@ impl Renderer {
         layout: &wgpu::BindGroupLayout,
         globals: &wgpu::Buffer,
         lights: &wgpu::Buffer,
+        shadow_maps: &wgpu::TextureView,
+        shadow_sampler: &wgpu::Sampler,
+        shadow_mats: &wgpu::Buffer,
     ) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("group0"),
@@ -409,8 +548,58 @@ impl Renderer {
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: globals.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 1, resource: lights.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(shadow_maps) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(shadow_sampler) },
+                wgpu::BindGroupEntry { binding: 4, resource: shadow_mats.as_entire_binding() },
             ],
         })
+    }
+
+    fn rebuild_group0(&mut self) {
+        self.group0 = Self::make_group0(
+            &self.device,
+            &self.group0_layout,
+            &self.globals_buf,
+            &self.lights_buf,
+            &self.shadows.array_view,
+            &self.shadow_sampler,
+            &self.shadow_mats_buf,
+        );
+    }
+
+    fn shadow_maps(device: &wgpu::Device, size: u32, layers: u32) -> Shadows {
+        let tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("shadow maps"),
+            size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: layers },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: DEPTH_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let array_view =
+            tex.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
+        let layer_views = (0..layers)
+            .map(|i| {
+                tex.create_view(&wgpu::TextureViewDescriptor {
+                    dimension: Some(wgpu::TextureViewDimension::D2),
+                    base_array_layer: i,
+                    array_layer_count: Some(1),
+                    ..Default::default()
+                })
+            })
+            .collect();
+        Shadows { size, layers, array_view, layer_views }
+    }
+
+    /// View-projection of a luminaire's shadow map: a square frustum covering its whole cone.
+    fn light_view_proj(l: &GpuLight) -> Mat4 {
+        let (pos, dir) = (Vec3::from_slice(&l.pos[..3]), Vec3::from_slice(&l.dir[..3]));
+        let cutoff_deg = l.dir[3].clamp(-1.0, 1.0).acos().to_degrees();
+        // 8 % margin so PCF at the cone edge never samples outside the map.
+        let fov = (2.0 * cutoff_deg * 1.08).clamp(1.0, 170.0);
+        Camera { eye: pos, target: pos + dir, fov_y_deg: fov, ortho_height: None }.view_proj(1.0)
     }
 
     pub fn device(&self) -> &wgpu::Device {
@@ -552,7 +741,24 @@ impl Renderer {
         if self.lights.len() > self.lights_cap {
             self.lights_cap = self.lights.len().next_power_of_two();
             self.lights_buf = Self::storage(&self.device, self.lights_cap);
-            self.group0 = Self::make_group0(&self.device, &self.group0_layout, &self.globals_buf, &self.lights_buf);
+            self.rebuild_group0();
+        }
+        self.shadow_count = (self.beam_lights as usize).min(MAX_SHADOWED_LIGHTS) as u32;
+        let size = opts.quality.shadow_size();
+        if self.shadows.size != size || self.shadows.layers < self.shadow_count {
+            let layers = self.shadow_count.max(self.shadows.layers).next_power_of_two().min(MAX_SHADOWED_LIGHTS as u32);
+            self.shadows = Self::shadow_maps(&self.device, size, layers.max(1));
+            self.rebuild_group0();
+        }
+        let shadow_mats: Vec<Mat4> = self.lights[..self.shadow_count as usize].iter().map(Self::light_view_proj).collect();
+        if !shadow_mats.is_empty() {
+            self.queue.write_buffer(&self.shadow_mats_buf, 0, bytemuck::cast_slice(&shadow_mats));
+            let mut padded = vec![0u8; SHADOW_STRIDE as usize * shadow_mats.len()];
+            for (i, m) in shadow_mats.iter().enumerate() {
+                let at = i * SHADOW_STRIDE as usize;
+                padded[at..at + 64].copy_from_slice(bytemuck::bytes_of(m));
+            }
+            self.queue.write_buffer(&self.shadow_uniform, 0, &padded);
         }
         self.queue.write_buffer(&self.instance_buf, 0, bytemuck::cast_slice(&self.instances));
         if !self.lights.is_empty() {
@@ -564,7 +770,7 @@ impl Renderer {
             inv_view_proj: vp.inverse().to_cols_array_2d(),
             cam_pos: camera.eye.extend(1.0).to_array(),
             viewport: [w as f32, h as f32, 1.0 / w as f32, 1.0 / h as f32],
-            atmos: [scene.atmosphere.density, scene.atmosphere.anisotropy, 1.0, 0.0],
+            atmos: [scene.atmosphere.density, scene.atmosphere.anisotropy, 1.0, self.shadow_count as f32],
             params: [opts.ambient_lux, opts.exposure, opts.quality.volume_samples() as f32, opts.frame as f32],
             counts: [self.lights.len() as u32, opts.grid as u32, self.beam_lights, camera.ortho_height.is_some() as u32],
         };
@@ -572,6 +778,36 @@ impl Renderer {
 
         let targets = self.targets.as_ref().expect("targets created above");
         let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame") });
+        let builtin_end = self.model_batches.first().map_or(self.instances.len() as u32, |(_, r)| r.start);
+        let draws: Vec<(&mesh::GpuMesh, std::ops::Range<u32>)> = self
+            .meshes
+            .iter()
+            .zip([0..self.cube_count, self.cube_count..builtin_end])
+            .chain(self.model_batches.iter().map(|(a, r)| (&self.model_meshes[a], r.clone())))
+            .filter(|(_, r)| !r.is_empty())
+            .collect();
+        for i in 0..self.shadow_count as usize {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("shadow"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.shadows.layer_views[i],
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.shadow_pipeline);
+            pass.set_bind_group(0, &self.shadow_group, &[(i as u64 * SHADOW_STRIDE) as u32]);
+            pass.set_vertex_buffer(1, self.instance_buf.slice(..));
+            for (m, range) in &draws {
+                pass.set_vertex_buffer(0, m.vertices.slice(..));
+                pass.set_index_buffer(m.indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..m.index_count, 0, range.clone());
+            }
+        }
         let mut stats = FrameStats {
             fixtures: scene.fixtures().count() as u32,
             active_lights: self.beam_lights,
@@ -604,13 +840,7 @@ impl Renderer {
             pass.set_pipeline(&self.scene_pipeline);
             pass.set_bind_group(0, &self.group0, &[]);
             pass.set_vertex_buffer(1, self.instance_buf.slice(..));
-            let builtin_end = self.model_batches.first().map_or(self.instances.len() as u32, |(_, r)| r.start);
-            let builtin = self.meshes.iter().zip([0..self.cube_count, self.cube_count..builtin_end]);
-            let models = self.model_batches.iter().map(|(a, r)| (&self.model_meshes[a], r.clone()));
-            for (m, range) in builtin.chain(models) {
-                if range.is_empty() {
-                    continue;
-                }
+            for (m, range) in draws.iter().cloned() {
                 pass.set_vertex_buffer(0, m.vertices.slice(..));
                 pass.set_index_buffer(m.indices.slice(..), wgpu::IndexFormat::Uint32);
                 stats.triangles += (m.index_count / 3) as u64 * range.len() as u64;
@@ -780,6 +1010,39 @@ mod tests {
         scene.atmosphere.density = 0.0;
         let clear = shot(&mut r, &scene, 500.0);
         assert!(far > clear + 1.0, "haze must add scattered light in orthographic views: {far} vs {clear}");
+    }
+
+    #[test]
+    fn objects_cast_shadows_on_surfaces_and_beams() {
+        let mut r = match Renderer::headless() {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("SKIPPED: {e}");
+                return;
+            }
+        };
+        use gnom3d_core::{Command, Document, Fixture, FixtureState, ObjectKind, SceneObject, Transform};
+        let mut doc = Document::default();
+        let state = FixtureState { dimmer: 1.0, zoom_deg: 30.0, ..Default::default() };
+        let spot = ObjectKind::Fixture(Fixture { type_id: "generic.spot".into(), mode: 0, patch: None, state });
+        let hung = Transform { position: glam::Vec3::new(0.0, 8.0, 0.0), rotation_deg: glam::Vec3::new(180.0, 0.0, 0.0) };
+        doc.execute(Command::Insert { object: SceneObject::new("spot", hung, spot), index: None }).unwrap();
+        doc.scene.atmosphere.density = 0.03;
+        // Front orthographic view; the image centre is the beam at 1.5 m, below where the block goes.
+        let target = glam::Vec3::new(0.0, 1.5, 0.0);
+        let cam = Camera { eye: target + glam::Vec3::Z * 50.0, target, fov_y_deg: 45.0, ortho_height: Some(6.0) };
+        let opts = RenderOptions { width: 64, height: 64, ambient_lux: 0.0, grid: false, ..Default::default() };
+        let centre = |r: &mut Renderer, scene: &Scene| {
+            let img = r.capture(scene, &cam, &opts).unwrap().0;
+            img.get_pixel(32, 32).0[..3].iter().map(|&c| c as f32).sum::<f32>()
+        };
+        let open = centre(&mut r, &doc.scene);
+        let block = ObjectKind::Block { size: glam::Vec3::new(2.0, 0.3, 2.0), color: [0.5; 3] };
+        doc.execute(Command::Insert { object: SceneObject::new("b", Transform::at(glam::Vec3::new(0.0, 3.5, 0.0)), block), index: None })
+            .unwrap();
+        let shaded = centre(&mut r, &doc.scene);
+        // The view ray still crosses the unshadowed outer parts of the cone in front of and behind the block shadow.
+        assert!(open > 30.0 && shaded < open * 0.5, "the block must cut the beam below it: {open} -> {shaded}");
     }
 
     #[test]

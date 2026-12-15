@@ -110,7 +110,7 @@ fn fs_volume(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
             let dist = sqrt(dist2);
             let l = v / dist;
             sum += profile(dot(l, a), light.cone.x) / dist2 * henyey_greenstein(dot(l, -d), g.atmos.y)
-                * exp(-view_sigma * t - sigma * dist);
+                * exp(-view_sigma * t - sigma * dist) * shadow(i, o + d * t);
         }
         acc += light.color.rgb * (sum * dt);
     }

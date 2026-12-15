@@ -83,7 +83,12 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         if ndl <= 0.0 {
             continue;
         }
-        let lux = light.color.rgb * profile(cos_a, light.cone.x) * ndl / d2;
+        // Normal offset keeps a surface from shadowing itself at grazing angles.
+        let lit = shadow(i, in.world + n * 0.03);
+        if lit <= 0.0 {
+            continue;
+        }
+        let lux = light.color.rgb * profile(cos_a, light.cone.x) * ndl / d2 * lit;
         let h = normalize(l + v);
         let spec = spec_k * pow(max(dot(n, h), 0.0), shininess) * (shininess + 8.0) / (8.0 * PI);
         radiance += lux * (albedo / PI + spec);
