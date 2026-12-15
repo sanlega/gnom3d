@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 use crate::command::CommandError;
-use crate::fixtures::{self, Attribute, ColorSystem, FixtureType};
+use crate::fixtures::{self, Attribute, ColorSlot, ColorSystem, FixtureType};
+use crate::photometry;
 use crate::scene::{Fixture, FixtureState, ObjectId, Scene};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -143,7 +144,32 @@ fn prism_raw(s: &FixtureState) -> f32 {
     }
 }
 
-fn attr_to_normalized(t: &FixtureType, s: &FixtureState, attr: Attribute, white: f32) -> f32 {
+/// Passive linear-sRGB filter tint for full CTO (~3200 K warm white from open white),
+/// preserving the 3200 K chromaticity of `photometry::cct_to_rgb` inside `0..=1`.
+fn cto_warm_tint() -> [f32; 3] {
+    let c = photometry::cct_to_rgb(3200.0);
+    let peak = c[0].max(c[1]).max(c[2]).max(1e-6);
+    [c[0] / peak, c[1] / peak, c[2] / peak]
+}
+
+// shortcut: discrete slot lookup only (no split-colour half-steps or continuous wheel rotation).
+fn wheel_color(slots: &[ColorSlot], dmx: u8) -> [f32; 3] {
+    slots.iter().rfind(|s| s.start_dmx <= dmx).map_or([1.0; 3], |s| s.color)
+}
+
+fn wheel_dmx_for_color(slots: &[ColorSlot], rgb: [f32; 3]) -> f32 {
+    let Some((idx, slot)) = slots.iter().enumerate().min_by(|(_, a), (_, b)| {
+        let dist = |c: [f32; 3]| (0..3).map(|k| (c[k] - rgb[k]).powi(2)).sum::<f32>();
+        dist(a.color).total_cmp(&dist(b.color))
+    }) else {
+        return 0.0;
+    };
+    let end = slots.get(idx + 1).map_or(255u8, |next| next.start_dmx.saturating_sub(1));
+    let mid = (slot.start_dmx as u16 + end.max(slot.start_dmx) as u16) / 2;
+    mid as f32 / 255.0
+}
+
+fn attr_to_normalized(t: &FixtureType, s: &FixtureState, attr: &Attribute, white: f32) -> f32 {
     let lerp_inv = |v: f32, (lo, hi): (f32, f32)| if hi > lo { (v - lo) / (hi - lo) } else { 0.0 };
     match attr {
         Attribute::Pan => lerp_inv(s.pan_deg, (-t.pan_range_deg / 2.0, t.pan_range_deg / 2.0)),
@@ -159,6 +185,11 @@ fn attr_to_normalized(t: &FixtureType, s: &FixtureState, attr: Attribute, white:
         Attribute::Green => s.color[1] - white,
         Attribute::Blue => s.color[2] - white,
         Attribute::White => white,
+        Attribute::Cyan => 1.0 - s.color[0],
+        Attribute::Magenta => 1.0 - s.color[1],
+        Attribute::Yellow => 1.0 - s.color[2],
+        Attribute::Cto => 0.0,
+        Attribute::ColorWheel { slots } => wheel_dmx_for_color(slots, s.color),
         Attribute::Zoom => lerp_inv(s.zoom_deg, t.beam_angle_deg),
         Attribute::Other => 0.0,
     }
@@ -177,7 +208,7 @@ pub fn encode(scene: &Scene) -> Universes {
         let uni = out.entry(p.universe).or_insert([0; 512]);
         let mut ch = (p.address - 1) as usize;
         for c in &mode.channels {
-            let v = quantize(attr_to_normalized(t, &f.state, c.attribute, white), c.fine);
+            let v = quantize(attr_to_normalized(t, &f.state, &c.attribute, white), c.fine);
             if ch < 512 {
                 uni[ch] = (v >> 8) as u8;
             }
@@ -197,14 +228,20 @@ pub fn decode_into(scene: &mut Scene, universes: &Universes) {
         let (Some(p), Some(t)) = (f.patch, fixtures::find(&f.type_id)) else { continue };
         let (Some(uni), Some(mode)) = (universes.get(&p.universe), t.mode(f.mode)) else { continue };
         let mut ch = (p.address - 1) as usize;
-        let mut white = 0.0;
+        let mut has_rgb = false;
+        let mut rgb = [0.0f32; 3];
+        let mut white = 0.0f32;
+        let mut has_sub = false;
+        let mut cmy = [0.0f32; 3];
+        let mut cto = 0.0f32;
+        let mut wheel_tint = [1.0f32; 3];
         let s = &mut f.state;
         for c in &mode.channels {
             let hi = uni.get(ch).copied().unwrap_or(0) as u16;
             let lo = if c.fine { uni.get(ch + 1).copied().unwrap_or(0) as u16 } else { 0 };
             let n = normalized(hi << 8 | lo, c.fine);
             let lerp = |(a, b): (f32, f32)| a + (b - a) * n;
-            match c.attribute {
+            match &c.attribute {
                 Attribute::Pan => s.pan_deg = lerp((-t.pan_range_deg / 2.0, t.pan_range_deg / 2.0)),
                 Attribute::Tilt => s.tilt_deg = lerp((-t.tilt_range_deg / 2.0, t.tilt_range_deg / 2.0)),
                 Attribute::Dimmer => s.dimmer = n,
@@ -225,17 +262,68 @@ pub fn decode_into(scene: &mut Scene, universes: &Universes) {
                     s.prism = v >= 64.0;
                     s.prism_rpm = if v >= 128.0 { (v - 128.0) / 127.0 * fixtures::MAX_PRISM_RPM } else { 0.0 };
                 }
-                Attribute::Red => s.color[0] = n,
-                Attribute::Green => s.color[1] = n,
-                Attribute::Blue => s.color[2] = n,
-                Attribute::White => white = n,
+                Attribute::Red => {
+                    has_rgb = true;
+                    rgb[0] = n;
+                }
+                Attribute::Green => {
+                    has_rgb = true;
+                    rgb[1] = n;
+                }
+                Attribute::Blue => {
+                    has_rgb = true;
+                    rgb[2] = n;
+                }
+                Attribute::White => {
+                    has_rgb = true;
+                    white = n;
+                }
+                Attribute::Cyan => {
+                    has_sub = true;
+                    cmy[0] = n;
+                }
+                Attribute::Magenta => {
+                    has_sub = true;
+                    cmy[1] = n;
+                }
+                Attribute::Yellow => {
+                    has_sub = true;
+                    cmy[2] = n;
+                }
+                Attribute::Cto => {
+                    has_sub = true;
+                    cto = n;
+                }
+                Attribute::ColorWheel { slots } => {
+                    has_sub = true;
+                    let slot = wheel_color(slots, hi as u8);
+                    for k in 0..3 {
+                        wheel_tint[k] *= slot[k];
+                    }
+                }
                 Attribute::Zoom => s.zoom_deg = lerp(t.beam_angle_deg),
                 Attribute::Other => {}
             }
             ch += if c.fine { 2 } else { 1 };
         }
-        for c in &mut s.color {
-            *c = (*c + white).min(1.0);
+        if has_rgb || has_sub {
+            let mut color =
+                if has_rgb { [(rgb[0] + white).min(1.0), (rgb[1] + white).min(1.0), (rgb[2] + white).min(1.0)] } else { [1.0; 3] };
+            if has_sub {
+                for k in 0..3 {
+                    color[k] *= 1.0 - cmy[k];
+                }
+                if cto > 0.0 {
+                    let warm = cto_warm_tint();
+                    for k in 0..3 {
+                        color[k] *= 1.0 + (warm[k] - 1.0) * cto;
+                    }
+                }
+                for k in 0..3 {
+                    color[k] *= wheel_tint[k];
+                }
+            }
+            s.color = color;
         }
         t.clamp_state(s);
     }
@@ -382,5 +470,126 @@ mod tests {
         let r = back.objects[0].fixture().unwrap().state;
         assert_eq!((r.strobe_hz, r.gobo, r.gobo_rpm, r.prism), (0.0, 0, 0.0, false));
         assert!(r.shutter_open);
+    }
+
+    #[test]
+    fn cmy_subtractive_decoding_and_roundtrip() {
+        let mut s = scene_with(1, "generic.cmy_spot");
+        let id = s.objects[0].id;
+        set_patch(&mut s, &[(id, DmxAddress { universe: 1, address: 1 })]);
+        // Standard 11ch: pan(2) tilt(2) dimmer(5) shutter(6) C(7) M(8) Y(9) CTO(10) zoom(11)
+        let mut u = [0u8; 512];
+        u[4] = 255; // dimmer
+        u[5] = 255; // shutter open
+        let decode_cmy = |s: &mut Scene, u: &mut [u8; 512], c: u8, m: u8, y: u8| {
+            u[6] = c;
+            u[7] = m;
+            u[8] = y;
+            u[9] = 0; // CTO off
+            let mut unis = Universes::new();
+            unis.insert(1, *u);
+            decode_into(s, &unis);
+            s.objects[0].fixture().unwrap().state.color
+        };
+        assert_eq!(decode_cmy(&mut s, &mut u, 0, 0, 0), [1.0, 1.0, 1.0], "CMY at 0 is white");
+        assert_eq!(decode_cmy(&mut s, &mut u, 255, 0, 0), [0.0, 1.0, 1.0], "full cyan removes red");
+        assert_eq!(decode_cmy(&mut s, &mut u, 0, 255, 0), [1.0, 0.0, 1.0], "full magenta removes green");
+        assert_eq!(decode_cmy(&mut s, &mut u, 0, 0, 255), [1.0, 1.0, 0.0], "full yellow removes blue");
+        assert_eq!(decode_cmy(&mut s, &mut u, 0, 255, 255), [1.0, 0.0, 0.0], "magenta + yellow = red");
+        // Repeated decoding of the same frame must be idempotent.
+        let half_cyan = decode_cmy(&mut s, &mut u, 128, 0, 0);
+        let half_cyan_again = decode_cmy(&mut s, &mut u, 128, 0, 0);
+        assert_eq!(half_cyan, half_cyan_again);
+        assert!((half_cyan[0] - (1.0 - 128.0 / 255.0)).abs() < 1e-4);
+
+        // Encode -> decode roundtrip preserves state colour.
+        if let ObjectKind::Fixture(f) = &mut s.objects[0].kind {
+            f.state.color = [0.2, 0.7, 0.4];
+        }
+        let dmx = encode(&s);
+        let mut back = s.clone();
+        if let ObjectKind::Fixture(f) = &mut back.objects[0].kind {
+            f.state = FixtureState::default();
+        }
+        decode_into(&mut back, &dmx);
+        let got = back.objects[0].fixture().unwrap().state.color;
+        for k in 0..3 {
+            assert!((got[k] - [0.2, 0.7, 0.4][k]).abs() < 0.005, "got {got:?}");
+        }
+    }
+
+    #[test]
+    fn cto_warms_white_and_composes_with_cmy() {
+        let mut s = scene_with(1, "generic.cmy_spot");
+        let id = s.objects[0].id;
+        set_patch(&mut s, &[(id, DmxAddress { universe: 1, address: 1 })]);
+        let mut u = [0u8; 512];
+        u[4] = 255;
+        u[5] = 255;
+        let run = |s: &mut Scene, u: &mut [u8; 512], c: u8, cto: u8| {
+            u[6] = c;
+            u[7] = 0;
+            u[8] = 0;
+            u[9] = cto;
+            let mut unis = Universes::new();
+            unis.insert(1, *u);
+            decode_into(s, &unis);
+            s.objects[0].fixture().unwrap().state.color
+        };
+        let open = run(&mut s, &mut u, 0, 0);
+        let half = run(&mut s, &mut u, 0, 128);
+        let full = run(&mut s, &mut u, 0, 255);
+        assert_eq!(open, [1.0, 1.0, 1.0]);
+        assert!((full[0] - 1.0).abs() < 1e-4, "full CTO keeps red at 1: {full:?}");
+        assert!(full[1] < 0.7 && full[2] < full[1] && full[2] > 0.0, "full CTO is ~3200 K warm tint: {full:?}");
+        // Half CTO sits linearly halfway between open white and full CTO.
+        let t = 128.0 / 255.0;
+        for k in 0..3 {
+            let expected = 1.0 + (full[k] - 1.0) * t;
+            assert!((half[k] - expected).abs() < 1e-4, "channel {k}: {} vs {expected}", half[k]);
+        }
+        // CMY + CTO multiply together.
+        let both = run(&mut s, &mut u, 128, 255);
+        assert!((both[0] - (1.0 - t) * full[0]).abs() < 1e-4);
+        assert!((both[1] - full[1]).abs() < 1e-4);
+        assert!((both[2] - full[2]).abs() < 1e-4);
+    }
+
+    #[test]
+    fn color_wheel_selects_slot_and_roundtrips() {
+        let mut s = scene_with(1, "generic.wheel_spot");
+        let id = s.objects[0].id;
+        set_patch(&mut s, &[(id, DmxAddress { universe: 1, address: 1 })]);
+        // Standard 8ch: pan(2) tilt(2) dimmer(5) shutter(6) color_wheel(7) zoom(8)
+        let mut u = [0u8; 512];
+        u[4] = 255;
+        u[5] = 255;
+        let run = |s: &mut Scene, u: &mut [u8; 512], v: u8| {
+            u[6] = v;
+            let mut unis = Universes::new();
+            unis.insert(1, *u);
+            decode_into(s, &unis);
+            s.objects[0].fixture().unwrap().state.color
+        };
+        assert_eq!(run(&mut s, &mut u, 0), [1.0, 1.0, 1.0], "slot 0: open");
+        assert_eq!(run(&mut s, &mut u, 31), [1.0, 1.0, 1.0], "top of slot 0");
+        assert_eq!(run(&mut s, &mut u, 32), [1.0, 0.04, 0.02], "slot 1: red");
+        assert_eq!(run(&mut s, &mut u, 63), [1.0, 0.04, 0.02], "top of slot 1");
+        assert_eq!(run(&mut s, &mut u, 64), [0.04, 1.0, 0.08], "slot 2: green");
+        assert_eq!(run(&mut s, &mut u, 96), [0.03, 0.12, 1.0], "slot 3: blue");
+        assert_eq!(run(&mut s, &mut u, 128), [1.0, 0.45, 0.02], "slot 4: amber");
+        assert_eq!(run(&mut s, &mut u, 255), [1.0, 0.90, 0.02], "last slot: yellow");
+        // Repeated decoding stays identical.
+        assert_eq!(run(&mut s, &mut u, 32), [1.0, 0.04, 0.02]);
+
+        // Encode -> decode picks the matching slot.
+        if let ObjectKind::Fixture(f) = &mut s.objects[0].kind {
+            f.state.color = [1.0, 0.0, 0.0];
+        }
+        let dmx = encode(&s);
+        assert!((32..=63).contains(&dmx[&1][6]), "red encodes into red slot: {}", dmx[&1][6]);
+        let mut back = s.clone();
+        decode_into(&mut back, &dmx);
+        assert_eq!(back.objects[0].fixture().unwrap().state.color, [1.0, 0.04, 0.02]);
     }
 }
