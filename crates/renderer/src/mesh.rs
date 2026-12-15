@@ -26,6 +26,11 @@ impl GpuMesh {
     }
 }
 
+pub fn from_model(m: &gnom3d_core::model::ModelMesh) -> MeshData {
+    let vertices = m.positions.iter().zip(&m.normals).map(|(p, n)| [p[0], p[1], p[2], n[0], n[1], n[2]]).collect();
+    MeshData { vertices, indices: m.indices.clone() }
+}
+
 /// Cube spanning [-0.5, 0.5]³ with flat per-face normals, counter-clockwise front faces.
 pub fn cube() -> MeshData {
     let mut m = MeshData { vertices: Vec::new(), indices: Vec::new() };

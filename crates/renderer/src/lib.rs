@@ -69,7 +69,7 @@ impl Quality {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct RenderOptions {
     /// Output size in pixels (the internal size is scaled by the quality profile).
     pub width: u32,
@@ -80,13 +80,23 @@ pub struct RenderOptions {
     /// Hemispherical work light, in lux.
     pub ambient_lux: f32,
     pub grid: bool,
-    pub selected: Option<ObjectId>,
+    /// Objects drawn with the selection tint.
+    pub selected: Vec<ObjectId>,
     pub frame: u32,
 }
 
 impl Default for RenderOptions {
     fn default() -> Self {
-        Self { width: 1280, height: 720, quality: Quality::Medium, exposure: 0.02, ambient_lux: 3.0, grid: true, selected: None, frame: 0 }
+        Self {
+            width: 1280,
+            height: 720,
+            quality: Quality::Medium,
+            exposure: 0.02,
+            ambient_lux: 3.0,
+            grid: true,
+            selected: Vec::new(),
+            frame: 0,
+        }
     }
 }
 
@@ -165,6 +175,9 @@ pub struct Renderer {
     /// Instances are stored cubes first, then cylinders.
     instances: Vec<Instance>,
     cube_count: u32,
+    /// Imported models: instance range per asset (after cubes and cylinders) and GPU mesh cache.
+    model_batches: Vec<(String, std::ops::Range<u32>)>,
+    model_meshes: std::collections::HashMap<String, mesh::GpuMesh>,
     lights: Vec<GpuLight>,
     pub adapter_info: Option<wgpu::AdapterInfo>,
 }
@@ -352,6 +365,8 @@ impl Renderer {
             parts: Vec::new(),
             instances: Vec::new(),
             cube_count: 0,
+            model_batches: Vec::new(),
+            model_meshes: Default::default(),
             lights: Vec::new(),
             adapter_info: None,
         }
@@ -453,22 +468,42 @@ impl Renderer {
         self.instances.clear();
         self.instances.push(instance(&floor, 3.0, false));
         let mut cylinders = Vec::new();
+        let mut models: std::collections::BTreeMap<&str, Vec<Instance>> = Default::default();
         for o in scene.objects.iter().filter(|o| o.visible) {
             self.parts.clear();
-            geometry::parts(o, &mut self.parts);
-            let selected = Some(o.id) == opts.selected;
+            geometry::parts(scene, o, &mut self.parts);
+            let selected = opts.selected.contains(&o.id);
             for p in &self.parts {
                 let kind = match p.surface {
                     Surface::Matte => 0.0,
                     Surface::Metal => 1.0,
                     Surface::Emissive => 2.0,
                 };
-                let target = if p.primitive == Primitive::Cube { &mut self.instances } else { &mut cylinders };
-                target.push(instance(p, kind, selected));
+                match (p.primitive, &o.kind) {
+                    (Primitive::Cube, _) => self.instances.push(instance(p, kind, selected)),
+                    (Primitive::Cylinder, _) => cylinders.push(instance(p, kind, selected)),
+                    // The part is the bounding box; the mesh is already in object space.
+                    (Primitive::Model, gnom3d_core::ObjectKind::Model { asset, .. }) => {
+                        let whole = Part { matrix: o.transform.matrix(), ..*p };
+                        models.entry(asset).or_default().push(instance(&whole, kind, selected));
+                    }
+                    (Primitive::Model, _) => {}
+                }
             }
         }
         self.cube_count = self.instances.len() as u32;
         self.instances.extend(cylinders);
+        self.model_meshes.retain(|k, _| scene.assets.contains_key(k));
+        self.model_batches.clear();
+        for (asset, list) in models {
+            if !self.model_meshes.contains_key(asset) {
+                let data = mesh::from_model(&scene.assets[asset]);
+                self.model_meshes.insert(asset.to_owned(), mesh::GpuMesh::new(&self.device, &data));
+            }
+            let start = self.instances.len() as u32;
+            self.instances.extend(list);
+            self.model_batches.push((asset.to_owned(), start..self.instances.len() as u32));
+        }
         self.lights.clear();
         for e in photometry::emitters(scene) {
             let peak = photometry::luminance(e.intensity);
@@ -550,8 +585,10 @@ impl Renderer {
             pass.set_pipeline(&self.scene_pipeline);
             pass.set_bind_group(0, &self.group0, &[]);
             pass.set_vertex_buffer(1, self.instance_buf.slice(..));
-            let total = self.instances.len() as u32;
-            for (m, range) in self.meshes.iter().zip([0..self.cube_count, self.cube_count..total]) {
+            let builtin_end = self.model_batches.first().map_or(self.instances.len() as u32, |(_, r)| r.start);
+            let builtin = self.meshes.iter().zip([0..self.cube_count, self.cube_count..builtin_end]);
+            let models = self.model_batches.iter().map(|(a, r)| (&self.model_meshes[a], r.clone()));
+            for (m, range) in builtin.chain(models) {
                 if range.is_empty() {
                     continue;
                 }
@@ -690,5 +727,27 @@ mod tests {
         let (dark, s) = r.capture(&scene, &cam, &opts).unwrap();
         assert_eq!(s.active_lights, 0);
         assert!(mean_luma(&dark) < clear, "blackout must be darker");
+    }
+
+    #[test]
+    fn imported_model_is_drawn() {
+        let mut r = match Renderer::headless() {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("SKIPPED: {e}");
+                return;
+            }
+        };
+        let mut doc = gnom3d_core::Document::default();
+        let glb = gnom3d_core::model::sample_triangle_glb();
+        // The sample triangle spans x 2..3, y 0..1 in model space; centre it on the default camera axis, 10 m away.
+        let at = gnom3d_core::Transform::at(glam::Vec3::new(-2.5, 4.3, 12.0));
+        let cmds = gnom3d_core::model::import_commands(&doc.scene, "tri", &glb, at, [1.0, 1.0, 1.0]).unwrap();
+        let cam = Camera::default();
+        let opts = RenderOptions { width: 160, height: 90, ambient_lux: 500.0, grid: false, ..Default::default() };
+        let empty = mean_luma(&r.capture(&doc.scene, &cam, &opts).unwrap().0);
+        doc.execute(gnom3d_core::command::Command::Batch { commands: cmds }).unwrap();
+        let with_model = mean_luma(&r.capture(&doc.scene, &cam, &opts).unwrap().0);
+        assert!(with_model > empty + 0.5, "the white triangle should brighten the frame: {with_model} vs {empty}");
     }
 }
