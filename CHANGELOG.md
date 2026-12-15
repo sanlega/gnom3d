@@ -2,6 +2,10 @@
 
 ## Sin publicar
 
+- GDTF: obturador/estrobo (`Shutter1`), gobo (`Gobo1`, con giro de `Gobo1SelectSpin`) y prisma
+  (`Prism1`, con giro de `Prism1Rotate`) se leen de su tabla de funciones (`ChannelFunction` y
+  `ChannelSet`) en vez de quedar sin simular. Los gobos usan el número de ranura con los gobos
+  genéricos de GNOM3D; las imágenes del GDTF no se usan.
 - Timecode MIDI (MTC) y audio LTC: recepción pasiva de MTC (mensajes *quarter-frame* `0xF1` con
   desfase de 2 fotogramas y *full-frame* SysEx `F0 7F … 01 01 … F7`, vía `midir`) y de SMPTE LTC
   desde una entrada de audio (biphase-mark, trama de 80 bits con sincronismo `0x3FFD` y soporte

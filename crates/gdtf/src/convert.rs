@@ -2,14 +2,19 @@
 //!
 //! Attributes simulated from GDTF: pan, tilt, dimmer, RGB(W) additive colour, CMY subtractive
 //! colour (`ColorSub_C`/`M`/`Y`), `CTO`, discrete `Color1` colour wheel slots (using the wheel's
-//! CIE xyY `Slot Color` and `ChannelSet DMXFrom`), zoom and frost. Shutter, gobo, prism, iris and
-//! any unmapped attribute keep their DMX slots as `Attribute::Other` (so addresses stay right)
+//! CIE xyY `Slot Color` and `ChannelSet DMXFrom`), zoom, frost, and the function tables of
+//! `Shutter1` (closed / open / strobe), `Gobo1` (gobo index per wheel slot, select-spin speed) and
+//! `Prism1` (out / in / rotation). Gobo images are not used: a gobo index shows GNOM3D's generic
+//! gobo with that number. Iris and any unmapped attribute keep their DMX slots as `Attribute::Other` (so addresses stay right)
 //! and are listed in the warnings. Values the file does not give (body size, missing flux, power
 //! or weight) come from the matching generic type and make the type `DataSource::Estimated`.
 
-use gnom3d_core::fixtures::{self, Attribute, Category, ChannelDef, ColorSlot, ColorSystem, DataSource, DmxMode, FixtureType};
+use gnom3d_core::fixtures::{
+    self, Attribute, Category, ChannelDef, ColorSlot, ColorSystem, DataSource, DmxMode, DmxRange, FixtureType, RangeEffect,
+};
+use std::collections::BTreeMap;
 
-use crate::{Channel, GdtfFixture, Mode, Wheel};
+use crate::{Channel, ChannelFunction, GdtfFixture, Mode, Wheel};
 
 /// Builds a GNOM3D type from a parsed GDTF file. Returns the type and what was not simulated.
 pub fn to_fixture_type(g: &GdtfFixture) -> Result<(FixtureType, Vec<String>), String> {
@@ -90,6 +95,11 @@ pub fn to_fixture_type(g: &GdtfFixture) -> Result<(FixtureType, Vec<String>), St
             ignored.into_iter().collect::<Vec<_>>().join(", ")
         ));
     }
+    if has("Gobo1") {
+        warnings.push(
+            "Gobos: se usa el número de gobo de cada rango, con los gobos genéricos de GNOM3D (las imágenes del GDTF no se usan)".into(),
+        );
+    }
     if !estimated.is_empty() {
         warnings.push(format!("Estimado a partir del tipo genérico: {}", estimated.join(", ")));
     }
@@ -134,8 +144,76 @@ fn attribute(c: &Channel, wheels: &[Wheel]) -> Option<Attribute> {
         "Color1" => return color_wheel_attribute(c, wheels),
         "Zoom" => Attribute::Zoom,
         "Frost1" => Attribute::Frost,
+        "Shutter1" => Attribute::ShutterTable { ranges: function_table(c, shutter_effect)? },
+        "Gobo1" => Attribute::GoboTable { ranges: function_table(c, gobo_effect)? },
+        "Prism1" => Attribute::PrismTable { ranges: function_table(c, prism_effect)? },
         _ => return None,
     })
+}
+
+/// Builds a function table from a channel's `ChannelFunction`s and their `ChannelSet`s: each
+/// function and each set starts a range; `effect` says what it does (a set overrides its function).
+fn function_table(c: &Channel, effect: fn(&ChannelFunction, Option<&str>, Option<usize>) -> RangeEffect) -> Option<Vec<DmxRange>> {
+    let shift = (c.offsets.len().clamp(1, 4) - 1) * 8;
+    let byte = |v: u32| ((v >> shift) & 0xFF) as u8;
+    let mut ranges = BTreeMap::new();
+    for f in &c.functions {
+        ranges.insert(byte(f.dmx_from), effect(f, None, None));
+        for cs in &f.channel_sets {
+            ranges.insert(byte(cs.dmx_from), effect(f, Some(&cs.name), cs.wheel_slot_index));
+        }
+    }
+    let ranges: Vec<DmxRange> = ranges.into_iter().map(|(start_dmx, effect)| DmxRange { start_dmx, effect }).collect();
+    // A single range says nothing about the channel: leave it unsimulated (and warned about).
+    (ranges.len() >= 2 && ranges.len() <= fixtures::MAX_COLOR_WHEEL_SLOTS).then_some(ranges)
+}
+
+/// GDTF speeds are angular (degrees per second); GNOM3D rotations are in rpm.
+fn rpm(deg_s: f32, max: f32) -> f32 {
+    if deg_s.is_finite() { (deg_s / 6.0).clamp(-max, max) } else { 0.0 }
+}
+
+fn shutter_effect(f: &ChannelFunction, set: Option<&str>, _: Option<usize>) -> RangeEffect {
+    let name = set.unwrap_or(&f.name).to_lowercase();
+    if f.attribute.starts_with("Shutter1Strobe") {
+        let hz = |v: f32| if v.is_finite() { v.clamp(0.0, fixtures::MAX_STROBE_HZ) } else { 0.0 };
+        // shortcut: files that leave PhysicalFrom/To at the GDTF default 0..1 get a 1–20 Hz estimate.
+        let (from_hz, to_hz) = if f.physical_from.max(f.physical_to) <= 1.0 {
+            (1.0, fixtures::MAX_STROBE_HZ)
+        } else {
+            (hz(f.physical_from), hz(f.physical_to))
+        };
+        RangeEffect::Strobe { from_hz, to_hz }
+    } else if name.contains("clos")
+        || (f.attribute == "Shutter1" && set.is_none() && f.physical_from == f.physical_to && f.physical_to == 0.0)
+    {
+        RangeEffect::Closed
+    } else {
+        RangeEffect::Open
+    }
+}
+
+fn gobo_effect(f: &ChannelFunction, _: Option<&str>, slot: Option<usize>) -> RangeEffect {
+    // Slot 1 is the open position on GDTF gobo wheels; higher slots map onto GNOM3D's generic gobos.
+    let index = slot.map_or(0, |i| i.saturating_sub(1).min(fixtures::GOBO_COUNT as usize) as u8);
+    let (from_rpm, to_rpm) = if f.attribute.contains("Spin") && slot.is_some() {
+        (rpm(f.physical_from, fixtures::MAX_GOBO_RPM), rpm(f.physical_to, fixtures::MAX_GOBO_RPM))
+    } else {
+        (0.0, 0.0)
+    };
+    RangeEffect::Gobo { index, from_rpm, to_rpm }
+}
+
+fn prism_effect(f: &ChannelFunction, set: Option<&str>, _: Option<usize>) -> RangeEffect {
+    let name = set.unwrap_or(&f.name).to_lowercase();
+    if f.attribute == "NoFeature" || ["open", "out", "off", "no prism"].iter().any(|w| name.contains(w)) {
+        RangeEffect::PrismOut
+    } else if f.attribute.starts_with("Prism1") && f.attribute.ends_with("Rotate") && !f.attribute.contains("Pos") {
+        let r = |v: f32| rpm(v, fixtures::MAX_PRISM_RPM).abs();
+        RangeEffect::PrismIn { from_rpm: r(f.physical_from), to_rpm: r(f.physical_to) }
+    } else {
+        RangeEffect::PrismIn { from_rpm: 0.0, to_rpm: 0.0 }
+    }
 }
 
 /// Converts CIE 1931 `(x, y, Y)` (with `Y` in `0..=100`, GDTF `ColorCIE`) to linear sRGB in `0..=1`.
@@ -535,5 +613,113 @@ mod tests {
         assert!(matches!(t2.color, ColorSystem::FixedCct { .. }));
         assert_eq!(t2.modes[0].channels[1].attribute, Attribute::Other);
         assert!(warnings2.iter().any(|w| w.contains("Color1")));
+    }
+
+    #[test]
+    fn shutter_gobo_and_prism_function_tables_decode_dmx() {
+        let xml = r#"<GDTF DataVersion="1.2">
+  <FixtureType Name="Table Spot" Manufacturer="GnomLabs">
+    <Wheels>
+      <Wheel Name="Gobo1">
+        <Slot Name="Open"/>
+        <Slot Name="Dots"/>
+        <Slot Name="Star"/>
+      </Wheel>
+    </Wheels>
+    <DMXModes>
+      <DMXMode Name="4ch">
+        <DMXChannels>
+          <DMXChannel Offset="1">
+            <LogicalChannel Attribute="Dimmer"><ChannelFunction Attribute="Dimmer" DMXFrom="0/1"/></LogicalChannel>
+          </DMXChannel>
+          <DMXChannel Offset="2">
+            <LogicalChannel Attribute="Shutter1">
+              <ChannelFunction Name="Shutter" Attribute="Shutter1" DMXFrom="0/1">
+                <ChannelSet Name="Closed" DMXFrom="0/1"/>
+                <ChannelSet Name="Open" DMXFrom="32/1"/>
+              </ChannelFunction>
+              <ChannelFunction Attribute="Shutter1Strobe" DMXFrom="64/1" PhysicalFrom="1" PhysicalTo="20"/>
+              <ChannelFunction Name="Open" Attribute="Shutter1" DMXFrom="224/1"/>
+            </LogicalChannel>
+          </DMXChannel>
+          <DMXChannel Offset="3">
+            <LogicalChannel Attribute="Gobo1">
+              <ChannelFunction Attribute="Gobo1" DMXFrom="0/1" Wheel="Gobo1">
+                <ChannelSet Name="Open" DMXFrom="0/1" WheelSlotIndex="1"/>
+                <ChannelSet Name="Dots" DMXFrom="10/1" WheelSlotIndex="2"/>
+                <ChannelSet Name="Star" DMXFrom="20/1" WheelSlotIndex="3"/>
+              </ChannelFunction>
+              <ChannelFunction Attribute="Gobo1SelectSpin" DMXFrom="128/1" Wheel="Gobo1" PhysicalFrom="0" PhysicalTo="360">
+                <ChannelSet Name="Dots spin" DMXFrom="128/1" WheelSlotIndex="2"/>
+              </ChannelFunction>
+            </LogicalChannel>
+          </DMXChannel>
+          <DMXChannel Offset="4">
+            <LogicalChannel Attribute="Prism1">
+              <ChannelFunction Name="Open" Attribute="NoFeature" DMXFrom="0/1"/>
+              <ChannelFunction Name="Prism" Attribute="Prism1" DMXFrom="20/1"/>
+              <ChannelFunction Attribute="Prism1Rotate" DMXFrom="128/1" PhysicalFrom="0" PhysicalTo="180"/>
+            </LogicalChannel>
+          </DMXChannel>
+        </DMXChannels>
+      </DMXMode>
+    </DMXModes>
+  </FixtureType>
+</GDTF>"#;
+        let (t, warnings) = to_fixture_type(&crate::parse_description(xml).unwrap()).unwrap();
+        let chs = &t.modes[0].channels;
+        assert!(matches!(&chs[1].attribute, Attribute::ShutterTable { ranges } if ranges.len() == 4), "{:?}", chs[1].attribute);
+        assert!(matches!(&chs[2].attribute, Attribute::GoboTable { ranges } if ranges.len() == 4), "{:?}", chs[2].attribute);
+        assert!(matches!(&chs[3].attribute, Attribute::PrismTable { ranges } if ranges.len() == 3), "{:?}", chs[3].attribute);
+        assert!(t.supports(&Attribute::Shutter) && t.supports(&Attribute::Gobo) && t.supports(&Attribute::GoboRotation));
+        assert!(t.supports(&Attribute::Prism));
+        assert!(!warnings.iter().any(|w| w.contains("Shutter1") || w.contains("Prism1")), "{warnings:?}");
+        assert!(warnings.iter().any(|w| w.contains("imágenes del GDTF")));
+
+        fixtures::register(t.clone()).unwrap();
+        let mut scene = gnom3d_core::Scene::default();
+        let mut obj = gnom3d_core::SceneObject::new(
+            "F1",
+            gnom3d_core::Transform::default(),
+            gnom3d_core::ObjectKind::Fixture(gnom3d_core::Fixture {
+                type_id: t.id.clone(),
+                mode: 0,
+                patch: Some(gnom3d_core::dmx::DmxAddress { universe: 1, address: 1 }),
+                state: gnom3d_core::FixtureState::default(),
+            }),
+        );
+        obj.id = scene.alloc_id();
+        scene.objects.push(obj);
+        let state = |u: [u8; 512]| {
+            let mut scene = scene.clone();
+            let mut unis = gnom3d_core::dmx::Universes::new();
+            unis.insert(1, u);
+            gnom3d_core::dmx::decode_into(&mut scene, &unis);
+            scene.objects[0].fixture().unwrap().state.clone()
+        };
+        let mut u = [0u8; 512];
+        u[0] = 255;
+        let s = state(u);
+        assert!(!s.shutter_open && !s.prism && s.gobo == 0);
+        u[1] = 40; // open
+        u[2] = 25; // star = slot 3 → gobo 2
+        u[3] = 30; // prism in, static
+        let s = state(u);
+        assert!(s.shutter_open && s.strobe_hz == 0.0 && s.gobo == 2 && s.prism && s.prism_rpm == 0.0, "{s:?}");
+        u[1] = 223; // top of the strobe range
+        u[2] = 255; // dots spinning at full speed (360 °/s = 60 rpm)
+        u[3] = 255; // prism rotating at 180 °/s = 30 rpm
+        let s = state(u);
+        assert!((s.strobe_hz - 20.0).abs() < 0.01 && s.gobo == 1 && (s.gobo_rpm - 60.0).abs() < 0.01, "{s:?}");
+        assert!(s.prism && (s.prism_rpm - 30.0).abs() < 0.01, "{s:?}");
+
+        // Encoding the decoded state lands back in the same ranges.
+        let mut scene2 = scene.clone();
+        if let gnom3d_core::ObjectKind::Fixture(f) = &mut scene2.objects[0].kind {
+            f.state = s;
+        }
+        let out = gnom3d_core::dmx::encode(&scene2);
+        let u2 = out[&1];
+        assert!(u2[1] >= 64 && u2[1] < 224 && u2[2] >= 128 && u2[3] >= 128, "{:?}", &u2[..4]);
     }
 }

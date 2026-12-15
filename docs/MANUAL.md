@@ -350,13 +350,14 @@ Los tipos importados se guardan embebidos dentro del proyecto `.g3d` para que el
 **Se simula:**
 
 - Canales con mapeo lineal (en 8 o 16 bits cuando los dos primeros offsets son adyacentes): `Pan`, `Tilt`, `Dimmer`, color aditivo RGB/RGBW (`ColorAdd_R`/`ColorRGB_Red`, `ColorAdd_G`/`ColorRGB_Green`, `ColorAdd_B`/`ColorRGB_Blue`, `ColorAdd_W`), color sustractivo CMY (`ColorSub_C`, `ColorSub_M`, `ColorSub_Y`), `CTO`, `Zoom` y `Frost1`.
+- Obturador, gobo y prisma por su tabla de funciones (`Shutter1`, `Gobo1`, `Prism1`): cada `ChannelFunction` y cada `ChannelSet` marca un rango DMX. Obturador: cerrado, abierto y estrobo (`Shutter1Strobe…`, con la frecuencia de `PhysicalFrom`/`PhysicalTo`; si el archivo deja el rango por defecto `0–1`, se estima de 1 a 20 Hz). Gobo: el número de ranura de la rueda (ranura 1 = abierto) y el giro de `Gobo1SelectSpin`; **se dibujan los gobos genéricos de GNOM3D con ese número, no las imágenes del GDTF**. Prisma: fuera (`NoFeature`, o rangos llamados «Open»/«Out»), dentro y girando (`Prism1Rotate`).
 - Rueda de color discreta (`Color1`): lee las ranuras de `<Wheels>` (convirtiendo `Color` en CIE xyY a sRGB lineal) y sus rangos `DMXFrom` en `<ChannelSet>`; no simula colores partidos ni giro continuo.
 - Si el aparato no tiene color RGB(W), CMY, CTO ni rueda de color válida, usa blanco fijo con la `ColorTemperature` del primer `<Beam>` (o `3200 K` por defecto).
 - Datos físicos y de catálogo: fabricante, modelo, peso, potencia, flujo luminoso, ángulo de haz (y rango físico de pan, tilt y zoom leído de sus funciones), y los modos DMX (hasta 64 modos y 1024 canales por modo; `description.xml` hasta 16 MiB).
 
 **No se simula todavía:**
 
-- Atributos que dependen de tablas de funciones específicas de cada fabricante: obturador/estrobo (`Shutter*`), gobos (`Gobo*`), prisma (`Prism*`), iris (`Iris`), macros, canales virtuales (`Offset="None"`), o canales `Color1` sin rueda/ranuras válidas.
+- Iris (`Iris`), segunda rueda de gobos o de prismas (`Gobo2`, `Prism2`…), indexado y giro de gobo en canal aparte (`Gobo1PosRotate`), imágenes de gobo, macros, canales `Shutter1`/`Gobo1`/`Prism1` con un único rango (sin tabla que leer), canales virtuales (`Offset="None"`), o canales `Color1` sin rueda/ranuras válidas.
 - **Estos canales no desplazan el patch:** conservan su posición dentro del footprint del modo DMX para que las direcciones coincidan con la consola, y GNOM3D avisa de qué atributos no se simulan al importar (también figuran en las notas de la ficha del foco).
 - No se importan las mallas 3D (`<Models>`) ni los espectros ni las imágenes de ruedas del GDTF: el cuerpo 3D y las velocidades de pan/tilt se toman del tipo genérico más parecido (spot, beam, wash, barra LED o PAR). Si el GDTF omite flujo, potencia, peso o ángulo de haz, se rellenan con estimaciones del tipo genérico y el aparato queda etiquetado como **Estimados**; si el GDTF aporta esos datos, queda como **Fabricante**.
 

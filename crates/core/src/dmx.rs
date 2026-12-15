@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 use crate::command::CommandError;
-use crate::fixtures::{self, Attribute, ColorSlot, ColorSystem, DmxMode, FixtureType};
+use crate::fixtures::{self, Attribute, ColorSlot, ColorSystem, DmxMode, DmxRange, FixtureType, RangeEffect};
 use crate::photometry;
 use crate::scene::{
     Fixture, FixtureState, LED_SCREEN_PIXELS_PER_UNIVERSE, MAX_LED_SCREEN_HEIGHT, MAX_LED_SCREEN_WIDTH, ObjectId, ObjectKind, Scene,
@@ -256,6 +256,57 @@ fn prism_raw(s: &FixtureState) -> f32 {
     }
 }
 
+/// The range of an imported function table that `v` falls in, and the position (0..=1) inside it.
+fn table_pick(ranges: &[DmxRange], v: u8) -> Option<(RangeEffect, f32)> {
+    let i = ranges.iter().rposition(|r| r.start_dmx <= v)?;
+    let start = ranges[i].start_dmx as f32;
+    let end = ranges.get(i + 1).map_or(255.0, |n| n.start_dmx as f32 - 1.0);
+    let t = if end > start { (v as f32 - start) / (end - start) } else { 0.0 };
+    Some((ranges[i].effect, t.clamp(0.0, 1.0)))
+}
+
+fn apply_range(s: &mut FixtureState, effect: RangeEffect, t: f32) {
+    let [a, b] = effect.speeds();
+    let speed = a + (b - a) * t;
+    match effect {
+        RangeEffect::Closed => (s.shutter_open, s.strobe_hz) = (false, 0.0),
+        RangeEffect::Open => (s.shutter_open, s.strobe_hz) = (true, 0.0),
+        RangeEffect::Strobe { .. } => (s.shutter_open, s.strobe_hz) = (true, speed),
+        RangeEffect::Gobo { index, .. } => (s.gobo, s.gobo_rpm) = (index, speed),
+        RangeEffect::PrismOut => (s.prism, s.prism_rpm) = (false, 0.0),
+        RangeEffect::PrismIn { .. } => (s.prism, s.prism_rpm) = (true, speed),
+    }
+}
+
+/// The DMX value (0..=1) that reproduces `s` on a function-table channel; 0 when no range matches.
+fn table_value(ranges: &[DmxRange], s: &FixtureState) -> f32 {
+    let at = |[a, b]: [f32; 2], v: f32| {
+        if (b - a).abs() > 1e-6 {
+            Some((v - a) / (b - a)).filter(|t| (-1e-4..=1.0 + 1e-4).contains(t))
+        } else {
+            ((v - a).abs() < 1e-3).then_some(0.0)
+        }
+    };
+    for (i, r) in ranges.iter().enumerate() {
+        let sp = r.effect.speeds();
+        let t = match r.effect {
+            RangeEffect::Closed => (!s.shutter_open).then_some(0.0),
+            RangeEffect::Open => (s.shutter_open && s.strobe_hz == 0.0).then_some(0.0),
+            RangeEffect::Strobe { .. } if s.shutter_open && s.strobe_hz > 0.0 => at(sp, s.strobe_hz),
+            RangeEffect::Gobo { index, .. } if index == s.gobo => at(sp, s.gobo_rpm),
+            RangeEffect::PrismOut => (!s.prism).then_some(0.0),
+            RangeEffect::PrismIn { .. } if s.prism => at(sp, s.prism_rpm),
+            _ => None,
+        };
+        if let Some(t) = t {
+            let start = r.start_dmx as f32;
+            let end = ranges.get(i + 1).map_or(255.0, |n| n.start_dmx as f32 - 1.0);
+            return (start + t.clamp(0.0, 1.0) * (end - start).max(0.0)).round() / 255.0;
+        }
+    }
+    0.0
+}
+
 /// Passive linear-sRGB filter tint for full CTO (~3200 K warm white from open white),
 /// preserving the 3200 K chromaticity of `photometry::cct_to_rgb` inside `0..=1`.
 fn cto_warm_tint() -> [f32; 3] {
@@ -304,6 +355,7 @@ fn attr_to_normalized(t: &FixtureType, mode: &DmxMode, s: &FixtureState, attr: &
         Attribute::Gobo => (s.gobo as f32 * 10.0 + 5.0).min(255.0) / 255.0,
         Attribute::GoboRotation => 0.5 + s.gobo_rpm / (2.0 * fixtures::MAX_GOBO_RPM),
         Attribute::Prism => prism_raw(s) / 255.0,
+        Attribute::ShutterTable { ranges } | Attribute::GoboTable { ranges } | Attribute::PrismTable { ranges } => table_value(ranges, s),
         Attribute::Red => s.color[0] - white,
         Attribute::Green => s.color[1] - white,
         Attribute::Blue => s.color[2] - white,
@@ -434,6 +486,11 @@ pub fn decode_into(scene: &mut Scene, universes: &Universes) {
                             let v = (n * 255.0).round();
                             s.prism = v >= 64.0;
                             s.prism_rpm = if v >= 128.0 { (v - 128.0) / 127.0 * fixtures::MAX_PRISM_RPM } else { 0.0 };
+                        }
+                        Attribute::ShutterTable { ranges } | Attribute::GoboTable { ranges } | Attribute::PrismTable { ranges } => {
+                            if let Some((effect, t)) = table_pick(ranges, hi as u8) {
+                                apply_range(s, effect, t);
+                            }
                         }
                         Attribute::Red => {
                             has_rgb = true;

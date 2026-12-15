@@ -20,6 +20,47 @@ pub struct ColorSlot {
     pub color: [f32; 3],
 }
 
+/// One DMX range of an imported function table: active from `start_dmx` up to the next range.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DmxRange {
+    pub start_dmx: u8,
+    pub effect: RangeEffect,
+}
+
+/// What a function-table range does; speeds are interpolated across the range.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RangeEffect {
+    Closed,
+    Open,
+    Strobe {
+        from_hz: f32,
+        to_hz: f32,
+    },
+    /// Gobo `index` (0 = open), spinning from `from_rpm` to `to_rpm` (both 0 = static).
+    Gobo {
+        index: u8,
+        from_rpm: f32,
+        to_rpm: f32,
+    },
+    PrismOut,
+    /// Prism in, rotating from `from_rpm` to `to_rpm` (both 0 = static).
+    PrismIn {
+        from_rpm: f32,
+        to_rpm: f32,
+    },
+}
+
+impl RangeEffect {
+    pub(crate) fn speeds(&self) -> [f32; 2] {
+        match *self {
+            RangeEffect::Strobe { from_hz, to_hz } => [from_hz, to_hz],
+            RangeEffect::Gobo { from_rpm, to_rpm, .. } | RangeEffect::PrismIn { from_rpm, to_rpm } => [from_rpm, to_rpm],
+            _ => [0.0, 0.0],
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Attribute {
@@ -49,6 +90,18 @@ pub enum Attribute {
     Gobo,
     GoboRotation,
     Prism,
+    /// Imported shutter function table (GDTF `Shutter1` channel sets): closed / open / strobe ranges.
+    ShutterTable {
+        ranges: Vec<DmxRange>,
+    },
+    /// Imported gobo function table (GDTF `Gobo1`): gobo index per range, optionally spinning.
+    GoboTable {
+        ranges: Vec<DmxRange>,
+    },
+    /// Imported prism function table (GDTF `Prism1`): out / in / rotating ranges.
+    PrismTable {
+        ranges: Vec<DmxRange>,
+    },
     /// Per-cell additive colour channels (0-based cell index, bounded by `MAX_PIXEL_CELLS`).
     CellRed {
         cell: u16,
@@ -68,6 +121,28 @@ pub enum Attribute {
 }
 
 impl Attribute {
+    /// Whether this channel gives the fixture `wanted` (function tables count as the feature they drive).
+    pub fn provides(&self, wanted: &Attribute) -> bool {
+        use std::mem::discriminant as d;
+        let speed = |r: &Vec<DmxRange>| r.iter().any(|r| r.effect.speeds() != [0.0, 0.0]);
+        match self {
+            Attribute::ShutterTable { .. } => matches!(wanted, Attribute::Shutter),
+            Attribute::GoboTable { ranges } => {
+                matches!(wanted, Attribute::Gobo) || (matches!(wanted, Attribute::GoboRotation) && speed(ranges))
+            }
+            Attribute::PrismTable { .. } => matches!(wanted, Attribute::Prism),
+            a => d(a) == d(wanted),
+        }
+    }
+
+    /// The ranges of a function-table channel.
+    pub fn ranges(&self) -> Option<&[DmxRange]> {
+        match self {
+            Attribute::ShutterTable { ranges } | Attribute::GoboTable { ranges } | Attribute::PrismTable { ranges } => Some(ranges),
+            _ => None,
+        }
+    }
+
     /// 0-based cell index if this attribute drives an individual pixel cell.
     pub fn cell_index(&self) -> Option<usize> {
         match *self {
@@ -222,6 +297,31 @@ impl FixtureType {
                 {
                     return bad(&format!("mode '{}': pixel cell index {cell} out of range 0..{max_cell}", m.name));
                 }
+                if let Some(ranges) = c.attribute.ranges() {
+                    if ranges.is_empty() || ranges.len() > MAX_COLOR_WHEEL_SLOTS {
+                        return bad(&format!("mode '{}': function table must have 1..={MAX_COLOR_WHEEL_SLOTS} ranges", m.name));
+                    }
+                    if ranges.windows(2).any(|w| w[0].start_dmx >= w[1].start_dmx) {
+                        return bad(&format!("mode '{}': function table ranges must have strictly increasing start_dmx", m.name));
+                    }
+                    let fits = |e: &RangeEffect| match (&c.attribute, e) {
+                        (Attribute::ShutterTable { .. }, RangeEffect::Closed | RangeEffect::Open) => true,
+                        (Attribute::ShutterTable { .. }, RangeEffect::Strobe { .. }) => {
+                            e.speeds().iter().all(|v| (0.0..=MAX_STROBE_HZ).contains(v))
+                        }
+                        (Attribute::GoboTable { .. }, RangeEffect::Gobo { index, .. }) => {
+                            *index <= GOBO_COUNT && e.speeds().iter().all(|v| (-MAX_GOBO_RPM..=MAX_GOBO_RPM).contains(v))
+                        }
+                        (Attribute::PrismTable { .. }, RangeEffect::PrismOut) => true,
+                        (Attribute::PrismTable { .. }, RangeEffect::PrismIn { .. }) => {
+                            e.speeds().iter().all(|v| (0.0..=MAX_PRISM_RPM).contains(v))
+                        }
+                        _ => false,
+                    };
+                    if !ranges.iter().all(|r| fits(&r.effect)) {
+                        return bad(&format!("mode '{}': function table range does not fit its channel or is out of bounds", m.name));
+                    }
+                }
                 if let Attribute::ColorWheel { slots } = &c.attribute {
                     if slots.is_empty() || slots.len() > MAX_COLOR_WHEEL_SLOTS {
                         return bad(&format!("mode '{}': colour wheel must have 1..={MAX_COLOR_WHEEL_SLOTS} slots", m.name));
@@ -295,8 +395,7 @@ impl FixtureType {
     }
     /// True if any DMX mode of the type controls `attr` (the hardware has that feature).
     pub fn supports(&self, attr: &Attribute) -> bool {
-        let wanted = std::mem::discriminant(attr);
-        self.modes.iter().any(|m| m.channels.iter().any(|c| std::mem::discriminant(&c.attribute) == wanted))
+        self.modes.iter().any(|m| m.channels.iter().any(|c| c.attribute.provides(attr)))
     }
     /// Clamp a requested state into what the hardware can physically do.
     pub fn clamp_state(&self, s: &mut crate::FixtureState) {
@@ -714,6 +813,24 @@ mod tests {
 
     #[test]
     fn color_wheel_validation_rejects_untrusted_slots() {
+        // Imported function tables are untrusted: sorted, bounded and of the right kind.
+        let table = |attribute: Attribute| {
+            let mut t = find("generic.spot").unwrap().clone();
+            t.id = "custom.table_test".into();
+            t.modes = vec![DmxMode { name: "1ch".into(), channels: vec![ch(attribute)] }];
+            t.validate()
+        };
+        let r = |start_dmx: u8, effect: RangeEffect| DmxRange { start_dmx, effect };
+        let strobe = |to_hz: f32| RangeEffect::Strobe { from_hz: 1.0, to_hz };
+        assert!(table(Attribute::ShutterTable { ranges: vec![r(0, RangeEffect::Closed), r(64, strobe(20.0))] }).is_ok());
+        assert!(table(Attribute::ShutterTable { ranges: vec![] }).is_err(), "empty table");
+        assert!(table(Attribute::ShutterTable { ranges: vec![r(64, RangeEffect::Open), r(0, RangeEffect::Closed)] }).is_err(), "unsorted");
+        assert!(table(Attribute::ShutterTable { ranges: vec![r(0, strobe(f32::NAN))] }).is_err(), "NaN speed");
+        assert!(table(Attribute::ShutterTable { ranges: vec![r(0, strobe(500.0))] }).is_err(), "strobe too fast");
+        assert!(table(Attribute::ShutterTable { ranges: vec![r(0, RangeEffect::PrismOut)] }).is_err(), "prism effect on a shutter");
+        let gobo = |index| RangeEffect::Gobo { index, from_rpm: 0.0, to_rpm: 0.0 };
+        assert!(table(Attribute::GoboTable { ranges: vec![r(0, gobo(GOBO_COUNT + 1))] }).is_err(), "gobo index out of range");
+
         let base_with = |slots: Vec<ColorSlot>| {
             let mut t = find("generic.wheel_spot").unwrap().clone();
             t.id = "custom.wheel_test".into();
