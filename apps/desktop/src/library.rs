@@ -198,11 +198,13 @@ pub fn preview_scene(scene: &Scene, item: &Item) -> Option<Scene> {
 
 /// World bounds of everything drawn (fixtures also include the floor under them, for the beam).
 pub fn bounds(scene: &Scene) -> (Vec3, Vec3) {
+    let worlds = scene.world_transforms();
     let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
     let mut parts = Vec::new();
     for o in &scene.objects {
+        let w = worlds.get(&o.id).copied().unwrap_or(o.transform);
         parts.clear();
-        geometry::parts(scene, o, &mut parts);
+        geometry::parts_at(scene, o, w.matrix(), &mut parts);
         for p in &parts {
             for i in 0..8 {
                 let c = Vec3::new(
@@ -210,12 +212,12 @@ pub fn bounds(scene: &Scene) -> (Vec3, Vec3) {
                     if i & 2 == 0 { -0.5 } else { 0.5 },
                     if i & 4 == 0 { -0.5 } else { 0.5 },
                 );
-                let w = p.matrix.transform_point3(c);
-                (lo, hi) = (lo.min(w), hi.max(w));
+                let pt = p.matrix.transform_point3(c);
+                (lo, hi) = (lo.min(pt), hi.max(pt));
             }
         }
         if o.fixture().is_some() {
-            lo = lo.min(Vec3::new(o.transform.position.x, 0.0, o.transform.position.z));
+            lo = lo.min(Vec3::new(w.position.x, 0.0, w.position.z));
         }
     }
     if lo.x > hi.x { (Vec3::splat(-0.5), Vec3::splat(0.5)) } else { (lo, hi) }
@@ -233,19 +235,21 @@ pub fn frame(bounds: (Vec3, Vec3), azimuth_deg: f32, elevation_deg: f32, zoom: f
     Camera { eye: center + dir * dist, target: center, fov_y_deg: fov, ortho_height: None }
 }
 
-/// Where the next fixture hangs on `truss`: 18 cm under it, at the first 60 cm slot (from stage
-/// left) with no fixture already within 30 cm. `None` when the truss is full.
+/// Where the next fixture hangs on `truss` (in world space): 18 cm under it, at the first 60 cm
+/// slot (from stage left) with no fixture already within 30 cm. `None` when the truss is full.
 pub fn truss_slot(scene: &Scene, truss: ObjectId) -> Option<Transform> {
     let t = scene.get(truss)?;
     let ObjectKind::Truss { length } = t.kind else { return None };
-    let axis = t.transform.rotation() * Vec3::X;
-    let under = t.transform.position - Vec3::Y * 0.18;
+    let worlds = scene.world_transforms();
+    let tw = worlds.get(&truss).copied().unwrap_or(t.transform);
+    let axis = tw.rotation() * Vec3::X;
+    let under = tw.position - Vec3::Y * 0.18;
     let slots = ((length / 0.6).floor() as usize).max(1);
-    let taken = |p: Vec3| scene.fixtures().any(|(o, _)| o.transform.position.distance(p) < 0.3);
+    let taken = |p: Vec3| scene.fixtures().any(|(o, _)| worlds.get(&o.id).copied().unwrap_or(o.transform).position.distance(p) < 0.3);
     (0..slots)
         .map(|k| under + axis * ((k as f32 + 0.5) * length / slots as f32 - length / 2.0))
         .find(|&p| !taken(p))
-        .map(|position| Transform { position, rotation_deg: Vec3::new(180.0, t.transform.rotation_deg.y, 0.0) })
+        .map(|position| Transform { position, rotation_deg: Vec3::new(180.0, tw.rotation_deg.y, 0.0) })
 }
 
 #[cfg(test)]
