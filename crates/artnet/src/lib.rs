@@ -4,6 +4,7 @@
 //! Universes: Art-Net port-address `n` (0-based, 15 bit) is GNOM3D universe `n + 1`; sACN universe
 //! `n` (1..=63999) is GNOM3D universe `n`. Both protocols write one shared [`InputState`].
 
+pub mod discovery;
 pub mod sacn;
 
 use gnom3d_core::dmx::Universes;
