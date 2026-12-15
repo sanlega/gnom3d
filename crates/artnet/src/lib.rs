@@ -53,6 +53,47 @@ pub fn encode(port_address: u16, sequence: u8, data: &[u8]) -> Vec<u8> {
     p
 }
 
+const OP_TIMECODE: u16 = 0x9700;
+
+/// ArtTimeCode (Art-Net 4): time sent by a console or a media server. Display only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TimeCode {
+    pub hours: u8,
+    pub minutes: u8,
+    pub seconds: u8,
+    pub frames: u8,
+    /// 0 Film 24 fps, 1 EBU 25, 2 DF 29.97, 3 SMPTE 30.
+    pub kind: u8,
+}
+
+impl TimeCode {
+    pub fn rate(&self) -> &'static str {
+        ["24 fps", "25 fps", "29.97 DF", "30 fps"][self.kind as usize]
+    }
+}
+
+impl std::fmt::Display for TimeCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:02}:{:02}:{:02}:{:02}", self.hours, self.minutes, self.seconds, self.frames)
+    }
+}
+
+/// Layout: ID, OpCode 0x9700 LE, ProtVer, Filler1, StreamId, Frames, Seconds, Minutes, Hours, Type.
+pub fn parse_timecode(p: &[u8]) -> Option<TimeCode> {
+    if p.len() < 19 || &p[..8] != ID || u16::from_le_bytes([p[8], p[9]]) != OP_TIMECODE {
+        return None;
+    }
+    let t = TimeCode { frames: p[14], seconds: p[15], minutes: p[16], hours: p[17], kind: p[18] };
+    (t.frames < 30 && t.seconds < 60 && t.minutes < 60 && t.hours < 24 && t.kind <= 3).then_some(t)
+}
+
+pub fn encode_timecode(t: TimeCode) -> Vec<u8> {
+    let mut p = ID.to_vec();
+    p.extend_from_slice(&OP_TIMECODE.to_le_bytes());
+    p.extend_from_slice(&[0, 14, 0, 0, t.frames, t.seconds, t.minutes, t.hours, t.kind]);
+    p
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Protocol {
     ArtNet,
@@ -124,6 +165,8 @@ pub struct InputState {
     pub last_packet: Option<Instant>,
     /// Senders ignored because a universe already had `MAX_SOURCES_PER_UNIVERSE`.
     pub dropped: u64,
+    /// Last ArtTimeCode received and when.
+    pub timecode: Option<(TimeCode, Instant)>,
     frames: BTreeMap<u16, Vec<Frame>>,
     tick: u64,
 }
@@ -246,6 +289,8 @@ impl Receiver {
                             let src =
                                 UniverseSource { protocol, from, name: String::new(), priority: ARTNET_PRIORITY, last: now, packets: 0 };
                             s.accept(d.port_address + 1, &d.data, src);
+                        } else if let Some(t) = parse_timecode(p) {
+                            s.timecode = Some((t, now));
                         }
                     }
                     Protocol::Sacn => match sacn::parse(p) {
@@ -385,5 +430,19 @@ mod tests {
         assert_eq!(s.dropped, 3);
         s.clear();
         assert!(s.universes.is_empty() && s.sources(1).is_empty());
+    }
+
+    #[test]
+    fn timecode_roundtrips_and_rejects_nonsense() {
+        let t = TimeCode { hours: 1, minutes: 2, seconds: 3, frames: 24, kind: 1 };
+        let p = encode_timecode(t);
+        assert_eq!(p.len(), 19);
+        assert_eq!(parse_timecode(&p), Some(t));
+        assert_eq!(t.to_string(), "01:02:03:24");
+        let mut bad = p.clone();
+        bad[15] = 61;
+        assert_eq!(parse_timecode(&bad), None);
+        assert_eq!(parse_timecode(&p[..18]), None);
+        assert_eq!(parse(&p), None, "not DMX");
     }
 }

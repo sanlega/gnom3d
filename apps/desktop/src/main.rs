@@ -1062,6 +1062,10 @@ impl App {
                     theme::badge(ui, "GRABACIÓN", WARN).on_hover_text(format!("Reproduciendo {} en lugar de la red", pb.name));
                 }
                 let st = self.input.snapshot();
+                if let Some((tc, _)) = st.timecode.filter(|(_, at)| at.elapsed() < Duration::from_secs(2)) {
+                    ui.label(RichText::new(format!("TC {tc}")).monospace().color(theme::TEXT))
+                        .on_hover_text(format!("Timecode de la consola (ArtTimeCode, {})", tc.rate()));
+                }
                 for p in [Protocol::Sacn, Protocol::ArtNet] {
                     let live = st.universe_ids().filter(|&u| st.sources(u).iter().any(|s| s.protocol == p && s.is_live())).count();
                     match self.input.slot(p) {

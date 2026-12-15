@@ -242,6 +242,18 @@ fn artnet_test(args: &[String]) -> Result<(), String> {
             };
             socket.send_to(&packet, target).map_err(|e| e.to_string())?;
         }
+        if !sacn {
+            // EBU 25 fps timecode running from 00:00:00:00, like a console playing a show.
+            let f = (t * 25.0) as u32;
+            let tc = gnom3d_artnet::TimeCode {
+                hours: (f / 90_000 % 24) as u8,
+                minutes: (f / 1500 % 60) as u8,
+                seconds: (f / 25 % 60) as u8,
+                frames: (f % 25) as u8,
+                kind: 1,
+            };
+            socket.send_to(&gnom3d_artnet::encode_timecode(tc), target).map_err(|e| e.to_string())?;
+        }
         seq = seq.wrapping_add(1).max(1);
         std::thread::sleep(Duration::from_millis(25)); // ~40 Hz, typical DMX refresh
     }
