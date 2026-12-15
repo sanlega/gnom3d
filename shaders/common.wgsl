@@ -11,6 +11,10 @@ struct Globals {
     atmos: vec4<f32>,    // extinction σt (1/m), Henyey-Greenstein g, scattering albedo, shadowed light count
     params: vec4<f32>,   // ambient work light (lux), exposure, volumetric samples, frame index
     counts: vec4<u32>,   // light count, grid on, beam (haze) light count, orthographic
+    // Per haze volume: rows 0..3 of world-to-local, then (half size, density). Keep the size in
+    // sync with gnom3d_core::MAX_HAZE_VOLUMES.
+    haze: array<vec4<f32>, 32>,
+    haze_count: vec4<u32>,
 };
 
 struct Light {

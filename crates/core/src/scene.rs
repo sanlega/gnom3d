@@ -202,7 +202,17 @@ pub enum ObjectKind {
         depth: f32,
         spacing: f32,
     },
+    /// Local haze: a `size` box centred on the origin that adds `density` (extinction, 1/m) to the
+    /// scene's global haze, fading out over the outer 30 % of each half-size. Visual only; the
+    /// renderer draws the first `MAX_HAZE_VOLUMES` visible ones.
+    HazeVolume {
+        size: Vec3,
+        density: f32,
+    },
 }
+
+/// Haze volumes the renderer can draw at once (they live in a fixed-size uniform).
+pub const MAX_HAZE_VOLUMES: usize = 8;
 
 impl ObjectKind {
     pub fn label(&self) -> &'static str {
@@ -216,6 +226,7 @@ impl ObjectKind {
             ObjectKind::Camera { .. } => "camera",
             ObjectKind::LedScreen { .. } => "led_screen",
             ObjectKind::Audience { .. } => "audience",
+            ObjectKind::HazeVolume { .. } => "haze_volume",
         }
     }
 }

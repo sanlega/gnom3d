@@ -161,6 +161,10 @@ struct Globals {
     atmos: [f32; 4],
     params: [f32; 4],
     counts: [u32; 4],
+    /// Per haze volume: rows 0..3 of its world-to-local affine matrix, then (half size, density).
+    haze: [[f32; 4]; 4 * gnom3d_core::MAX_HAZE_VOLUMES],
+    /// x = haze volume count.
+    haze_count: [u32; 4],
 }
 
 #[repr(C)]
@@ -857,6 +861,26 @@ impl Renderer {
         self.output_generation += 1;
     }
 
+    /// The first `MAX_HAZE_VOLUMES` visible haze volumes with some density, packed for `Globals`.
+    fn haze_volumes(scene: &Scene) -> ([[f32; 4]; 4 * gnom3d_core::MAX_HAZE_VOLUMES], u32) {
+        let mut out = [[0.0; 4]; 4 * gnom3d_core::MAX_HAZE_VOLUMES];
+        let worlds = scene.world_transforms();
+        let volumes = scene.objects.iter().filter(|o| o.visible).filter_map(|o| match o.kind {
+            gnom3d_core::ObjectKind::HazeVolume { size, density } if density > 0.0 => Some((o, size, density)),
+            _ => None,
+        });
+        let mut n = 0;
+        for (o, size, density) in volumes.take(gnom3d_core::MAX_HAZE_VOLUMES) {
+            let inv = worlds.get(&o.id).copied().unwrap_or(o.transform).matrix().inverse();
+            for r in 0..3 {
+                out[n * 4 + r] = inv.row(r).to_array();
+            }
+            out[n * 4 + 3] = (size / 2.0).extend(density).to_array();
+            n += 1;
+        }
+        (out, n as u32)
+    }
+
     fn build(&mut self, scene: &Scene, opts: &RenderOptions) {
         let instance = |p: &Part, kind: f32, selected: bool| Instance {
             model: p.matrix.to_cols_array_2d(),
@@ -1093,6 +1117,7 @@ impl Renderer {
             self.queue.write_buffer(&self.profiles_buf, 0, bytemuck::cast_slice(&self.profiles));
         }
         let vp = camera.view_proj(w as f32 / h as f32);
+        let (haze, haze_count) = Self::haze_volumes(scene);
         let globals = Globals {
             view_proj: vp.to_cols_array_2d(),
             inv_view_proj: vp.inverse().to_cols_array_2d(),
@@ -1101,6 +1126,8 @@ impl Renderer {
             atmos: [scene.atmosphere.density, scene.atmosphere.anisotropy, 1.0, self.shadow_count as f32],
             params: [opts.ambient_lux, opts.exposure, opts.quality.volume_samples() as f32, opts.frame as f32],
             counts: [self.lights.len() as u32, opts.grid as u32, self.beam_lights, camera.ortho_height.is_some() as u32],
+            haze,
+            haze_count: [haze_count, 0, 0, 0],
         };
         self.queue.write_buffer(&self.globals_buf, 0, bytemuck::bytes_of(&globals));
 
@@ -1188,7 +1215,7 @@ impl Renderer {
                 }
             }
         }
-        if scene.atmosphere.density > 0.0 && self.beam_lights > 0 {
+        if (scene.atmosphere.density > 0.0 || haze_count > 0) && self.beam_lights > 0 {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("volume"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1336,6 +1363,35 @@ mod tests {
         let (dark, s) = r.capture(&scene, &cam, &opts).unwrap();
         assert_eq!(s.active_lights, 0);
         assert!(mean_luma(&dark) < clear, "blackout must be darker");
+    }
+
+    #[test]
+    fn local_haze_volume_shows_beams_only_where_it_is() {
+        let mut r = match Renderer::headless() {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("SKIPPED: {e}");
+                return;
+            }
+        };
+        let mut scene = gnom3d_core::templates::concert(12);
+        scene.atmosphere.density = 0.0;
+        let cam = Camera::default();
+        let opts = RenderOptions { width: 320, height: 180, ambient_lux: 0.0, ..Default::default() };
+        let clear = mean_luma(&r.capture(&scene, &cam, &opts).unwrap().0);
+        let mut haze = gnom3d_core::SceneObject::new(
+            "Haze",
+            gnom3d_core::Transform { position: glam::Vec3::new(0.0, 6.0, 0.0), ..Default::default() },
+            gnom3d_core::ObjectKind::HazeVolume { size: glam::Vec3::new(30.0, 12.0, 30.0), density: 0.05 },
+        );
+        haze.id = gnom3d_core::ObjectId(scene.next_id);
+        scene.objects.push(haze);
+        let hazy = mean_luma(&r.capture(&scene, &cam, &opts).unwrap().0);
+        assert!(hazy > clear + 1.0, "a haze volume around the rig must scatter light: {hazy} vs {clear}");
+        // Far away from every beam it changes nothing.
+        scene.objects.last_mut().unwrap().transform.position = glam::Vec3::new(200.0, 6.0, 0.0);
+        let away = mean_luma(&r.capture(&scene, &cam, &opts).unwrap().0);
+        assert!((away - clear).abs() < 0.5, "a distant haze volume must not light the rig: {away} vs {clear}");
     }
 
     #[test]

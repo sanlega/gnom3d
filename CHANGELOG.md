@@ -2,6 +2,8 @@
 
 ## Sin publicar
 
+- Haze local: el objeto «Haze local» (`haze_volume`) añade densidad de haze en una caja con bordes
+  suaves, sumada al haze general; se ven hasta 8 a la vez. En el visor se dibuja su contorno.
 - Público: el objeto «Público» (`audience`) llena un área con gente de pie de alturas y ropa
   variadas (hasta 2000 personas), para ver escala y luz sobre el público. Solo visual: no entra en
   informes ni MVR.

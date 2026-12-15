@@ -19,10 +19,24 @@ fn ign(p: vec2<f32>) -> f32 {
     return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
 }
 
+// Extinction (1/m) at world point `p`: global haze plus every local haze volume, whose density
+// fades to zero over the outer 30 % of each half-size.
+fn haze_at(p: vec3<f32>) -> f32 {
+    var s = g.atmos.x;
+    let q = vec4<f32>(p, 1.0);
+    for (var i = 0u; i < g.haze_count.x; i++) {
+        let local = vec3<f32>(dot(g.haze[i * 4u], q), dot(g.haze[i * 4u + 1u], q), dot(g.haze[i * 4u + 2u], q));
+        let b = g.haze[i * 4u + 3u];
+        let m = clamp((b.xyz - abs(local)) / max(b.xyz * 0.3, vec3<f32>(0.05)), vec3<f32>(0.0), vec3<f32>(1.0));
+        let f = m.x * m.y * m.z;
+        s += b.w * f * f * (3.0 - 2.0 * f);
+    }
+    return s;
+}
+
 @fragment
 fn fs_volume(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
-    let sigma = g.atmos.x;
-    if sigma <= 0.0 {
+    if g.atmos.x <= 0.0 && g.haze_count.x == 0u {
         return vec4<f32>(0.0);
     }
     let depth = textureLoad(depth_tex, vec2<i32>(frag.xy), 0);
@@ -33,7 +47,7 @@ fn fs_volume(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     // view-path extinction; perspective: cap the sky at 300 m.
     let ortho = g.counts.w == 1u;
     let tmax = select(min(length(seg), 300.0), length(seg), ortho);
-    let view_sigma = select(sigma, 0.0, ortho);
+    let view_k = select(1.0, 0.0, ortho);
     let d = normalize(seg);
     let samples = max(u32(g.params.z), 1u);
     let jitter = ign(frag.xy + vec2<f32>(f32(u32(g.params.w) % 64u) * 5.588238));
@@ -109,10 +123,13 @@ fn fs_volume(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
             let dist2 = max(dot(v, v), 0.01);
             let dist = sqrt(dist2);
             let l = v / dist;
+            // shortcut: extinction uses the density at the sample along the whole path, exact only
+            // for uniform haze; march the density if volumes with sharp contrast look wrong.
+            let s = haze_at(o + d * t);
             sum += profile(light, dot(l, a)) * gobo_mask(light, l) / dist2 * henyey_greenstein(dot(l, -d), g.atmos.y)
-                * exp(-view_sigma * t - sigma * dist) * shadow(i, o + d * t);
+                * s * exp(-s * (view_k * t + dist)) * shadow(i, o + d * t);
         }
         acc += light.color.rgb * (sum * dt);
     }
-    return vec4<f32>(acc * sigma * g.atmos.z, 1.0);
+    return vec4<f32>(acc * g.atmos.z, 1.0);
 }

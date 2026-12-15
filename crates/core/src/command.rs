@@ -153,6 +153,14 @@ fn validate_kind(scene: &Scene, kind: &mut ObjectKind) -> Result<Vec<String>, Co
                 return err(format!("audience too large: at most {} people", crate::geometry::MAX_AUDIENCE));
             }
         }
+        ObjectKind::HazeVolume { size, density } => {
+            pos(size.x, "size.x")?;
+            pos(size.y, "size.y")?;
+            pos(size.z, "size.z")?;
+            if !(density.is_finite() && (0.0..=2.0).contains(density)) {
+                return err("haze density must be within 0..2 (1/m)");
+            }
+        }
         ObjectKind::Block { size, .. } => {
             pos(size.x, "size.x")?;
             pos(size.y, "size.y")?;

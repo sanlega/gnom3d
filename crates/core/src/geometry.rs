@@ -152,6 +152,8 @@ pub fn parts_at(scene: &Scene, obj: &SceneObject, m: Mat4, out: &mut Vec<Part>) 
                 push(Primitive::Model, m * box_at((a.min + a.max) / 2.0, size), Vec3::from(*color), Surface::Matte, 0.0);
             }
         }
+        // Drawn by the renderer's volume pass, not as surfaces.
+        ObjectKind::HazeVolume { .. } => {}
         ObjectKind::Camera { .. } => {
             let body = Vec3::new(0.12, 0.14, 0.22);
             push(Primitive::Cube, m * box_at(Vec3::Z * 0.16, body), Vec3::new(0.15, 0.15, 0.17), Surface::Metal, 0.0);

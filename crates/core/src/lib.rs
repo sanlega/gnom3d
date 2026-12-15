@@ -18,6 +18,6 @@ pub mod templates;
 
 pub use command::{Command, CommandError, Document, Outcome};
 pub use scene::{
-    Atmosphere, Fixture, FixtureState, LED_SCREEN_PIXELS_PER_UNIVERSE, MAX_LED_SCREEN_HEIGHT, MAX_LED_SCREEN_WIDTH, ObjectId, ObjectKind,
-    Scene, SceneObject, Transform,
+    Atmosphere, Fixture, FixtureState, LED_SCREEN_PIXELS_PER_UNIVERSE, MAX_HAZE_VOLUMES, MAX_LED_SCREEN_HEIGHT, MAX_LED_SCREEN_WIDTH,
+    ObjectId, ObjectKind, Scene, SceneObject, Transform,
 };

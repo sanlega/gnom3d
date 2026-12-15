@@ -1687,6 +1687,21 @@ impl App {
                     theme::hint(ui, &format!("{people} personas de pie, mirando al -Z local. Solo se ven: no dan luz ni reciben DMX."));
                 }
             }),
+            ObjectKind::HazeVolume { size, density } => theme::section(ui, "Haze local", true, |ui| {
+                theme::props(ui, "haze_volume", |ui| {
+                    theme::prop(ui, "Ancho", |ui| kind_changed |= self.len_edit(ui, &mut size.x));
+                    theme::prop(ui, "Alto", |ui| kind_changed |= self.len_edit(ui, &mut size.y));
+                    theme::prop(ui, "Fondo", |ui| kind_changed |= self.len_edit(ui, &mut size.z));
+                    theme::prop(ui, "Densidad", |ui| {
+                        kind_changed |= ui.add(egui::Slider::new(density, 0.0..=0.5).suffix(" /m").logarithmic(true)).changed()
+                    });
+                });
+                theme::hint(ui, "Se suma al haze general y se difumina hacia los bordes. Solo se ve donde lo cruzan los haces.");
+                let volumes = self.scene().objects.iter().filter(|o| o.visible && matches!(o.kind, ObjectKind::HazeVolume { .. })).count();
+                if volumes > gnom3d_core::MAX_HAZE_VOLUMES {
+                    theme::warn(ui, &format!("Solo se dibujan los {} primeros volúmenes de haze visibles.", gnom3d_core::MAX_HAZE_VOLUMES));
+                }
+            }),
             ObjectKind::Camera { fov_y_deg } => theme::section(ui, "Cámara", true, |ui| {
                 theme::props(ui, "camera", |ui| {
                     theme::prop(ui, "Campo vertical", |ui| {
@@ -3088,6 +3103,22 @@ impl App {
         let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
         ui.painter().image(tex, rect, uv, Color32::WHITE);
         let painter = ui.painter_at(rect);
+        // Haze volumes have no surfaces: outline them so they can be seen and placed.
+        let worlds = self.scene().world_transforms();
+        for o in self.scene().objects.iter().filter(|o| o.visible) {
+            if let ObjectKind::HazeVolume { size, .. } = o.kind {
+                let m = worlds.get(&o.id).copied().unwrap_or(o.transform).matrix();
+                let c = |i: usize| {
+                    m.transform_point3(size / 2.0 * Vec3::new([-1.0, 1.0][i & 1], [-1.0, 1.0][i >> 1 & 1], [-1.0, 1.0][i >> 2 & 1]))
+                };
+                let color = if self.selection.contains(&o.id) { ACCENT } else { theme::OVERLAY.gamma_multiply(0.35) };
+                for (a, b) in [(0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7)] {
+                    if let (Some(a), Some(b)) = (to_screen(c(a)), to_screen(c(b))) {
+                        painter.line_segment([a, b], egui::Stroke::new(1.0, color));
+                    }
+                }
+            }
+        }
         if let Some((pivot, len)) = gizmo {
             for (k, &(axis, color)) in AXES.iter().enumerate() {
                 let active = hovered_handle == Some(k)
@@ -3347,6 +3378,7 @@ fn kind_names(label: &str) -> (&'static str, &'static str) {
         "camera" => ("Cámara", "Cámaras"),
         "led_screen" => ("Pantalla LED", "Pantallas LED"),
         "audience" => ("Público", "Público"),
+        "haze_volume" => ("Haze local", "Haze local"),
         _ => ("Objeto", "Objetos"),
     }
 }
