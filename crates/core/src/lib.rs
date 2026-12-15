@@ -1,0 +1,17 @@
+//! GNOM3D core: everything that defines and simulates a show, without any GPU or UI.
+//!
+//! Coordinate system: right-handed, Y up, metres (same as glTF).
+
+pub mod camera;
+pub mod command;
+pub mod dmx;
+pub mod fixtures;
+pub mod geometry;
+pub mod motion;
+pub mod photometry;
+pub mod project;
+pub mod scene;
+pub mod templates;
+
+pub use command::{Command, CommandError, Document, Outcome};
+pub use scene::{Atmosphere, Fixture, FixtureState, ObjectId, ObjectKind, Scene, SceneObject, Transform};

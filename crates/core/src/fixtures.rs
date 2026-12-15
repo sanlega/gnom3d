@@ -1,0 +1,336 @@
+//! GNOM3D Library: fixture type definitions.
+//!
+//! The built-in catalogue only contains *generic* types with estimated data. Real manufacturer
+//! models will come from GDTF files (see ROADMAP.md) so that no unverified manufacturer
+//! specification is ever shipped as if it were documented.
+
+use serde::Serialize;
+use std::sync::OnceLock;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Attribute {
+    Pan,
+    Tilt,
+    Dimmer,
+    Shutter,
+    Red,
+    Green,
+    Blue,
+    White,
+    Zoom,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct ChannelDef {
+    pub attribute: Attribute,
+    /// 16-bit: coarse channel followed by fine channel.
+    pub fine: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct DmxMode {
+    pub name: &'static str,
+    pub channels: Vec<ChannelDef>,
+}
+
+impl DmxMode {
+    pub fn footprint(&self) -> u16 {
+        self.channels.iter().map(|c| if c.fine { 2 } else { 1 }).sum()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Category {
+    MovingSpot,
+    MovingBeam,
+    MovingWash,
+    Par,
+    LedBar,
+}
+
+/// Where a number comes from. Shown to the user; never upgrade `Estimated` without evidence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DataSource {
+    Measured,
+    Manufacturer,
+    Estimated,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Body {
+    /// Base box (w, h, d), yoke and cylindrical head.
+    MovingHead {
+        base: [f32; 3],
+        head_radius: f32,
+        head_length: f32,
+    },
+    Can {
+        radius: f32,
+        length: f32,
+    },
+    Bar {
+        length: f32,
+        width: f32,
+        height: f32,
+        cells: u32,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ColorSystem {
+    Rgb,
+    Rgbw,
+    /// Fixed white source with this correlated colour temperature.
+    FixedCct {
+        kelvin: f32,
+    },
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct FixtureType {
+    pub id: &'static str,
+    pub manufacturer: &'static str,
+    pub model: &'static str,
+    pub category: Category,
+    pub data_source: DataSource,
+    pub notes: &'static str,
+    pub body: Body,
+    pub weight_kg: f32,
+    pub power_w: f32,
+    /// Output lumens (after optics).
+    pub luminous_flux_lm: f32,
+    /// Beam angle range (full angle, 50 % of peak). min == max means fixed optics.
+    pub beam_angle_deg: (f32, f32),
+    /// Total mechanical range; 0 for static fixtures.
+    pub pan_range_deg: f32,
+    pub tilt_range_deg: f32,
+    pub pan_speed_deg_s: f32,
+    pub tilt_speed_deg_s: f32,
+    pub color: ColorSystem,
+    pub modes: Vec<DmxMode>,
+}
+
+impl FixtureType {
+    pub fn is_moving(&self) -> bool {
+        self.pan_range_deg > 0.0
+    }
+    pub fn has_zoom(&self) -> bool {
+        self.beam_angle_deg.1 > self.beam_angle_deg.0
+    }
+    pub fn mode(&self, index: usize) -> Option<&DmxMode> {
+        self.modes.get(index)
+    }
+    /// Clamp a requested state into what the hardware can physically do.
+    pub fn clamp_state(&self, s: &mut crate::FixtureState) {
+        let half_pan = self.pan_range_deg / 2.0;
+        let half_tilt = self.tilt_range_deg / 2.0;
+        s.pan_deg = finite_or(s.pan_deg, 0.0).clamp(-half_pan, half_pan);
+        s.tilt_deg = finite_or(s.tilt_deg, 0.0).clamp(-half_tilt, half_tilt);
+        s.dimmer = finite_or(s.dimmer, 0.0).clamp(0.0, 1.0);
+        for c in &mut s.color {
+            *c = finite_or(*c, 0.0).clamp(0.0, 1.0);
+        }
+        if let ColorSystem::FixedCct { .. } = self.color {
+            s.color = [1.0; 3];
+        }
+        s.zoom_deg = finite_or(s.zoom_deg, self.beam_angle_deg.0).clamp(self.beam_angle_deg.0, self.beam_angle_deg.1);
+    }
+}
+
+fn finite_or(v: f32, d: f32) -> f32 {
+    if v.is_finite() { v } else { d }
+}
+
+const fn ch(attribute: Attribute) -> ChannelDef {
+    ChannelDef { attribute, fine: false }
+}
+const fn ch16(attribute: Attribute) -> ChannelDef {
+    ChannelDef { attribute, fine: true }
+}
+
+pub fn library() -> &'static [FixtureType] {
+    static LIB: OnceLock<Vec<FixtureType>> = OnceLock::new();
+    LIB.get_or_init(build_library)
+}
+
+pub fn find(id: &str) -> Option<&'static FixtureType> {
+    library().iter().find(|t| t.id == id)
+}
+
+/// Case-insensitive search over id, manufacturer, model and category.
+pub fn search(query: &str) -> Vec<&'static FixtureType> {
+    let q = query.to_lowercase();
+    library()
+        .iter()
+        .filter(|t| {
+            q.is_empty()
+                || t.id.contains(&q)
+                || t.model.to_lowercase().contains(&q)
+                || t.manufacturer.to_lowercase().contains(&q)
+                || format!("{:?}", t.category).to_lowercase().contains(&q)
+        })
+        .collect()
+}
+
+fn build_library() -> Vec<FixtureType> {
+    use Attribute::*;
+    let moving_rgbw = |zoom: bool| {
+        let mut c = vec![ch16(Pan), ch16(Tilt), ch(Dimmer), ch(Shutter), ch(Red), ch(Green), ch(Blue), ch(White)];
+        if zoom {
+            c.push(ch(Zoom));
+        }
+        DmxMode { name: if zoom { "Standard 11ch" } else { "Standard 10ch" }, channels: c }
+    };
+    const NOTE: &str = "Generic class-representative type. All figures are engineering estimates, not manufacturer data.";
+    vec![
+        FixtureType {
+            id: "generic.spot",
+            manufacturer: "Generic",
+            model: "LED Moving Spot (400 W class)",
+            category: Category::MovingSpot,
+            data_source: DataSource::Estimated,
+            notes: NOTE,
+            body: Body::MovingHead { base: [0.40, 0.14, 0.30], head_radius: 0.15, head_length: 0.42 },
+            weight_kg: 25.0,
+            power_w: 550.0,
+            luminous_flux_lm: 14_000.0,
+            beam_angle_deg: (8.0, 40.0),
+            pan_range_deg: 540.0,
+            tilt_range_deg: 270.0,
+            pan_speed_deg_s: 200.0,
+            tilt_speed_deg_s: 170.0,
+            color: ColorSystem::Rgbw,
+            modes: vec![moving_rgbw(true)],
+        },
+        FixtureType {
+            id: "generic.beam",
+            manufacturer: "Generic",
+            model: "Discharge Moving Beam (300 W class)",
+            category: Category::MovingBeam,
+            data_source: DataSource::Estimated,
+            notes: NOTE,
+            body: Body::MovingHead { base: [0.34, 0.12, 0.26], head_radius: 0.12, head_length: 0.36 },
+            weight_kg: 18.0,
+            power_w: 420.0,
+            luminous_flux_lm: 6_500.0,
+            beam_angle_deg: (2.5, 2.5),
+            pan_range_deg: 540.0,
+            tilt_range_deg: 250.0,
+            pan_speed_deg_s: 300.0,
+            tilt_speed_deg_s: 250.0,
+            color: ColorSystem::Rgb,
+            modes: vec![DmxMode {
+                name: "Standard 9ch",
+                channels: vec![ch16(Pan), ch16(Tilt), ch(Dimmer), ch(Shutter), ch(Red), ch(Green), ch(Blue)],
+            }],
+        },
+        FixtureType {
+            id: "generic.wash",
+            manufacturer: "Generic",
+            model: "LED Moving Wash (19x15 W class)",
+            category: Category::MovingWash,
+            data_source: DataSource::Estimated,
+            notes: NOTE,
+            body: Body::MovingHead { base: [0.36, 0.13, 0.28], head_radius: 0.17, head_length: 0.26 },
+            weight_kg: 14.0,
+            power_w: 400.0,
+            luminous_flux_lm: 9_000.0,
+            beam_angle_deg: (7.0, 50.0),
+            pan_range_deg: 540.0,
+            tilt_range_deg: 270.0,
+            pan_speed_deg_s: 220.0,
+            tilt_speed_deg_s: 180.0,
+            color: ColorSystem::Rgbw,
+            modes: vec![moving_rgbw(true)],
+        },
+        FixtureType {
+            id: "generic.par64",
+            manufacturer: "Generic",
+            model: "PAR 64 (1000 W tungsten, CP62)",
+            category: Category::Par,
+            data_source: DataSource::Estimated,
+            notes: "Conventional tungsten can on a dimmer channel. Real CP62 beams are oval; modelled as round.",
+            body: Body::Can { radius: 0.12, length: 0.45 },
+            weight_kg: 4.0,
+            power_w: 1000.0,
+            luminous_flux_lm: 12_000.0,
+            beam_angle_deg: (20.0, 20.0),
+            pan_range_deg: 0.0,
+            tilt_range_deg: 0.0,
+            pan_speed_deg_s: 0.0,
+            tilt_speed_deg_s: 0.0,
+            color: ColorSystem::FixedCct { kelvin: 3200.0 },
+            modes: vec![DmxMode { name: "Dimmer 1ch", channels: vec![ch(Dimmer)] }],
+        },
+        FixtureType {
+            id: "generic.ledpar",
+            manufacturer: "Generic",
+            model: "LED PAR RGBW (7x10 W class)",
+            category: Category::Par,
+            data_source: DataSource::Estimated,
+            notes: NOTE,
+            body: Body::Can { radius: 0.11, length: 0.22 },
+            weight_kg: 3.5,
+            power_w: 90.0,
+            luminous_flux_lm: 2_200.0,
+            beam_angle_deg: (25.0, 25.0),
+            pan_range_deg: 0.0,
+            tilt_range_deg: 0.0,
+            pan_speed_deg_s: 0.0,
+            tilt_speed_deg_s: 0.0,
+            color: ColorSystem::Rgbw,
+            modes: vec![DmxMode { name: "Standard 6ch", channels: vec![ch(Dimmer), ch(Red), ch(Green), ch(Blue), ch(White), ch(Shutter)] }],
+        },
+        FixtureType {
+            id: "generic.ledbar",
+            manufacturer: "Generic",
+            model: "LED Batten RGB 1 m (single cell)",
+            category: Category::LedBar,
+            data_source: DataSource::Estimated,
+            notes: "Single-cell mode: the bar is simulated as one source at its centre. Pixel modes are planned.",
+            body: Body::Bar { length: 1.0, width: 0.09, height: 0.10, cells: 12 },
+            weight_kg: 4.5,
+            power_w: 150.0,
+            luminous_flux_lm: 3_000.0,
+            beam_angle_deg: (25.0, 25.0),
+            pan_range_deg: 0.0,
+            tilt_range_deg: 0.0,
+            pan_speed_deg_s: 0.0,
+            tilt_speed_deg_s: 0.0,
+            color: ColorSystem::Rgb,
+            modes: vec![DmxMode { name: "Standard 4ch", channels: vec![ch(Dimmer), ch(Red), ch(Green), ch(Blue)] }],
+        },
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn library_ids_are_unique_and_footprints_match_channels() {
+        let lib = library();
+        for (i, a) in lib.iter().enumerate() {
+            assert!(lib[i + 1..].iter().all(|b| b.id != a.id), "duplicate id {}", a.id);
+            assert_eq!(a.data_source, DataSource::Estimated, "generic types must stay labelled as estimates");
+            for m in &a.modes {
+                assert!(m.footprint() > 0 && m.footprint() <= 512);
+            }
+        }
+        assert_eq!(find("generic.spot").unwrap().modes[0].footprint(), 11);
+        assert_eq!(find("generic.beam").unwrap().modes[0].footprint(), 9);
+    }
+
+    #[test]
+    fn clamp_respects_mechanical_limits() {
+        let t = find("generic.spot").unwrap();
+        let mut s = crate::FixtureState { pan_deg: 900.0, tilt_deg: -400.0, dimmer: 2.0, zoom_deg: 1.0, ..Default::default() };
+        t.clamp_state(&mut s);
+        assert_eq!((s.pan_deg, s.tilt_deg, s.dimmer, s.zoom_deg), (270.0, -135.0, 1.0, 8.0));
+    }
+}

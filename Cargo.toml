@@ -1,0 +1,26 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "apps/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+rust-version = "1.90"
+
+[workspace.dependencies]
+gnom3d-core = { path = "crates/core" }
+gnom3d-renderer = { path = "crates/renderer" }
+gnom3d-artnet = { path = "crates/artnet" }
+gnom3d-mcp = { path = "crates/mcp_server" }
+eframe = { version = "0.38", default-features = false, features = ["wgpu", "default_fonts", "accesskit"] }
+glam = { version = "0.34", features = ["serde", "bytemuck"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+bytemuck = { version = "1", features = ["derive"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+pollster = "1"
+tiny_http = "0.12"
+
+[profile.dev.package."*"]
+opt-level = 2
