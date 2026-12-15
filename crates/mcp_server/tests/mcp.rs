@@ -141,6 +141,39 @@ fn rollback_and_safety_rules() {
 }
 
 #[test]
+fn models_and_cameras() {
+    let root = temp_root("model");
+    std::fs::write(root.join("tri.glb"), gnom3d_core::model::sample_triangle_glb()).unwrap();
+    std::fs::write(root.join("bad.glb"), b"not a model").unwrap();
+    let mut s = server(root.clone(), false);
+    let m = ok(&mut s, "scene_import_model", json!({ "path": "tri.glb", "position": [0, 1, 0], "color": [1, 0, 0] }));
+    let id = m["affected"][0].clone();
+    assert_eq!(ok(&mut s, "scene_get_object", json!({ "id": id }))["kind"]["color"], json!([1.0, 0.0, 0.0]));
+    ok(&mut s, "scene_import_model", json!({ "path": "tri.glb", "name": "again" }));
+    assert_eq!(ok(&mut s, "project_get_info", json!({}))["assets"], 1, "same file embeds one mesh");
+    assert_eq!(call(&mut s, "scene_import_model", json!({ "path": "bad.glb" }))["isError"], true);
+    assert_eq!(call(&mut s, "scene_import_model", json!({ "path": "../tri.glb" }))["isError"], true);
+
+    let cam = ok(&mut s, "camera_create", json!({ "name": "FOH", "eye": [0, 2, 10], "target": [0, 1, 0], "fov_y_deg": 40 }));
+    let cam_id = cam["affected"][0].clone();
+    assert_eq!(call(&mut s, "render_capture_view", json!({ "camera_id": id }))["isError"], true, "a model is not a camera");
+
+    ok(&mut s, "project_save", json!({ "path": "models.g3d" }));
+    let before = s.session.doc.scene.clone();
+    ok(&mut s, "project_open", json!({ "path": "models.g3d" }));
+    assert_eq!(s.session.doc.scene, before, "embedded mesh survives save/open");
+
+    let cap = call(&mut s, "render_capture_view", json!({ "camera_id": cam_id, "width": 64, "height": 36 }));
+    if cap["isError"] == true {
+        assert!(cap["structuredContent"]["error"].as_str().unwrap().contains("GPU"), "{cap}");
+        eprintln!("SKIPPED capture: no GPU");
+    } else {
+        assert_eq!(cap["structuredContent"]["camera"]["fov_y_deg"], 40.0);
+    }
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
 fn resources_and_prompts() {
     let mut s = server(temp_root("res"), false);
     let list = s.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "resources/list" })).unwrap();

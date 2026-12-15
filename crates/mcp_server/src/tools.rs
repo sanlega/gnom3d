@@ -288,13 +288,37 @@ const TOOLS: &[Tool] = &[
         schema: || obj(json!({ "density": {"type": "number"}, "anisotropy": {"type": "number"} }), &[]),
     },
     Tool {
+        name: "scene_import_model",
+        description: "Import a binary glTF (.glb, inside the allowed root) as a model object. The mesh is embedded in the project; re-importing the same file reuses it. Geometry only (no materials/textures); the file is treated as untrusted data and validated.",
+        read_only: false,
+        destructive: false,
+        schema: || {
+            obj(
+                json!({ "path": {"type": "string"}, "name": {"type": "string"}, "position": vec3(), "rotation_deg": vec3(), "color": {"type": "array", "items": {"type": "number", "minimum": 0, "maximum": 1}, "minItems": 3, "maxItems": 3} }),
+                &["path"],
+            )
+        },
+    },
+    Tool {
+        name: "camera_create",
+        description: "Create a named scene camera at 'eye' looking at 'target'. Use its id as camera_id in render_capture_view.",
+        read_only: false,
+        destructive: false,
+        schema: || {
+            obj(
+                json!({ "name": {"type": "string"}, "eye": vec3(), "target": vec3(), "fov_y_deg": {"type": "number", "minimum": 1, "maximum": 170} }),
+                &["name", "eye", "target"],
+            )
+        },
+    },
+    Tool {
         name: "render_capture_view",
         description: "Render the scene from a camera and return a PNG image (optionally also saved inside the allowed root).",
         read_only: true,
         destructive: false,
         schema: || {
             obj(
-                json!({ "eye": vec3(), "target": vec3(), "fov_y_deg": {"type": "number"}, "ortho_height": {"type": "number"}, "width": {"type": "integer", "minimum": 16, "maximum": 4096}, "height": {"type": "integer", "minimum": 16, "maximum": 4096}, "quality": {"enum": ["ultra_low", "low", "medium", "high", "ultra"]}, "exposure": {"type": "number"}, "save_path": {"type": "string"} }),
+                json!({ "camera_id": {"type": "integer", "description": "Scene camera to render from; overrides eye/target/fov"}, "eye": vec3(), "target": vec3(), "fov_y_deg": {"type": "number"}, "ortho_height": {"type": "number"}, "width": {"type": "integer", "minimum": 16, "maximum": 4096}, "height": {"type": "integer", "minimum": 16, "maximum": 4096}, "quality": {"enum": ["ultra_low", "low", "medium", "high", "ultra"]}, "exposure": {"type": "number"}, "save_path": {"type": "string"} }),
                 &[],
             )
         },
@@ -422,7 +446,8 @@ fn run(s: &mut Server, name: &str, a: &Value) -> ToolResult {
             Ok(json!({
                 "name": s.session.name, "path": s.session.path, "unsaved_changes": s.session.is_dirty(),
                 "objects": sc.objects.len(),
-                "counts": { "stage": count("stage"), "truss": count("truss"), "block": count("block"), "fixture": count("fixture") },
+                "counts": { "stage": count("stage"), "truss": count("truss"), "block": count("block"), "fixture": count("fixture"), "model": count("model"), "camera": count("camera") },
+                "assets": sc.assets.len(),
                 "history": { "undo": undo, "redo": redo },
                 "atmosphere": sc.atmosphere,
                 "units": "metres, degrees; Y up; audience at +Z",
@@ -659,6 +684,28 @@ fn run(s: &mut Server, name: &str, a: &Value) -> ToolResult {
                 "model": "direct light only, analytic beam profile, no occlusion; fixture photometry is estimated unless data_source says otherwise",
             }))
         }
+        "scene_import_model" => {
+            let path = s.resolve(&req::<String>(a, "path")?, "glb")?;
+            let bytes = std::fs::read(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+            let name = match opt::<String>(a, "name")? {
+                Some(n) => n,
+                None => path.file_stem().map(|f| f.to_string_lossy().into_owned()).unwrap_or_else(|| "model".into()),
+            };
+            let t =
+                Transform { position: opt(a, "position")?.unwrap_or_default(), rotation_deg: opt(a, "rotation_deg")?.unwrap_or_default() };
+            let color = opt(a, "color")?.unwrap_or([0.7, 0.7, 0.72]);
+            let commands = gnom3d_core::model::import_commands(&s.session.doc.scene, &name, &bytes, t, color)?;
+            exec(s, Command::Batch { commands })
+        }
+        "camera_create" => {
+            let cam = Camera {
+                eye: req(a, "eye")?,
+                target: req(a, "target")?,
+                fov_y_deg: opt(a, "fov_y_deg")?.unwrap_or(50.0),
+                ortho_height: None,
+            };
+            exec(s, insert(req(a, "name")?, cam.object_transform(), ObjectKind::Camera { fov_y_deg: cam.fov_y_deg }))
+        }
         "atmosphere_set" => {
             let mut atm = s.session.doc.scene.atmosphere;
             atm.density = opt(a, "density")?.unwrap_or(atm.density);
@@ -671,11 +718,14 @@ fn run(s: &mut Server, name: &str, a: &Value) -> ToolResult {
 
 fn capture(s: &mut Server, a: &Value) -> Result<Value, String> {
     let d = Camera::default();
-    let cam = Camera {
-        eye: opt(a, "eye")?.unwrap_or(d.eye),
-        target: opt(a, "target")?.unwrap_or(d.target),
-        fov_y_deg: opt(a, "fov_y_deg")?.unwrap_or(d.fov_y_deg),
-        ortho_height: opt(a, "ortho_height")?,
+    let cam = match opt::<ObjectId>(a, "camera_id")? {
+        Some(id) => Camera::from_object(get(s, id)?).ok_or_else(|| format!("object {id} is not a camera"))?,
+        None => Camera {
+            eye: opt(a, "eye")?.unwrap_or(d.eye),
+            target: opt(a, "target")?.unwrap_or(d.target),
+            fov_y_deg: opt(a, "fov_y_deg")?.unwrap_or(d.fov_y_deg),
+            ortho_height: opt(a, "ortho_height")?,
+        },
     };
     let opts = RenderOptions {
         width: opt::<u32>(a, "width")?.unwrap_or(1280).clamp(16, 4096),
