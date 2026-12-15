@@ -23,6 +23,9 @@
 - Haz medido: un archivo IES o LDT del fabricante sustituye la curva genérica del haz en el render
   y en el cálculo de lux (inspector «Aplicar fotometría IES/LDT…», `gnom3d-cli apply-ies`, MCP
   `fixture_apply_photometry`). Zoom, frost e iris lo escalan; el tipo derivado viaja en el `.g3d`.
+- Nodos: «Buscar nodos» en En vivo lista los nodos Art-Net que contestan al ArtPoll y marca los
+  DMX-GNOME; «Leer estado» muestra su modo, universo, mezcla, fuentes y destino (`GET /api/status`).
+  Solo lectura: la configuración del nodo se cambia en su propia web («Abrir su web»).
 - Informes: MCP `report_get` y `report_export`; `gnom3d-cli report` genera rider (Markdown), hoja de patch (CSV) y plano en planta (SVG).
 - Fotometría medida (`gnom3d_core::ies`): lectores para IESNA LM-63 (`.ies`, 1986 sin cabecera, 1991,
   1995 y 2002; tipo C, `TILT=NONE`) y EULUMDAT (`.ldt`, `Isym` 0–4) con validación estricta de entrada

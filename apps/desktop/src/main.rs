@@ -7,6 +7,7 @@ mod theme;
 use eframe::egui::{self, Color32, Key, KeyboardShortcut, Modifiers, RichText, Sense};
 use eframe::egui_wgpu;
 use glam::{EulerRot, Quat, Vec2, Vec3};
+use gnom3d_artnet::discovery::{self, NodeStatus};
 use gnom3d_artnet::recording::{self, Player, Recorder};
 use gnom3d_artnet::{InputState, Merge, Protocol, Receiver};
 use gnom3d_core::arrange::{self, Axis};
@@ -20,7 +21,8 @@ use gnom3d_core::{Fixture, FixtureState, ObjectId, ObjectKind, Scene, SceneObjec
 use gnom3d_mcp::{Config, Server, Session, http};
 use gnom3d_renderer::{FrameStats, Quality, RenderOptions, Renderer};
 use orbit::{Orbit, View};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -210,6 +212,8 @@ struct App {
     recorder: Option<Recorder>,
     /// A loaded recording; while it exists it replaces the network input.
     playback: Option<Playback>,
+    /// DMX-GNOME `GET /api/status` answers, filled by background threads (read only).
+    node_status: Arc<Mutex<BTreeMap<Ipv4Addr, Result<NodeStatus, String>>>>,
     status: String,
     drag: Option<Drag>,
     library_filter: String,
@@ -283,6 +287,7 @@ impl App {
             input: Input::new(),
             recorder: None,
             playback: None,
+            node_status: Arc::default(),
             status,
             drag: None,
             library_filter: String::new(),
@@ -1530,6 +1535,92 @@ impl App {
         }
     }
 
+    fn nodes_section(&mut self, ui: &mut egui::Ui) {
+        let can_poll = matches!(self.input.artnet, Some(Ok(_)));
+        if ui
+            .add_enabled(can_poll, egui::Button::new("Buscar nodos"))
+            .on_hover_text("Envía un ArtPoll: los nodos Art-Net responden quiénes son")
+            .clicked()
+            && let Some(Ok(rx)) = &self.input.artnet
+            && let Err(e) = rx.poll()
+        {
+            self.status = format!("Error: no se pudo enviar el ArtPoll: {e}");
+        }
+        let nodes = self.input.snapshot().nodes;
+        if nodes.is_empty() {
+            theme::hint(ui, "Sin nodos todavía. Los nodos contestan en unos segundos; DMX-GNOME, como mucho cada 2 s.");
+        }
+        for (ip, (node, seen)) in &nodes {
+            let r = &node.reply;
+            ui.horizontal(|ui| {
+                let name = if r.short_name.is_empty() { ip.to_string() } else { r.short_name.clone() };
+                // Dimmed once it stops answering polls; a label here would widen the panel.
+                let stale = seen.elapsed() > Duration::from_secs(30);
+                let color = if stale { theme::FAINT } else { theme::TEXT };
+                let hover =
+                    format!("{}\n{}{}", r.long_name, r.node_report, if stale { "\nSin respuesta desde hace más de 30 s" } else { "" });
+                ui.label(RichText::new(name).color(color)).on_hover_text(hover);
+                ui.label(RichText::new(ip.to_string()).monospace().color(theme::MUTED));
+                if node.is_dmxgnome {
+                    theme::badge(ui, "DMX-GNOME", ACCENT);
+                }
+            });
+            if !node.is_dmxgnome {
+                continue;
+            }
+            ui.horizontal(|ui| {
+                if ui.button("Leer estado").on_hover_text("GET /api/status: solo lectura").clicked() {
+                    let (ip, store) = (*ip, self.node_status.clone());
+                    std::thread::spawn(move || {
+                        let r = discovery::fetch_status(ip, Duration::from_secs(2));
+                        if let Ok(mut m) = store.lock() {
+                            m.insert(ip, r);
+                        }
+                    });
+                }
+                if ui.button("Abrir su web").clicked() {
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(format!("http://{ip}/")));
+                }
+            });
+            let status = self.node_status.lock().ok().and_then(|m| m.get(ip).cloned());
+            match status {
+                Some(Ok(st)) => {
+                    let mode = match st.port_mode() {
+                        Some(discovery::PortMode::DmxOut) => "salida DMX",
+                        Some(discovery::PortMode::DmxIn) => "entrada DMX",
+                        Some(discovery::PortMode::Pixels) => "píxeles",
+                        None => "—",
+                    };
+                    let merge = match st.merge() {
+                        Some(Merge::Ltp) => "LTP",
+                        Some(Merge::Htp) => "HTP",
+                        None => "—",
+                    };
+                    let mut line = format!(
+                        "{mode} · universo {} · mezcla {merge} · {} fuentes",
+                        st.port_universe().map_or("—".into(), |u| u.to_string()),
+                        st.sources().len()
+                    );
+                    if st.port_mode() == Some(discovery::PortMode::DmxIn)
+                        && let Some(t) = st.raw()["port"]["inTarget"].as_str()
+                    {
+                        line.push_str(&format!(" · envía Art-Net a {t}"));
+                    }
+                    if st.holding() == Some(true) {
+                        line.push_str(" · mantiene el último look");
+                    }
+                    theme::hint(ui, &format!("{} {}: {line}", st.name().unwrap_or("Nodo"), st.firmware_version().unwrap_or("")));
+                }
+                Some(Err(e)) => theme::warn(ui, &format!("No responde a /api/status: {e}")),
+                None => {}
+            }
+        }
+        theme::hint(
+            ui,
+            "Para ver aquí la consola de cable: en la web del nodo, modo entrada DMX con destino Art-Net a este equipo. GNOM3D solo lee el nodo; nunca cambia su configuración.",
+        );
+    }
+
     fn recording_section(&mut self, ui: &mut egui::Ui) {
         if let Some(pb) = &mut self.playback {
             ui.label(RichText::new(&pb.name).color(theme::TEXT));
@@ -1627,6 +1718,7 @@ impl App {
             );
         });
         theme::section(ui, "Grabación", true, |ui| self.recording_section(ui));
+        theme::section(ui, "Nodos", false, |ui| self.nodes_section(ui));
         theme::section(ui, "Mezcla", true, |ui| {
             let mut merge = self.input.state.lock().map(|s| s.merge).unwrap_or_default();
             let options = [(Merge::Htp, "HTP", "El valor más alto de cada canal"), (Merge::Ltp, "LTP", "El último valor que cambió")];

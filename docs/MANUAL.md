@@ -213,7 +213,11 @@ Anima pan, tilt y color con dimmer al 100 % y obturador abierto en todos los foc
 
 ### Con un nodo DMX-GNOME
 
-GNOM3D no descubre ni configura nodos DMX-GNOME: toda la configuración del nodo se hace desde la propia interfaz web del nodo.
+GNOM3D encuentra los nodos y lee su estado, pero nunca cambia su configuración: eso se hace desde la propia interfaz web del nodo.
+
+- **Ver los nodos:** en **En vivo › Nodos**, pulsa **Buscar nodos**. Aparecen los nodos Art-Net que contestan (nombre e IP); los DMX-GNOME llevan la etiqueta `DMX-GNOME`. Un DMX-GNOME contesta como mucho cada 2 s; si deja de contestar más de 30 s, su nombre se atenúa.
+- **Leer estado:** muestra el modo del puerto (salida DMX, entrada DMX o píxeles), el universo, la mezcla, el número de fuentes y, en entrada DMX, a dónde envía el Art-Net (`port.inTarget`).
+- **Abrir su web:** abre `http://<IP del nodo>/` en el navegador para configurarlo.
 
 1. **Conectar a la web del nodo:**
    - En modo **hotspot** (configuración de fábrica: red WiFi `DMXgnome-XXXX`, contraseña `dmxgnome`), la interfaz web siempre está en `http://2.0.0.1` (subred `2.0.0.0/8`; tu ordenador recibirá una IP `2.x.x.x`).
@@ -553,5 +557,5 @@ Según `FEATURES.md` y `ROADMAP.md`, estas capacidades aún no están disponible
 - **Fotometría y render:** el haz medido IES/LDT usa el perfil axial medio (sin asimetrías horizontales); el sombreado de superficies es Lambert + Blinn-Phong sin IBL ni texturas en `.glb`; solo las primeras 48 luces en orden de escena proyectan sombras y ocluyen haces en la niebla; el cálculo de lux es directo sin oclusión; sin light culling clustered.
 - **Intercambio y 3D:** MVR no lee ni escribe geometría 3D (los trusses importan con 4 m y escenarios/bloques como cubos de 1 m); en modelos 3D solo se importa `.glb` (sin OBJ, FBX ni STEP).
 - **Editor:** sin capas ni jerarquías de grupos con padre, y sin piezas de esquina o unión para truss.
-- **Red y sincronía:** RDM, OSC, MIDI y timecode MIDI/LTC están planificados; sACN multicast solo se une en la interfaz de red por defecto y falta validarlo con consola física; no hay configuración ni descubrimiento integrado de nodos DMX-GNOME.
+- **Red y sincronía:** RDM, OSC, MIDI y timecode MIDI/LTC están planificados; sACN multicast solo se une en la interfaz de red por defecto y falta validarlo con consola física; los nodos DMX-GNOME se ven y se leen, pero se configuran desde su propia web.
 - **Fuera de alcance por diseño:** cues y línea de tiempo de espectáculo (se programan en la consola externa).

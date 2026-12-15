@@ -339,7 +339,11 @@ fn discovery_targets(bind: Ipv4Addr) -> Vec<SocketAddrV4> {
 }
 
 /// Discover Art-Net nodes by broadcasting one `ArtPoll` and collecting `ArtPollReply` packets
-/// until `timeout`.
+/// until `timeout`, on an ephemeral port.
+///
+/// Only finds nodes that answer to the poll's source port. Nodes that follow Art-Net 4 to the
+/// letter, DMX-GNOME included (it broadcasts its reply to port 6454), answer on port 6454: use
+/// `Receiver::poll` on the Art-Net receiver, which records them in `InputState::nodes`.
 ///
 /// Sends to `255.255.255.255:6454`, and additionally to `2.255.255.255:6454` when `bind` is in
 /// `2.0.0.0/8` (Art-Net 4 primary subnet / DMX-GNOME hotspot network). Replies are deduplicated
@@ -828,6 +832,42 @@ mod tests {
                 0x00, // DiagPriority = 0
             ]
         );
+    }
+
+    #[test]
+    fn art_net_receiver_records_replies_sent_to_port_6454() {
+        // DMX-GNOME broadcasts its ArtPollReply to port 6454: the Art-Net receiver must pick it up.
+        let state = std::sync::Arc::new(std::sync::Mutex::new(crate::InputState::default()));
+        let rx = crate::Receiver::start(crate::Protocol::ArtNet, "127.0.0.1:0", state.clone()).unwrap();
+        let raw = build_poll_reply(
+            Ipv4Addr::new(2, 0, 0, 1),
+            0x0400,
+            0,
+            0,
+            0x2BB9,
+            0x7D00,
+            "DMXgnome-1A2B",
+            "DMXgnome WiFi DMX node",
+            "#0001[0] OK",
+            1,
+            [0x80, 0, 0, 0],
+            [0, 0, 0, 0],
+            [0x80, 0, 0, 0],
+            [0, 0, 0, 0],
+            [0, 0, 0, 0],
+            [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF],
+            0,
+            0,
+        );
+        UdpSocket::bind("127.0.0.1:0").unwrap().send_to(&raw, rx.local_addr).unwrap();
+        let t = Instant::now();
+        while state.lock().unwrap().nodes.is_empty() && t.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let s = state.lock().unwrap();
+        let (node, _) = &s.nodes[&Ipv4Addr::new(2, 0, 0, 1)];
+        assert!(node.is_dmxgnome);
+        assert!(s.universes.is_empty(), "a reply is not DMX");
     }
 
     #[test]

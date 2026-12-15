@@ -168,6 +168,8 @@ pub struct InputState {
     pub dropped: u64,
     /// Last ArtTimeCode received and when.
     pub timecode: Option<(TimeCode, Instant)>,
+    /// Art-Net nodes heard on port 6454 (ArtPollReply), by IP, with when they last answered.
+    pub nodes: BTreeMap<Ipv4Addr, (discovery::Node, Instant)>,
     frames: BTreeMap<u16, Vec<Frame>>,
     tick: u64,
 }
@@ -292,6 +294,11 @@ impl Receiver {
                             s.accept(d.port_address + 1, &d.data, src);
                         } else if let Some(t) = parse_timecode(p) {
                             s.timecode = Some((t, now));
+                        } else if let Some(r) = discovery::parse_artpollreply(p)
+                            && (s.nodes.len() < 256 || s.nodes.contains_key(&r.ip))
+                        {
+                            let is_dmxgnome = discovery::is_dmxgnome_reply(&r);
+                            s.nodes.insert(r.ip, (discovery::Node { reply: r, is_dmxgnome }, now));
                         }
                     }
                     Protocol::Sacn => match sacn::parse(p) {
@@ -311,6 +318,21 @@ impl Receiver {
     /// sACN arrives by multicast, one group per universe: join the groups of these universes.
     /// No-op for Art-Net (broadcast/unicast). Returns the first join error, if any.
     /// shortcut: joins on the default interface only; add an interface picker for multi-NIC show networks.
+    /// Art-Net only: broadcast one ArtPoll from the receiving socket. Nodes answer with
+    /// ArtPollReply to port 6454 (DMX-GNOME broadcasts it there), which this receiver records in
+    /// `InputState::nodes`. A query, never a command: nodes change nothing when polled.
+    pub fn poll(&self) -> std::io::Result<()> {
+        if self.protocol != Protocol::ArtNet {
+            return Ok(());
+        }
+        self.socket.set_broadcast(true)?;
+        let poll = discovery::encode_artpoll();
+        let sent = self.socket.send_to(&poll, (Ipv4Addr::BROADCAST, PORT));
+        // The DMX-GNOME hotspot network (2.0.0.0/8); fails harmlessly without a route to it.
+        let _ = self.socket.send_to(&poll, (Ipv4Addr::new(2, 255, 255, 255), PORT));
+        sent.map(|_| ())
+    }
+
     pub fn join(&self, universes: impl IntoIterator<Item = u16>) -> Result<(), String> {
         if self.protocol != Protocol::Sacn {
             return Ok(());
