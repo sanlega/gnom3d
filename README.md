@@ -6,7 +6,7 @@ Diseño, visualización y simulación de espectáculos en 3D, nativo en Rust. Pa
 DMX-GNOME. Es un visualizador: el DMX llega de fuera (consola, DMX-GNOME) por Art-Net o sACN; GNOM3D
 no es una consola. Funciona 100 % en local; la IA (vía MCP) es opcional.
 
-> Estado: **Fase 1 cerrada** (primera sección vertical). Ver [FEATURES.md](FEATURES.md) para saber qué está
+> Estado: **fases 0–9 cerradas** (editor, iluminación, estándares, en vivo, informes, contenido, documentación y distribución). Ver [FEATURES.md](FEATURES.md) para saber qué está
 > implementado y verificado, y [ROADMAP.md](ROADMAP.md) para lo que falta.
 
 ## Qué hace hoy
