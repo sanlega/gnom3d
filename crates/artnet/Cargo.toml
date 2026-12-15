@@ -1,6 +1,6 @@
 [package]
 name = "gnom3d-artnet"
-description = "DMX over the network: Art-Net 4 and sACN (E1.31) receive for the digital twin, plus a loopback test sender"
+description = "DMX over the network (Art-Net 4, sACN) and timecode input (ArtTimeCode, MTC, LTC), plus a loopback test sender"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,3 +8,5 @@ license.workspace = true
 [dependencies]
 gnom3d-core = { workspace = true }
 serde_json = { workspace = true }
+midir = "0.11"
+cpal = "0.18"

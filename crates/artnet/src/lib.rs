@@ -5,6 +5,8 @@
 //! `n` (1..=63999) is GNOM3D universe `n`. Both protocols write one shared [`InputState`].
 
 pub mod discovery;
+pub mod ltc;
+pub mod mtc;
 pub mod recording;
 pub mod sacn;
 
@@ -56,7 +58,7 @@ pub fn encode(port_address: u16, sequence: u8, data: &[u8]) -> Vec<u8> {
 
 const OP_TIMECODE: u16 = 0x9700;
 
-/// ArtTimeCode (Art-Net 4): time sent by a console or a media server. Display only.
+/// SMPTE timecode received from a console or show playback (ArtTimeCode, MTC or LTC). Display only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TimeCode {
     pub hours: u8,
@@ -69,7 +71,33 @@ pub struct TimeCode {
 
 impl TimeCode {
     pub fn rate(&self) -> &'static str {
-        ["24 fps", "25 fps", "29.97 DF", "30 fps"][self.kind as usize]
+        match self.kind {
+            0 => "24 fps",
+            1 => "25 fps",
+            2 => "29.97 DF",
+            _ => "30 fps",
+        }
+    }
+}
+
+/// Active timecode source feeding [`InputState::timecode`]. Defaults to Art-Net.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum TimeCodeSource {
+    None,
+    #[default]
+    ArtNet,
+    Midi,
+    Ltc,
+}
+
+impl TimeCodeSource {
+    pub fn label(self) -> &'static str {
+        match self {
+            TimeCodeSource::None => "Ninguno",
+            TimeCodeSource::ArtNet => "Art-Net",
+            TimeCodeSource::Midi => "MIDI",
+            TimeCodeSource::Ltc => "LTC",
+        }
     }
 }
 
@@ -166,8 +194,10 @@ pub struct InputState {
     pub last_packet: Option<Instant>,
     /// Senders ignored because a universe already had `MAX_SOURCES_PER_UNIVERSE`.
     pub dropped: u64,
-    /// Last ArtTimeCode received and when.
-    pub timecode: Option<(TimeCode, Instant)>,
+    /// Active timecode source filter. Defaults to Art-Net.
+    pub timecode_source: TimeCodeSource,
+    /// Last timecode received from the active source, with its source and arrival time.
+    pub timecode: Option<(TimeCode, TimeCodeSource, Instant)>,
     /// Art-Net nodes heard on port 6454 (ArtPollReply), by IP, with when they last answered.
     pub nodes: BTreeMap<Ipv4Addr, (discovery::Node, Instant)>,
     frames: BTreeMap<u16, Vec<Frame>>,
@@ -196,7 +226,23 @@ impl InputState {
     /// Forget everything received: the scene goes back to its own state.
     pub fn clear(&mut self) {
         let merge = self.merge;
-        *self = Self { merge, ..Default::default() };
+        let timecode_source = self.timecode_source;
+        *self = Self { merge, timecode_source, ..Default::default() };
+    }
+
+    /// Change the active timecode source and drop any stale value from the previous source.
+    pub fn set_timecode_source(&mut self, source: TimeCodeSource) {
+        if self.timecode_source != source {
+            self.timecode_source = source;
+            self.timecode = None;
+        }
+    }
+
+    /// Store an incoming timecode frame if it matches the selected [`TimeCodeSource`].
+    pub fn accept_timecode(&mut self, source: TimeCodeSource, tc: TimeCode, at: Instant) {
+        if self.timecode_source == source && source != TimeCodeSource::None {
+            self.timecode = Some((tc, source, at));
+        }
     }
 
     fn top_priority(frames: Option<&Vec<Frame>>) -> Option<u8> {
@@ -293,7 +339,7 @@ impl Receiver {
                                 UniverseSource { protocol, from, name: String::new(), priority: ARTNET_PRIORITY, last: now, packets: 0 };
                             s.accept(d.port_address + 1, &d.data, src);
                         } else if let Some(t) = parse_timecode(p) {
-                            s.timecode = Some((t, now));
+                            s.accept_timecode(TimeCodeSource::ArtNet, t, now);
                         } else if let Some(r) = discovery::parse_artpollreply(p)
                             && (s.nodes.len() < 256 || s.nodes.contains_key(&r.ip))
                         {
@@ -467,5 +513,32 @@ mod tests {
         assert_eq!(parse_timecode(&bad), None);
         assert_eq!(parse_timecode(&p[..18]), None);
         assert_eq!(parse(&p), None, "not DMX");
+    }
+
+    #[test]
+    fn timecode_source_filters_and_resets_stale_values() {
+        let mut s = InputState::default();
+        assert_eq!(s.timecode_source, TimeCodeSource::ArtNet);
+        let t1 = TimeCode { hours: 1, minutes: 0, seconds: 0, frames: 0, kind: 1 };
+        let t2 = TimeCode { hours: 2, minutes: 0, seconds: 0, frames: 0, kind: 1 };
+        let now = Instant::now();
+
+        s.accept_timecode(TimeCodeSource::Midi, t2, now);
+        assert!(s.timecode.is_none(), "MIDI ignored while Art-Net is selected");
+        s.accept_timecode(TimeCodeSource::ArtNet, t1, now);
+        assert_eq!(s.timecode.map(|(tc, src, _)| (tc, src)), Some((t1, TimeCodeSource::ArtNet)));
+
+        s.set_timecode_source(TimeCodeSource::Midi);
+        assert!(s.timecode.is_none(), "switching source clears previous timecode");
+        s.accept_timecode(TimeCodeSource::ArtNet, t1, now);
+        assert!(s.timecode.is_none());
+        s.accept_timecode(TimeCodeSource::Midi, t2, now);
+        assert_eq!(s.timecode.map(|(tc, src, _)| (tc, src)), Some((t2, TimeCodeSource::Midi)));
+
+        s.clear();
+        assert_eq!(s.timecode_source, TimeCodeSource::Midi, "clear preserves selected timecode source");
+        s.set_timecode_source(TimeCodeSource::None);
+        s.accept_timecode(TimeCodeSource::None, t1, now);
+        assert!(s.timecode.is_none());
     }
 }
