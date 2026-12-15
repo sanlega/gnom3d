@@ -2,6 +2,10 @@
 
 ## Sin publicar
 
+- Informes: color por tipo de luminaria (mismo color y letra en equipo, patch y planos); dossier
+  rediseñado con portada, índice, secciones numeradas, totales, barra de canales por universo y tabla
+  de cargas en truss; logo propio en portada, cabeceras y cajetín (**Archivo › Logo de los informes…**,
+  `gnom3d-cli logo`).
 - Informes en PDF final: `dossier.pdf` (A4: resumen, equipo, patch por universo, comprobaciones, y
   los planos en A3), `planta.pdf` y `alzado.pdf` (A3 a escala normalizada, leyenda con letra por tipo,
   cajetín) y `patch.csv` para Excel en español (`;`, BOM, universo y canal separados). Sustituyen a

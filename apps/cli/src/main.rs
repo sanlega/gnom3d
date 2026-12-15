@@ -19,6 +19,7 @@ USAGE:
   gnom3d-cli bench [--fixtures 100,500] [--frames N] [--width W] [--height H] [--quality Q]
   gnom3d-cli artnet-test <file.g3d> [--sacn] [--target 127.0.0.1:6454|5568] [--seconds S]
   gnom3d-cli report <file.g3d> <out_dir>
+  gnom3d-cli logo <logo.png|.jpg|.svg> | --remove   (logo printed on every report)
   gnom3d-cli import-gdtf <file.g3d> <fixture.gdtf>
   gnom3d-cli apply-ies <file.g3d> <beam.ies|.ldt> [--type TYPE_ID]
   gnom3d-cli export-mvr <file.g3d> <out.mvr>
@@ -212,6 +213,7 @@ fn run(args: &[String]) -> Result<(), String> {
         Some("bench") => bench(args),
         Some("artnet-test") => artnet_test(args),
         Some("report") => report(args),
+        Some("logo") => logo(args),
         _ => Err(USAGE.into()),
     }
 }
@@ -364,6 +366,18 @@ fn artnet_test(args: &[String]) -> Result<(), String> {
 }
 
 /// Write the printed paperwork into `out_dir`: dossier, plan and elevation (PDF) and patch (CSV).
+fn logo(args: &[String]) -> Result<(), String> {
+    let path = gnom3d_reports::logo_path().ok_or("no config folder (APPDATA/HOME)")?;
+    if positional(args, 1)? == "--remove" {
+        gnom3d_reports::remove_logo()?;
+        println!("logo removed");
+    } else {
+        gnom3d_reports::save_logo(Path::new(positional(args, 1)?))?;
+        println!("logo saved to {}", path.display());
+    }
+    Ok(())
+}
+
 fn report(args: &[String]) -> Result<(), String> {
     let p = project::load(Path::new(positional(args, 1)?))?;
     let out_dir = Path::new(positional(args, 2)?);

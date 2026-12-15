@@ -62,7 +62,7 @@ pub(crate) fn wrap(s: &str, size: f32, bold: bool, width: f32) -> Vec<String> {
 
 /// Cuts `s` with an ellipsis so it fits `width`.
 /// "Halo 7" -> "Halo": the name without its trailing number, or "" when it has none.
-fn series(name: &str) -> String {
+pub(crate) fn series(name: &str) -> String {
     let base = name.trim_end_matches(|c: char| c.is_ascii_digit());
     if base.len() == name.len() { String::new() } else { base.trim_end().to_owned() }
 }
@@ -215,6 +215,26 @@ pub(crate) fn type_letter(i: usize) -> String {
     s.iter().rev().collect()
 }
 
+/// Colour of the type with legend index `i` and the text colour readable on it. Print-safe hues that
+/// stay apart from each other; past 12 types they repeat and only the letter tells them apart.
+pub(crate) fn type_color(i: usize) -> (&'static str, &'static str) {
+    const PALETTE: [(&str, &str); 12] = [
+        ("#2b6cb0", "#fff"),
+        ("#e03131", "#fff"),
+        ("#2f9e44", "#fff"),
+        ("#f08c00", "#000"),
+        ("#7048e8", "#fff"),
+        ("#0c8599", "#fff"),
+        ("#d6336c", "#fff"),
+        ("#fcc419", "#000"),
+        ("#8d5b3a", "#fff"),
+        ("#74c0fc", "#000"),
+        ("#a9e34b", "#000"),
+        ("#868e96", "#fff"),
+    ];
+    PALETTE[i % PALETTE.len()]
+}
+
 /// Fixture types in the scene, most used first, with their legend letter.
 pub(crate) fn fixture_types(scene: &Scene) -> Vec<(String, usize)> {
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
@@ -227,12 +247,12 @@ pub(crate) fn fixture_types(scene: &Scene) -> Vec<(String, usize)> {
 }
 
 /// Symbol of a fixture category, centred on (0, 0), `r` its radius.
-fn symbol(out: &mut String, category: Option<Category>, body: Option<Body>, r: f32) {
+fn symbol(out: &mut String, category: Option<Category>, body: Option<Body>, r: f32, fill: &str) {
     match (category, body) {
         (Some(Category::Par), _) | (None, Some(Body::Can { .. })) => {
             let _ = write!(
                 out,
-                "<rect x=\"{:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"{:.2}\" rx=\"{:.2}\" fill=\"#ffffff\" stroke=\"#000\" stroke-width=\"0.9\"/>",
+                "<rect x=\"{:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"{:.2}\" rx=\"{:.2}\" fill=\"{fill}\" stroke=\"#000\" stroke-width=\"0.9\"/>",
                 -r * 0.75,
                 -r * 1.05,
                 r * 1.5,
@@ -243,7 +263,7 @@ fn symbol(out: &mut String, category: Option<Category>, body: Option<Body>, r: f
         (Some(Category::LedBar), _) | (None, Some(Body::Bar { .. })) => {
             let _ = write!(
                 out,
-                "<rect x=\"{:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"{:.2}\" fill=\"#ffffff\" stroke=\"#000\" stroke-width=\"0.9\"/>",
+                "<rect x=\"{:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"{:.2}\" fill=\"{fill}\" stroke=\"#000\" stroke-width=\"0.9\"/>",
                 -r * 1.6,
                 -r * 0.6,
                 r * 3.2,
@@ -251,15 +271,15 @@ fn symbol(out: &mut String, category: Option<Category>, body: Option<Body>, r: f
             );
         }
         (Some(Category::MovingWash), _) => {
-            let _ = write!(out, "<circle r=\"{r:.2}\" fill=\"#d9d9d9\" stroke=\"#000\" stroke-width=\"0.9\"/>");
+            let _ = write!(out, "<circle r=\"{r:.2}\" fill=\"{fill}\" stroke=\"#000\" stroke-width=\"0.9\"/>");
         }
         (Some(Category::MovingBeam), _) => {
-            let _ = write!(out, "<circle r=\"{r:.2}\" fill=\"#ffffff\" stroke=\"#000\" stroke-width=\"1.8\"/>");
+            let _ = write!(out, "<circle r=\"{r:.2}\" fill=\"{fill}\" stroke=\"#000\" stroke-width=\"1.8\"/>");
         }
         _ => {
             let _ = write!(
                 out,
-                "<circle r=\"{r:.2}\" fill=\"#ffffff\" stroke=\"#000\" stroke-width=\"0.9\"/><circle r=\"{:.2}\" fill=\"none\" stroke=\"#000\" stroke-width=\"0.5\"/>",
+                "<circle r=\"{r:.2}\" fill=\"{fill}\" stroke=\"#000\" stroke-width=\"0.9\"/><circle r=\"{:.2}\" fill=\"none\" stroke=\"#000\" stroke-width=\"0.5\"/>",
                 r * 0.72
             );
         }
@@ -317,7 +337,7 @@ pub fn drawing_svg(info: &DocInfo, scene: &Scene, view: PlotView) -> String {
     let worlds = scene.world_transforms();
     let world_of = |o: &SceneObject| worlds.get(&o.id).copied().unwrap_or(o.transform);
     let types = fixture_types(scene);
-    let letter_of: BTreeMap<&str, String> = types.iter().enumerate().map(|(i, (t, _))| (t.as_str(), type_letter(i))).collect();
+    let index_of: BTreeMap<&str, usize> = types.iter().enumerate().map(|(i, (t, _))| (t.as_str(), i)).collect();
 
     // Drawing area (left of the panel) and scale.
     let area = [MARGIN + 34.0, MARGIN + 26.0, A3_W - MARGIN - PANEL_W - 12.0, A3_H - MARGIN - 14.0];
@@ -448,7 +468,9 @@ pub fn drawing_svg(info: &DocInfo, scene: &Scene, view: PlotView) -> String {
                     0.0
                 };
                 let _ = write!(out, "<g transform=\"translate({:.2} {:.2}) rotate({angle:.1})\">", c.x, c.y);
-                symbol(&mut out, t.map(|t| t.category), t.map(|t| t.body), r);
+                let idx = index_of.get(f.type_id.as_str()).copied();
+                let (fill, ink) = idx.map_or(("#fff", "#000"), type_color);
+                symbol(&mut out, t.map(|t| t.category), t.map(|t| t.body), r, fill);
                 let _ = write!(out, "</g>");
                 // Fixed fixtures show where they point; moving heads are re-aimed show by show.
                 if matches!(t.map(|t| t.category), Some(Category::Par | Category::LedBar)) && view == PlotView::Top {
@@ -462,10 +484,10 @@ pub fn drawing_svg(info: &DocInfo, scene: &Scene, view: PlotView) -> String {
                         tip.y
                     );
                 }
-                if let Some(l) = letter_of.get(f.type_id.as_str()) {
+                if let Some(l) = idx.map(type_letter) {
                     let _ = write!(
                         out,
-                        "<text x=\"{:.2}\" y=\"{:.2}\" font-size=\"{:.1}\" font-weight=\"bold\" text-anchor=\"middle\">{l}</text>",
+                        "<text x=\"{:.2}\" y=\"{:.2}\" font-size=\"{:.1}\" font-weight=\"bold\" fill=\"{ink}\" text-anchor=\"middle\">{l}</text>",
                         c.x,
                         c.y + r * 0.36,
                         (r * 1.05).min(6.5)
@@ -700,7 +722,7 @@ fn panel(
     y += 8.0;
 
     // Title block height, reserved at the bottom.
-    let block_h = 150.0;
+    let block_h = if info.logo.is_some() { 196.0 } else { 150.0 };
     let limit = bottom - block_h - (if view == PlotView::Front { 90.0 } else { 70.0 });
     let mut shown = 0;
     for (i, (type_id, n)) in types.iter().enumerate() {
@@ -714,10 +736,11 @@ fn panel(
         }
         let cy = y + row_h / 2.0;
         let _ = write!(out, "<g transform=\"translate({} {cy:.2})\">", tx + 8.0);
-        symbol(out, t.map(|t| t.category), t.map(|t| t.body), 6.0);
+        let (fill, ink) = type_color(i);
+        symbol(out, t.map(|t| t.category), t.map(|t| t.body), 6.0, fill);
         let _ = write!(
             out,
-            "</g><text x=\"{}\" y=\"{:.2}\" font-size=\"6.3\" font-weight=\"bold\" text-anchor=\"middle\">{}</text>",
+            "</g><text x=\"{}\" y=\"{:.2}\" font-size=\"6.3\" font-weight=\"bold\" fill=\"{ink}\" text-anchor=\"middle\">{}</text>",
             tx + 8.0,
             cy + 2.2,
             type_letter(i)
@@ -849,6 +872,10 @@ fn panel(
     let by = bottom - block_h;
     let _ = writeln!(out, "<line x1=\"{x0}\" y1=\"{by}\" x2=\"{x1}\" y2=\"{by}\" stroke=\"#000\" stroke-width=\"1.2\"/>");
     let mut ty = by + 18.0;
+    if let Some(logo) = &info.logo {
+        out.push_str(&logo.svg_image(tx, by + 10.0, width, 36.0, "xMinYMid"));
+        ty += 46.0;
+    }
     for l in wrap(&info.show, 12.0, true, width).iter().take(2) {
         let _ = writeln!(out, "<text x=\"{tx}\" y=\"{ty:.2}\" font-size=\"12\" font-weight=\"bold\">{}</text>", escape_xml(l));
         ty += 14.0;

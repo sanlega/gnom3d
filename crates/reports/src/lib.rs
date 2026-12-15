@@ -4,6 +4,7 @@
 //! derived from built-in generic fixture types (`DataSource::Estimated`) are always marked
 //! as estimates.
 
+mod logo;
 mod markdown;
 mod pdf;
 mod svg;
@@ -16,6 +17,7 @@ use gnom3d_core::fixtures::{self, DataSource};
 use gnom3d_core::{ObjectId, ObjectKind, Scene, SceneObject, geometry};
 use serde::Serialize;
 
+pub use logo::{Logo, logo_path, remove_logo, save_logo, saved_logo};
 pub use markdown::{patch_csv, rider_markdown};
 pub use pdf::{dossier_pdf, drawing_pdf};
 
@@ -40,16 +42,19 @@ pub struct DocInfo {
     pub show: String,
     /// As printed, e.g. `2026-12-16`.
     pub date: String,
+    /// Printed on the dossier cover, page headers and drawing title blocks.
+    pub logo: Option<Logo>,
 }
 
 impl DocInfo {
-    /// `show` dated today (UTC).
+    /// `show` dated today (UTC), with the saved logo if there is one.
     pub fn today(show: &str) -> Self {
         let days = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() / 86_400) as i64;
         let (y, m, d) = civil_from_days(days);
         Self {
             show: if show.trim().is_empty() { "Show sin título".to_owned() } else { show.to_owned() },
             date: format!("{y:04}-{m:02}-{d:02}"),
+            logo: saved_logo(),
         }
     }
 
@@ -524,6 +529,46 @@ fn point_to_part_distance(point: Vec3, m: Mat4) -> f32 {
 /// Production checks for a lighting designer / production manager:
 /// DMX conflicts, unknown fixture types, unpatched fixtures, potentially floating fixtures,
 /// universes in use, and estimated total power and current on a 230 V phase.
+/// Fixtures hung on one truss (the nearest truss above them) and their weight.
+pub(crate) struct TrussLoad {
+    pub id: ObjectId,
+    pub length: f32,
+    pub count: usize,
+    pub kg: f32,
+    pub estimated: bool,
+    /// Fixtures of unknown type, whose weight is not added.
+    pub unknown: usize,
+}
+
+pub(crate) fn truss_loads(scene: &Scene) -> Vec<TrussLoad> {
+    let mut loads: BTreeMap<ObjectId, (usize, f32, bool, usize)> = BTreeMap::new();
+    for (obj, f) in scene.fixtures() {
+        let mut up = obj.parent;
+        while let Some(p) = up.and_then(|id| scene.get(id)) {
+            if matches!(p.kind, ObjectKind::Truss { .. }) {
+                let e = loads.entry(p.id).or_default();
+                e.0 += 1;
+                match fixtures::find(&f.type_id) {
+                    Some(t) => {
+                        e.1 += t.weight_kg;
+                        e.2 |= t.data_source == DataSource::Estimated;
+                    }
+                    None => e.3 += 1,
+                }
+                break;
+            }
+            up = p.parent;
+        }
+    }
+    loads
+        .into_iter()
+        .filter_map(|(id, (count, kg, estimated, unknown))| match scene.get(id).map(|o| &o.kind) {
+            Some(ObjectKind::Truss { length }) => Some(TrussLoad { id, length: *length, count, kg, estimated, unknown }),
+            _ => None,
+        })
+        .collect()
+}
+
 pub fn checks(scene: &Scene) -> Vec<Check> {
     let mut out = Vec::new();
 
@@ -661,27 +706,8 @@ pub fn checks(scene: &Scene) -> Vec<Check> {
 
     // 5c. Weight hung on each truss (fixtures whose nearest truss ancestor it is). Data only: the
     // allowed load depends on the truss model and span, which GNOM3D does not know.
-    let mut loads: BTreeMap<ObjectId, (usize, f32, bool, usize)> = BTreeMap::new();
-    for (obj, f) in scene.fixtures() {
-        let mut up = obj.parent;
-        while let Some(p) = up.and_then(|id| scene.get(id)) {
-            if matches!(p.kind, ObjectKind::Truss { .. }) {
-                let e = loads.entry(p.id).or_default();
-                e.0 += 1;
-                match fixtures::find(&f.type_id) {
-                    Some(t) => {
-                        e.1 += t.weight_kg;
-                        e.2 |= t.data_source == DataSource::Estimated;
-                    }
-                    None => e.3 += 1,
-                }
-                break;
-            }
-            up = p.parent;
-        }
-    }
-    for (id, (count, kg, estimated, unknown)) in loads {
-        let Some(ObjectKind::Truss { length }) = scene.get(id).map(|o| &o.kind) else { continue };
+    for TrussLoad { id, length, count, kg, estimated, unknown } in truss_loads(scene) {
+        let length = &length;
         let source = if estimated { "pesos estimados" } else { "pesos de biblioteca" };
         let unknown = if unknown > 0 { format!(", {unknown} sin peso conocido (no sumadas)") } else { String::new() };
         out.push(Check {

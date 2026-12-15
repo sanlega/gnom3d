@@ -695,6 +695,20 @@ impl App {
         };
     }
 
+    fn logo_dialog(&mut self) {
+        let Some(p) = rfd::FileDialog::new()
+            .set_title("Logo para los informes")
+            .add_filter("Imagen", &["png", "jpg", "jpeg", "svg", "PNG", "JPG", "JPEG", "SVG"])
+            .pick_file()
+        else {
+            return;
+        };
+        self.status = match gnom3d_reports::save_logo(&p) {
+            Ok(()) => "Logo guardado: saldrá en los próximos informes".to_owned(),
+            Err(e) => format!("Error: {e}"),
+        };
+    }
+
     fn apply_photometry_dialog(&mut self) {
         let Some(p) = rfd::FileDialog::new().add_filter("Fotometría", &["ies", "ldt", "IES", "LDT"]).pick_file() else { return };
         let ids = self.fixture_targets().0;
@@ -1244,9 +1258,26 @@ impl App {
                 if ui.button("Exportar MVR…").clicked() {
                     self.export_mvr_dialog();
                 }
-                if ui.button("Exportar informes…").on_hover_text("Rider, hoja de patch, planta y alzado frontal en una carpeta").clicked()
+                if ui
+                    .button("Exportar informes…")
+                    .on_hover_text("Dossier técnico, planta y alzado en PDF y hoja de patch CSV en una carpeta")
+                    .clicked()
                 {
                     self.export_reports_dialog();
+                }
+                let has_logo = gnom3d_reports::logo_path().is_some_and(|p| p.exists());
+                if ui
+                    .button(if has_logo { "Cambiar logo de los informes…" } else { "Logo de los informes…" })
+                    .on_hover_text("PNG, JPEG o SVG. Sale en la portada, en las cabeceras y en el cajetín de los planos de todos los shows")
+                    .clicked()
+                {
+                    self.logo_dialog();
+                }
+                if has_logo && ui.button("Quitar logo de los informes").clicked() {
+                    self.status = match gnom3d_reports::remove_logo() {
+                        Ok(()) => "Logo quitado de los informes".to_owned(),
+                        Err(e) => format!("Error: {e}"),
+                    };
                 }
                 if ui.button("Importar modelo GLB…").clicked() {
                     self.import_dialog();
