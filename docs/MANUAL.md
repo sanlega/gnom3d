@@ -73,7 +73,7 @@ Descomprime el archivo en la carpeta que prefieras y ejecuta `gnom3d` (o `gnom3d
 
 ### Compilar desde el código fuente
 
-Necesitas una toolchain de Rust `1.90` o superior y una GPU compatible con `wgpu`.
+Necesitas una toolchain de Rust `1.90` o superior y una GPU compatible con `wgpu` (en Linux, además de las cabeceras X11/Wayland, instala `libasound2-dev` y `pkg-config` para el soporte de timecode MIDI/LTC).
 
 ```sh
 cargo build --release --workspace
@@ -176,9 +176,10 @@ En sACN, GNOM3D solo procesa paquetes de datos de dimmer (start code `0x00`), ig
 
 ### El panel «En vivo»
 
-Pulsa `2` o la pestaña **En vivo**. El panel derecho se divide en cinco secciones:
+Pulsa `2` o la pestaña **En vivo**. El panel derecho agrupa los controles de recepción y monitoreo:
 
 - **Entradas:** conmutadores para activar o detener la escucha de **Art-Net** (`UDP 6454`) y **sACN** (`UDP 5568`). Si un puerto no puede abrirse, se muestra el mensaje de error aquí y una insignia roja en la barra de estado.
+- **Timecode:** selector de origen (**Art-Net**, **MIDI**, **LTC** o **Ninguno**), selector de puerto MIDI o entrada de audio cuando corresponda, valor actual y avisos si no hay dispositivo o permiso. Por defecto escucha solo **Art-Net**; los dispositivos MIDI o de audio únicamente se abren cuando los eliges.
 - **Grabación:** controles para grabar y reproducir sesiones DMX (ver [sección 5](#5-grabación-y-reproducción-de-sesiones-dmx)).
 - **Mezcla:** selector **HTP** / **LTP** y control del último look.
   - Si llegan varias fuentes al mismo universo, siempre mandan solo las fuentes activas con la **prioridad más alta** (Art-Net cuenta como `100`; sACN va de `0` a `200`).
@@ -195,7 +196,14 @@ En la barra de estado inferior aparecen las insignias verdes **ART-NET IN** y **
 
 ### Timecode
 
-GNOM3D lee paquetes **ArtTimeCode** (Art-Net 4) en el puerto UDP `6454`. Mientras llegan paquetes (con un margen de 2 s desde el último), la barra de estado muestra `TC HH:MM:SS:FF`. Al pasar el ratón se muestra la cadencia detectada (`24 fps`, `25 fps`, `29.97 DF` o `30 fps`). Es solo informativo: no dispara acciones ni cues.
+GNOM3D recibe timecode SMPTE (solo lectura, nunca emite) desde tres orígenes, elegibles en **En vivo** → **Timecode**:
+
+- **Art-Net** (por defecto): lee paquetes **ArtTimeCode** (Art-Net 4) en el puerto UDP `6454`.
+- **MIDI (MTC):** recibe mensajes *quarter-frame* (`0xF1`, reconstruidos con el desfase estándar de 2 fotogramas) y *full-frame* SysEx (`F0 7F … 01 01 hh mm ss ff F7`) desde el puerto MIDI de entrada que elijas.
+- **LTC (audio):** decodifica SMPTE LTC (*biphase-mark*, trama de 80 bits con sincronismo `0x3FFD` y bandera *drop-frame*) desde cualquier canal (hasta 8) de la entrada de audio seleccionada.
+- **Ninguno:** desactiva la recepción de timecode.
+
+Por seguridad y rendimiento, GNOM3D no abre ningún puerto MIDI ni entrada de audio al arrancar: solo los abre cuando seleccionas un dispositivo concreto en **En vivo** → **Timecode**. Mientras llegan fotogramas (con un margen de 2 s desde el último), la barra de estado muestra `TC <origen> HH:MM:SS:FF` (`Art-Net`, `MIDI` o `LTC`) y al pasar el ratón indica la cadencia detectada (`24 fps`, `25 fps`, `29.97 DF` o `30 fps`). Es solo informativo: no dispara cues ni se guarda en grabaciones `.g3drec`.
 
 ### Probar sin consola (`gnom3d-cli artnet-test`)
 
@@ -508,7 +516,7 @@ Al guardar se usa escritura atómica: escribe primero `<archivo>.g3d.tmp`, copia
 
 ### Grabación DMX `.g3drec`
 
-Formato binario compacto: cabecera de 8 bytes `G3DREC1\n` seguida de registros de 518 bytes (`u32` milisegundos desde el inicio en little-endian, `u16` universo en little-endian y los 512 bytes de canales). Solo guarda un universo cuando cambia al menos un canal. Al abrir se valida la cabecera, la integridad de los registros, que el tiempo no retroceda y que el tamaño no supere 512 MiB.
+Formato binario compacto: cabecera de 8 bytes `G3DREC1\n` seguida de registros de 518 bytes (`u32` milisegundos desde el inicio en little-endian, `u16` universo en little-endian y los 512 bytes de canales). Solo guarda un universo cuando cambia al menos un canal; **no almacena timecode**. Al abrir se valida la cabecera, la integridad de los registros, que el tiempo no retroceda y que el tamaño no supere 512 MiB.
 
 ### Resumen de extensiones
 
@@ -566,5 +574,5 @@ Según `FEATURES.md` y `ROADMAP.md`, estas capacidades aún no están disponible
 - **Fotometría y render:** el haz medido IES/LDT usa el perfil axial medio (sin asimetrías horizontales); el sombreado de superficies es Lambert + Blinn-Phong sin IBL ni texturas en `.glb`; solo las primeras 48 luces en orden de escena proyectan sombras y ocluyen haces en la niebla; el cálculo de lux es directo sin oclusión; sin light culling clustered.
 - **Intercambio y 3D:** MVR no lee ni escribe geometría 3D (los trusses importan con 4 m y escenarios/bloques como cubos de 1 m); en modelos 3D solo se importa `.glb` (sin OBJ, FBX ni STEP).
 - **Editor:** sin capas y sin piezas de esquina o unión para truss.
-- **Red y sincronía:** RDM, OSC, MIDI y timecode MIDI/LTC están planificados; sACN multicast solo se une en la interfaz de red por defecto y falta validarlo con consola física; los nodos DMX-GNOME se ven y se leen, pero se configuran desde su propia web.
+- **Red y sincronía:** RDM, OSC y control MIDI (más allá de timecode MTC) están planificados; las grabaciones `.g3drec` no guardan timecode; sACN multicast solo se une en la interfaz de red por defecto y falta validarlo con consola física; los nodos DMX-GNOME se ven y se leen, pero se configuran desde su propia web.
 - **Fuera de alcance por diseño:** cues y línea de tiempo de espectáculo (se programan en la consola externa).
