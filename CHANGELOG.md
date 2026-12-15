@@ -1,5 +1,11 @@
 # Changelog
 
+## En desarrollo
+
+- Fotometría medida (`gnom3d_core::ies`): lectores para IESNA LM-63 (`.ies`, 1986 sin cabecera, 1991,
+  1995 y 2002; tipo C, `TILT=NONE`) y EULUMDAT (`.ldt`, `Isym` 0–4) con validación estricta de entrada
+  no confiable, perfil axial, ángulos de haz/campo (50 % / 10 %) e integración de lúmenes totales.
+
 ## 0.4.0 — 2026-12-15 — óptica (Fase 3, parte 1)
 
 - Estrobo, iris, frost, gobos con rotación y prisma de 3 caras, dibujados en superficies y en los
