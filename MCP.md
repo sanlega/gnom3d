@@ -41,6 +41,7 @@ Nombres `area_accion` (los clientes rechazan puntos). Todas devuelven `structure
 | fotometría | `fixture_apply_photometry` (`.ies`/`.ldt` dentro de la raíz) |
 | MVR | `scene_import_mvr`, `project_export_mvr` (`.mvr` dentro de la raíz; sobrescribir pide `confirm:true`) |
 | fixture.import_gdtf | `fixture_type_import_gdtf` (`.gdtf` dentro de la raíz; devuelve `type_id` y lo no simulado) |
+| fixture.export_gdtf | `fixture_type_export_gdtf` (`type_id` integrado o importado → `.gdtf` dentro de la raíz; sobrescribir pide `confirm:true`) |
 
 **No implementadas todavía** (ver ROADMAP.md): project.list/snapshot/restore/export/get_statistics,
 scene.group/find/get_bounds, venue.* (paredes, gradas, escaleras, import de planos,

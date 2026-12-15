@@ -341,6 +341,15 @@ GNOM3D lee archivos **GDTF 1.1 y 1.2** (`.gdtf`) para trabajar con direcciones y
   gnom3d-cli import-gdtf show.g3d foco.gdtf
   ```
 - **MCP:** herramienta `fixture_type_import_gdtf`.
+
+**Exportar un tipo a GDTF** (para otro visualizador o consola):
+
+```bash
+gnom3d-cli export-gdtf generic.spot foco.gdtf
+gnom3d-cli export-gdtf gdtf.fabricante.modelo foco.gdtf --project show.g3d   # tipo importado en un show
+```
+
+Por MCP: `fixture_type_export_gdtf`. Se escriben los modos y canales (16 bits incluidos), las tablas de funciones de obturador, gobo y prisma, las ruedas de color y de gobos (sin imágenes) y los datos del haz (ángulo, flujo, potencia, peso). No se escriben modelos 3D, imágenes de gobo ni el haz medido IES/LDT.
 - **MVR:** los `.gdtf` embebidos dentro de un archivo `.mvr` se importan automáticamente al importar el MVR.
 
 Los tipos importados se guardan embebidos dentro del proyecto `.g3d` para que el show se abra igual en otro equipo, y la importación puede deshacerse con `Ctrl+Z`.
@@ -474,7 +483,7 @@ GNOM3D incluye un servidor Model Context Protocol (`gnom3d-mcp`) que permite a c
 | Recinto | `venue_create_stage`, `venue_create_truss`, `venue_create_led_screen` | Crear un escenario rectangular, un truss recto genérico o una pantalla LED DMX. |
 | Focos, luz y DMX | `fixture_search_library`, `fixture_get_specifications`, `fixture_add`, `fixture_set_attributes`, `fixture_set_patch`, `fixture_auto_patch`, `fixture_get_dmx_state`, `lighting_calculate_illuminance`, `atmosphere_set` | Buscar y consultar la biblioteca, añadir/colgar focos, ajustar luz y óptica, patchear, leer canales DMX, calcular lux en puntos y configurar haze. |
 | Informes | `report_get`, `report_export` | Rider, hoja de patch, plano en planta y comprobaciones; exportarlos dentro de la raíz. |
-| Importar y exportar | `fixture_type_import_gdtf`, `fixture_apply_photometry`, `scene_import_mvr`, `project_export_mvr`, `scene_import_model` | Importar focos `.gdtf`, importar/exportar escenas `.mvr` e importar modelos `.glb` dentro de la raíz. |
+| Importar y exportar | `fixture_type_import_gdtf`, `fixture_type_export_gdtf`, `fixture_apply_photometry`, `scene_import_mvr`, `project_export_mvr`, `scene_import_model` | Importar focos `.gdtf`, importar/exportar escenas `.mvr` e importar modelos `.glb` dentro de la raíz. |
 | Cámaras y render | `camera_create`, `render_capture_view` | Crear cámaras en escena y capturar vistas renderizadas en PNG (devueltas al cliente y opcionalmente guardadas). |
 
 Además expone 6 recursos de solo lectura (`gnom3d://project/current`, `gnom3d://scene/objects`, `gnom3d://fixtures/library`, `gnom3d://dmx/universes`, `gnom3d://reports/validation`, `gnom3d://system/capabilities`) y el prompt guiado `design_stage`.

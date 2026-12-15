@@ -144,6 +144,9 @@ fn attribute(c: &Channel, wheels: &[Wheel]) -> Option<Attribute> {
         "Color1" => return color_wheel_attribute(c, wheels),
         "Zoom" => Attribute::Zoom,
         "Frost1" => Attribute::Frost,
+        "Iris" => Attribute::Iris,
+        // Only a single linear function (stop in the middle) matches GNOM3D's rotation channel.
+        "Gobo1Rotate" if c.functions.len() == 1 && c.functions[0].physical_from == -c.functions[0].physical_to => Attribute::GoboRotation,
         "Shutter1" => Attribute::ShutterTable { ranges: function_table(c, shutter_effect)? },
         "Gobo1" => Attribute::GoboTable { ranges: function_table(c, gobo_effect)? },
         "Prism1" => Attribute::PrismTable { ranges: function_table(c, prism_effect)? },

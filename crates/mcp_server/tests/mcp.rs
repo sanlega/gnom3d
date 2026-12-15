@@ -260,6 +260,13 @@ fn reports_mvr_and_gdtf_stay_inside_the_root() {
     let after = ok(&mut s, "project_get_info", json!({}))["objects"].as_u64().unwrap();
     assert_eq!(after, before * 2);
     assert_eq!(call(&mut s, "fixture_type_import_gdtf", json!({ "path": "missing.gdtf" }))["isError"], true);
+    // GDTF out: a built-in type, inside the root, overwrite needs confirm.
+    ok(&mut s, "fixture_type_export_gdtf", json!({ "type_id": "generic.spot", "path": "spot.gdtf" }));
+    assert!(gnom3d_gdtf::read_gdtf(&std::fs::read(root.join("spot.gdtf")).unwrap()).is_ok());
+    assert_eq!(call(&mut s, "fixture_type_export_gdtf", json!({ "type_id": "generic.spot", "path": "spot.gdtf" }))["isError"], true);
+    ok(&mut s, "fixture_type_export_gdtf", json!({ "type_id": "generic.spot", "path": "spot.gdtf", "confirm": true }));
+    assert_eq!(call(&mut s, "fixture_type_export_gdtf", json!({ "type_id": "generic.spot", "path": "../out.gdtf" }))["isError"], true);
+    assert_eq!(call(&mut s, "fixture_type_export_gdtf", json!({ "type_id": "nope", "path": "x.gdtf" }))["isError"], true);
     let mut ro = server(root.clone(), true);
     assert_eq!(call(&mut ro, "report_export", json!({ "path": "ro.md" }))["isError"], true, "read-only refuses writes");
     std::fs::remove_dir_all(root).ok();

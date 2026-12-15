@@ -368,6 +368,15 @@ const TOOLS: &[Tool] = &[
         schema: || obj(json!({ "path": {"type": "string"}, "confirm": {"type": "boolean"} }), &["path"]),
     },
     Tool {
+        name: "fixture_type_export_gdtf",
+        description: "Write a fixture type (built-in or imported into the open project) as a GDTF file (.gdtf, inside the allowed root): modes, channels, function tables, wheels and beam data; no 3D models or gobo images. Requires confirm:true to overwrite an existing file.",
+        read_only: false,
+        destructive: false,
+        schema: || {
+            obj(json!({ "type_id": {"type": "string"}, "path": {"type": "string"}, "confirm": {"type": "boolean"} }), &["type_id", "path"])
+        },
+    },
+    Tool {
         name: "scene_import_model",
         description: "Import a binary glTF (.glb, inside the allowed root) as a model object. The mesh is embedded in the project; re-importing the same file reuses it. Geometry only (no materials/textures); the file is treated as untrusted data and validated.",
         read_only: false,
@@ -928,6 +937,16 @@ fn run(s: &mut Server, name: &str, a: &Value) -> ToolResult {
             }
             let bytes = gnom3d_mvr::export_mvr(&s.session.doc.scene, &s.session.name)?;
             std::fs::write(&path, bytes).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+            Ok(json!({ "status": "ok", "path": path }))
+        }
+        "fixture_type_export_gdtf" => {
+            let id = req::<String>(a, "type_id")?;
+            let t = gnom3d_core::fixtures::find(&id).ok_or_else(|| format!("unknown fixture type {id}"))?;
+            let path = s.resolve(&req::<String>(a, "path")?, "gdtf")?;
+            if path.exists() && opt::<bool>(a, "confirm")? != Some(true) {
+                return Err(format!("{} exists; pass confirm:true to overwrite it", path.display()));
+            }
+            std::fs::write(&path, gnom3d_gdtf::to_gdtf(t)?).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
             Ok(json!({ "status": "ok", "path": path }))
         }
         "scene_import_model" => {

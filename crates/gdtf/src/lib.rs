@@ -39,8 +39,10 @@
 
 mod convert;
 mod dmx;
+mod export;
 
 pub use convert::to_fixture_type;
+pub use export::to_gdtf;
 
 /// Reads a `.gdtf` file and returns the command that embeds its type in a show, the type id and
 /// what was not simulated.

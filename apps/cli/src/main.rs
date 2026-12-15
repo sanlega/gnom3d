@@ -22,6 +22,7 @@ USAGE:
   gnom3d-cli import-gdtf <file.g3d> <fixture.gdtf>
   gnom3d-cli apply-ies <file.g3d> <beam.ies|.ldt> [--type TYPE_ID]
   gnom3d-cli export-mvr <file.g3d> <out.mvr>
+  gnom3d-cli export-gdtf <type-id> <out.gdtf> [--project file.g3d]
   gnom3d-cli import-mvr <file.g3d> <in.mvr>
 
 Quality: ultra_low | low | medium | high | ultra";
@@ -102,6 +103,18 @@ fn run(args: &[String]) -> Result<(), String> {
             doc.execute(gnom3d_core::Command::Batch { commands }).map_err(|e| e.to_string())?;
             project::save(path, &ProjectFile::new(p.name, doc.scene))?;
             println!("{} fixtures now use {}", ids.len(), types.join(", "));
+            Ok(())
+        }
+        Some("export-gdtf") => {
+            // Imported types live in a project: loading it registers them.
+            if let Some(project) = flag(args, "--project") {
+                project::load(Path::new(project))?;
+            }
+            let id = positional(args, 1)?;
+            let t = gnom3d_core::fixtures::find(id).ok_or_else(|| format!("unknown fixture type {id}"))?;
+            let out = positional(args, 2)?;
+            std::fs::write(out, gnom3d_gdtf::to_gdtf(t)?).map_err(|e| e.to_string())?;
+            println!("wrote {out}");
             Ok(())
         }
         Some("export-mvr") => {

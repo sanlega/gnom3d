@@ -2,6 +2,9 @@
 
 ## Sin publicar
 
+- Exportar GDTF: `gnom3d-cli export-gdtf <tipo> <archivo.gdtf> [--project show.g3d]` y la
+  herramienta MCP `fixture_type_export_gdtf` escriben un GDTF 1.2 con modos, canales, tablas de
+  funciones, ruedas y datos del haz. Al importar GDTF también se leen `Iris` y `Gobo1Rotate` lineal.
 - GDTF: obturador/estrobo (`Shutter1`), gobo (`Gobo1`, con giro de `Gobo1SelectSpin`) y prisma
   (`Prism1`, con giro de `Prism1Rotate`) se leen de su tabla de funciones (`ChannelFunction` y
   `ChannelSet`) en vez de quedar sin simular. Los gobos usan el número de ranura con los gobos
