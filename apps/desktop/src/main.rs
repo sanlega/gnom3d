@@ -1299,7 +1299,7 @@ impl App {
                 None => groups.push((r.kind, vec![idx])),
             }
         }
-        egui::ScrollArea::vertical().id_salt("explorer").max_height(ui.available_height() * 0.5).show(ui, |ui| {
+        egui::ScrollArea::vertical().id_salt("explorer").auto_shrink([false, false]).show(ui, |ui| {
             for (label, roots) in groups {
                 egui::CollapsingHeader::new(RichText::new(format!("{} · {}", kind_names(label).1, roots.len())).color(theme::TEXT))
                     .id_salt(label)
