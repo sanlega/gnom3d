@@ -127,6 +127,8 @@ pub fn to_fixture_type(g: &GdtfFixture) -> Result<(FixtureType, Vec<String>), St
         modes,
         beam_profile: None,
         gobo_images,
+        family: base.family.clone(),
+        emitters: base.emitters,
     };
     let mut t = t;
     let max = t.max_gobo();
@@ -152,6 +154,9 @@ fn attribute(c: &Channel, wheels: &[Wheel]) -> Option<Attribute> {
         "ColorAdd_G" | "ColorRGB_Green" => Attribute::Green,
         "ColorAdd_B" | "ColorRGB_Blue" => Attribute::Blue,
         "ColorAdd_W" => Attribute::White,
+        "ColorAdd_RY" | "ColorAdd_A" => Attribute::Amber,
+        "ColorAdd_GY" | "ColorAdd_L" => Attribute::Lime,
+        "ColorAdd_UV" => Attribute::Uv,
         "ColorSub_C" => Attribute::Cyan,
         "ColorSub_M" => Attribute::Magenta,
         "ColorSub_Y" => Attribute::Yellow,

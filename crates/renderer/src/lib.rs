@@ -996,7 +996,8 @@ impl Renderer {
         self.instances.push(instance(&floor, 3.0, false));
         let worlds = scene.world_transforms();
         let mut cylinders = Vec::new();
-        let mut models: std::collections::BTreeMap<&str, Vec<Instance>> = Default::default();
+        // Keyed by scene asset id, or `family:<n>` for family model meshes.
+        let mut models: std::collections::BTreeMap<String, Vec<Instance>> = Default::default();
         self.screen_draws.clear();
         let active_screens: std::collections::HashSet<ObjectId> =
             scene.objects.iter().filter(|o| matches!(o.kind, gnom3d_core::ObjectKind::LedScreen { .. })).map(|o| o.id).collect();
@@ -1086,24 +1087,31 @@ impl Renderer {
                     // The part is the bounding box; the mesh is already in object space.
                     (Primitive::Model, gnom3d_core::ObjectKind::Model { asset, .. }) => {
                         let whole = Part { matrix: world, ..*p };
-                        models.entry(asset).or_default().push(instance(&whole, kind, selected));
+                        models.entry(asset.clone()).or_default().push(instance(&whole, kind, selected));
                     }
                     (Primitive::Model, _) => {}
+                    (Primitive::Mesh(i), _) => {
+                        let whole = Part { matrix: gnom3d_core::geometry::mesh_frame(p), ..*p };
+                        models.entry(format!("family:{i}")).or_default().push(instance(&whole, kind, selected));
+                    }
                 }
             }
         }
         self.cube_count = self.instances.len() as u32;
         self.instances.extend(cylinders);
-        self.model_meshes.retain(|k, _| scene.assets.contains_key(k));
+        self.model_meshes.retain(|k, _| k.starts_with("family:") || scene.assets.contains_key(k));
         self.model_batches.clear();
         for (asset, list) in models {
-            if !self.model_meshes.contains_key(asset) {
-                let data = mesh::from_model(&scene.assets[asset]);
-                self.model_meshes.insert(asset.to_owned(), mesh::GpuMesh::new(&self.device, &data));
+            if !self.model_meshes.contains_key(&asset) {
+                let data = match asset.strip_prefix("family:").and_then(|i| i.parse().ok()) {
+                    Some(i) => mesh::from_model(gnom3d_core::families::mesh(i)),
+                    None => mesh::from_model(&scene.assets[&asset]),
+                };
+                self.model_meshes.insert(asset.clone(), mesh::GpuMesh::new(&self.device, &data));
             }
             let start = self.instances.len() as u32;
             self.instances.extend(list);
-            self.model_batches.push((asset.to_owned(), start..self.instances.len() as u32));
+            self.model_batches.push((asset, start..self.instances.len() as u32));
         }
         self.lights.clear();
         self.profiles.clear();
@@ -1874,9 +1882,10 @@ mod tests {
         let opts = RenderOptions { width: 160, height: 80, ambient_lux: 0.0, grid: false, bloom: 0.0, ..Default::default() };
         let (img, stats) = r.capture(&doc.scene, &cam, &opts).unwrap();
         assert_eq!(stats.active_lights, 8, "each lit cell emits its own light");
-        let left = img.get_pixel(60, 40).0;
-        let right = img.get_pixel(100, 40).0;
-        assert!(left[0] > 150 && left[2] < 30, "left cells must glow red: {left:?}");
-        assert!(right[2] > 150 && right[0] < 30, "right cells must glow blue: {right:?}");
+        // Cells have gaps between them: look along the bar's middle row, half by half.
+        let half = |xs: std::ops::Range<u32>| xs.map(|x| img.get_pixel(x, 40).0).collect::<Vec<_>>();
+        let (left, right) = (half(20..78), half(82..140));
+        assert!(left.iter().any(|p| p[0] > 150) && left.iter().all(|p| p[2] < 30), "left cells must glow red only");
+        assert!(right.iter().any(|p| p[2] > 150) && right.iter().all(|p| p[0] < 30), "right cells must glow blue only");
     }
 }

@@ -327,6 +327,8 @@ struct App {
     status: String,
     drag: Option<Drag>,
     library_filter: String,
+    /// Manufacturer the library shows; empty = every brand.
+    lib_maker: String,
     library_open: bool,
     lib_filter: library::Filter,
     lib_selected: Option<library::Item>,
@@ -407,6 +409,7 @@ impl App {
             status,
             drag: None,
             library_filter: String::new(),
+            lib_maker: String::new(),
             library_open: false,
             lib_filter: library::Filter::All,
             lib_selected: None,
@@ -822,6 +825,15 @@ impl App {
             );
             let filters: Vec<_> = library::FILTERS.iter().map(|&(f, label)| (f, label, "")).collect();
             theme::segmented(ui, &mut self.lib_filter, &filters);
+            egui::ComboBox::from_id_salt("lib-maker")
+                .selected_text(if self.lib_maker.is_empty() { "Todas las marcas" } else { self.lib_maker.as_str() })
+                .height(420.0)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.lib_maker, String::new(), "Todas las marcas");
+                    for (maker, n) in library::manufacturers() {
+                        ui.selectable_value(&mut self.lib_maker, maker.to_owned(), format!("{maker}  ({n})"));
+                    }
+                });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("Importar GLB…").clicked() {
                     self.import_dialog();
@@ -832,7 +844,7 @@ impl App {
             });
         });
         ui.separator();
-        let items = library::items(self.scene(), self.lib_filter, &self.library_filter);
+        let items = library::items(self.scene(), self.lib_filter, &self.library_filter, &self.lib_maker);
         if self.lib_selected.as_ref().is_none_or(|s| !items.contains(s)) {
             self.lib_selected = items.first().cloned();
         }
@@ -865,7 +877,8 @@ impl App {
 
     fn library_card(&mut self, ui: &mut egui::Ui, item: &library::Item) {
         let (rect, resp) = ui.allocate_exact_size(egui::vec2(176.0, 172.0), Sense::click());
-        let thumb = self.thumbnail(ui.ctx(), item);
+        // Only cards on screen spend the thumbnail budget: the library holds hundreds of fixtures.
+        let thumb = if ui.is_rect_visible(rect) { self.thumbnail(ui.ctx(), item) } else { None };
         let (title, sub) = library::caption(self.scene(), item);
         let p = ui.painter();
         p.rect_filled(rect, theme::RADIUS_CARD, if resp.hovered() { theme::RAISED } else { theme::SURFACE });
@@ -3839,6 +3852,9 @@ fn attribute_label(a: &Attribute) -> String {
         Attribute::Magenta => "Magenta".into(),
         Attribute::Yellow => "Amarillo".into(),
         Attribute::Cto => "CTO".into(),
+        Attribute::Amber => "Ámbar".into(),
+        Attribute::Lime => "Lima".into(),
+        Attribute::Uv => "UV".into(),
         Attribute::ColorWheel { .. } => "Rueda de color".into(),
         Attribute::Zoom => "Zoom".into(),
         Attribute::Iris => "Iris".into(),

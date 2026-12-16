@@ -80,6 +80,10 @@ pub enum Attribute {
     Yellow,
     /// Colour temperature orange: 0 = lamp white, full = warm white (~3200 K).
     Cto,
+    /// Extra additive LED colours, mixed into the beam with `ADDITIVE_TINTS`.
+    Amber,
+    Lime,
+    Uv,
     /// Discrete colour wheel with sorted `(start_dmx, linear sRGB)` slots.
     ColorWheel {
         slots: Vec<ColorSlot>,
@@ -265,6 +269,34 @@ pub struct FixtureType {
     /// through. Gobo index n shows image n - 1; indices past the images use the generic gobos.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gobo_images: Vec<Vec<u8>>,
+    /// Family model that draws the type (`assets/families/<family>.glb`, stretched to `body`);
+    /// `None` or a family that is not bundled: the procedural body.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub family: Option<String>,
+    /// Light-emitting cells drawn on the family model's front face. `None`: one cell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emitters: Option<Emitters>,
+}
+
+/// Most visible LED cells one fixture can draw.
+pub const MAX_EMITTERS: u16 = 256;
+
+/// The visible LEDs of a fixture. Pixel cells (`CellRed`…) are spread over them in order.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Emitters {
+    pub count: u16,
+    pub layout: EmitterLayout,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum EmitterLayout {
+    /// `cols` × `rows` across the face, row by row from the left (−X) and top (−Z).
+    Grid { cols: u16, rows: u16 },
+    /// Concentric rings from the centre (round faces).
+    Rings,
+    /// One row along X (bars, strobes).
+    Line,
 }
 
 pub const PROFILE_SAMPLES: usize = 64;
@@ -373,6 +405,13 @@ impl FixtureType {
         {
             return bad("beam profile must have 64 values within 0..1, not all zero");
         }
+        if let Some(e) = self.emitters
+            && (e.count == 0
+                || e.count > MAX_EMITTERS
+                || matches!(e.layout, EmitterLayout::Grid { cols, rows } if cols == 0 || rows == 0 || u32::from(cols) * u32::from(rows) < u32::from(e.count)))
+        {
+            return bad(&format!("emitters must be 1..={MAX_EMITTERS} and fit their grid"));
+        }
         let (lo, hi) = self.beam_angle_deg;
         if !(0.1..=180.0).contains(&lo) || !(lo..=180.0).contains(&hi) {
             return bad("beam angle must be within 0.1..180 degrees, min <= max");
@@ -468,7 +507,23 @@ fn ch16(attribute: Attribute) -> ChannelDef {
 
 fn built_in() -> &'static [FixtureType] {
     static LIB: OnceLock<Vec<FixtureType>> = OnceLock::new();
-    LIB.get_or_init(build_library)
+    LIB.get_or_init(|| {
+        let mut v = build_library();
+        v.extend(ofl_library());
+        v
+    })
+}
+
+/// Real fixtures converted from the Open Fixture Library (MIT) by `tools/ofl/convert.py`.
+fn ofl_library() -> Vec<FixtureType> {
+    let all: Vec<FixtureType> = serde_json::from_str(include_str!("../data/ofl_library.json")).expect("bundled OFL library is valid JSON");
+    // Every bundled type passes validation (tested); this only guards against a bad regeneration.
+    all.into_iter().filter(|t| t.validate().is_ok()).collect()
+}
+
+fn built_in_index() -> &'static std::collections::HashMap<&'static str, usize> {
+    static INDEX: OnceLock<std::collections::HashMap<&'static str, usize>> = OnceLock::new();
+    INDEX.get_or_init(|| built_in().iter().enumerate().map(|(i, t)| (t.id.as_str(), i)).collect())
 }
 
 /// Types imported at runtime (GDTF), shared by every open scene.
@@ -482,11 +537,11 @@ pub fn library() -> Vec<&'static FixtureType> {
 }
 
 pub fn find(id: &str) -> Option<&'static FixtureType> {
-    built_in().iter().find(|t| t.id == id).or_else(|| IMPORTED.read().ok()?.iter().copied().find(|t| t.id == id))
+    built_in_index().get(id).map(|&i| &built_in()[i]).or_else(|| IMPORTED.read().ok()?.iter().copied().find(|t| t.id == id))
 }
 
 pub fn is_built_in(id: &str) -> bool {
-    built_in().iter().any(|t| t.id == id)
+    built_in_index().contains_key(id)
 }
 
 /// Makes an imported type available to `find`. A type with the same id replaces the previous one;
@@ -622,6 +677,8 @@ fn build_library() -> Vec<FixtureType> {
             modes: vec![moving_rgbw(true), extended("Extended 16ch", moving_rgbw(true), &[Iris, Frost, Gobo, GoboRotation, Prism])],
             beam_profile: None,
             gobo_images: Vec::new(),
+            family: Some("moving_spot".into()),
+            emitters: None,
         },
         FixtureType {
             id: "generic.beam".into(),
@@ -643,6 +700,8 @@ fn build_library() -> Vec<FixtureType> {
             modes: vec![beam_std.clone(), extended("Extended 12ch", beam_std, &[Gobo, GoboRotation, Prism])],
             beam_profile: None,
             gobo_images: Vec::new(),
+            family: Some("moving_beam".into()),
+            emitters: None,
         },
         FixtureType {
             id: "generic.wash".into(),
@@ -664,6 +723,8 @@ fn build_library() -> Vec<FixtureType> {
             modes: vec![moving_rgbw(true), extended("Extended 12ch", moving_rgbw(true), &[Frost])],
             beam_profile: None,
             gobo_images: Vec::new(),
+            family: Some("moving_wash_led".into()),
+            emitters: Some(Emitters { count: 19, layout: EmitterLayout::Rings }),
         },
         FixtureType {
             id: "generic.par64".into(),
@@ -685,6 +746,8 @@ fn build_library() -> Vec<FixtureType> {
             modes: vec![DmxMode { name: "Dimmer 1ch".into(), channels: vec![ch(Dimmer)] }],
             beam_profile: None,
             gobo_images: Vec::new(),
+            family: Some("par_can".into()),
+            emitters: None,
         },
         FixtureType {
             id: "generic.ledpar".into(),
@@ -709,6 +772,8 @@ fn build_library() -> Vec<FixtureType> {
             }],
             beam_profile: None,
             gobo_images: Vec::new(),
+            family: Some("par_led".into()),
+            emitters: Some(Emitters { count: 7, layout: EmitterLayout::Rings }),
         },
         FixtureType {
             id: "generic.ledbar".into(),
@@ -734,6 +799,8 @@ fn build_library() -> Vec<FixtureType> {
             ],
             beam_profile: None,
             gobo_images: Vec::new(),
+            family: Some("bar_led".into()),
+            emitters: Some(Emitters { count: 12, layout: EmitterLayout::Line }),
         },
         FixtureType {
             id: "generic.pixelbar".into(),
@@ -759,6 +826,8 @@ fn build_library() -> Vec<FixtureType> {
             ],
             beam_profile: None,
             gobo_images: Vec::new(),
+            family: Some("bar_led".into()),
+            emitters: Some(Emitters { count: 8, layout: EmitterLayout::Line }),
         },
         FixtureType {
             id: "generic.cmy_spot".into(),
@@ -780,6 +849,8 @@ fn build_library() -> Vec<FixtureType> {
             modes: vec![cmy_std.clone(), extended("Extended 16ch", cmy_std, &[Iris, Frost, Gobo, GoboRotation, Prism])],
             beam_profile: None,
             gobo_images: Vec::new(),
+            family: Some("moving_spot".into()),
+            emitters: None,
         },
         FixtureType {
             id: "generic.wheel_spot".into(),
@@ -801,12 +872,27 @@ fn build_library() -> Vec<FixtureType> {
             modes: vec![wheel_std.clone(), extended("Extended 13ch", wheel_std, &[Iris, Frost, Gobo, GoboRotation, Prism])],
             beam_profile: None,
             gobo_images: Vec::new(),
+            family: Some("moving_spot".into()),
+            emitters: None,
         },
     ]
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn bundled_ofl_library_loads_and_validates() {
+        let all: Vec<FixtureType> = serde_json::from_str(include_str!("../data/ofl_library.json")).unwrap();
+        let bad: Vec<String> = all.iter().filter_map(|t| t.validate().err()).collect();
+        assert!(bad.is_empty(), "{} invalid: {:?}", bad.len(), &bad[..bad.len().min(5)]);
+        assert!(all.len() > 400);
+        let sharpy = find("ofl.clay-paky.sharpy").expect("Clay Paky Sharpy is in the library");
+        assert_eq!(sharpy.manufacturer, "Clay Paky");
+        assert_eq!(sharpy.category, Category::MovingBeam);
+        assert!(sharpy.supports(&Attribute::Pan) && sharpy.supports(&Attribute::Gobo));
+        assert!(find("generic.spot").is_some(), "the generic types stay");
+    }
+
     use super::*;
 
     #[test]
@@ -814,7 +900,9 @@ mod tests {
         let lib = library();
         for (i, a) in lib.iter().enumerate() {
             assert!(lib[i + 1..].iter().all(|b| b.id != a.id), "duplicate id {}", a.id);
-            assert_eq!(a.data_source, DataSource::Estimated, "generic types must stay labelled as estimates");
+            if a.id.starts_with("generic.") {
+                assert_eq!(a.data_source, DataSource::Estimated, "generic types must stay labelled as estimates");
+            }
             a.validate().unwrap_or_else(|e| panic!("built-in {} failed validation: {e}", a.id));
             for m in &a.modes {
                 assert!(m.footprint() > 0 && m.footprint() <= 512);

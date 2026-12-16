@@ -6,6 +6,7 @@ pub mod arrange;
 pub mod camera;
 pub mod command;
 pub mod dmx;
+pub mod families;
 pub mod fixtures;
 pub mod geometry;
 pub mod haze;

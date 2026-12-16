@@ -30,64 +30,125 @@ impl ModelMesh {
 /// Parse a self-contained binary glTF (.glb). glTF is metres and Y-up, like GNOM3D.
 pub fn load_glb(bytes: &[u8]) -> Result<ModelMesh, String> {
     let g = gltf::Gltf::from_slice(bytes).map_err(|e| format!("invalid glTF: {e}"))?;
-    let blob = g.blob.as_deref();
     let scene = g.default_scene().or_else(|| g.scenes().next()).ok_or("the file has no scene")?;
-    let mut m = ModelMesh { positions: vec![], normals: vec![], indices: vec![], min: Vec3::splat(f32::MAX), max: Vec3::splat(f32::MIN) };
-    let mut stack: Vec<(gltf::Node, Mat4)> = scene.nodes().map(|n| (n, Mat4::IDENTITY)).collect();
-    let mut visited = 0usize;
-    while let Some((node, parent)) = stack.pop() {
-        visited += 1;
-        if visited > 100_000 {
-            return Err("node hierarchy too large or cyclic".into());
-        }
-        let world = parent * Mat4::from_cols_array_2d(&node.transform().matrix());
-        stack.extend(node.children().map(|c| (c, world)));
-        let Some(mesh) = node.mesh() else { continue };
-        let normal_m = Mat3::from_mat4(world).inverse().transpose();
-        for prim in mesh.primitives() {
-            if prim.mode() != gltf::mesh::Mode::Triangles {
-                continue;
-            }
-            let reader = prim.reader(|b| match b.source() {
-                gltf::buffer::Source::Bin => blob,
-                gltf::buffer::Source::Uri(_) => None,
-            });
-            let Some(pos) = reader.read_positions() else {
-                return Err("only self-contained .glb files are supported (external buffers found)".into());
-            };
-            let base = m.positions.len();
-            for p in pos {
-                let w = world.transform_point3(Vec3::from(p));
-                m.min = m.min.min(w);
-                m.max = m.max.max(w);
-                m.positions.push(w.to_array());
-            }
-            let count = m.positions.len() - base;
-            let idx: Vec<u32> = match reader.read_indices() {
-                Some(i) => i.into_u32().collect(),
-                None => (0..count as u32).collect(),
-            };
-            if !idx.len().is_multiple_of(3) || idx.iter().any(|&i| i as usize >= count) {
-                return Err("corrupt mesh: index out of range".into());
-            }
-            let flip = world.determinant() < 0.0; // mirrored nodes flip winding
-            for t in idx.chunks(3) {
-                let (a, b, c) = (base as u32 + t[0], base as u32 + t[1], base as u32 + t[2]);
-                m.indices.extend(if flip { [a, c, b] } else { [a, b, c] });
-            }
-            match reader.read_normals() {
-                Some(n) => m.normals.extend(n.map(|n| (normal_m * Vec3::from(n)).normalize_or(Vec3::Y).to_array())),
-                None => m.normals.extend(face_normals(&m.positions[base..], &idx)),
-            }
-            if m.triangles() > MAX_TRIANGLES {
-                return Err(format!("model exceeds {MAX_TRIANGLES} triangles"));
-            }
-        }
+    let mut m = empty_mesh();
+    walk(
+        &g,
+        scene
+            .nodes()
+            .map(|n| {
+                let m = Mat4::from_cols_array_2d(&n.transform().matrix());
+                (n, m)
+            })
+            .collect(),
+        &[],
+        &mut |_, prim, world| append(&g, prim, world, &mut m),
+    )?;
+    finish(m)
+}
+
+/// One mesh per glTF material (base colour, metallic) of the node subtrees in `roots`, each root
+/// drawn with the given transform (its own node transform is not applied), leaving out nodes named in `skip` and their children.
+pub(crate) fn meshes_by_material(
+    g: &gltf::Gltf,
+    roots: Vec<(gltf::Node, Mat4)>,
+    skip: &[&str],
+) -> Result<Vec<(ModelMesh, [f32; 3], f32)>, String> {
+    let mut by_mat: std::collections::BTreeMap<Option<usize>, ModelMesh> = Default::default();
+    walk(g, roots, skip, &mut |_, prim, world| append(g, prim, world, by_mat.entry(prim.material().index()).or_insert_with(empty_mesh)))?;
+    let mut out = Vec::new();
+    for (mat, mesh) in by_mat {
+        let (color, metal) = mat.and_then(|i| g.materials().nth(i)).map_or(([0.05; 3], 0.0), |m| {
+            let pbr = m.pbr_metallic_roughness();
+            let c = pbr.base_color_factor();
+            ([c[0], c[1], c[2]], pbr.metallic_factor())
+        });
+        out.push((finish(mesh)?, color, metal));
     }
+    Ok(out)
+}
+
+fn empty_mesh() -> ModelMesh {
+    ModelMesh { positions: vec![], normals: vec![], indices: vec![], min: Vec3::splat(f32::MAX), max: Vec3::splat(f32::MIN) }
+}
+
+fn finish(m: ModelMesh) -> Result<ModelMesh, String> {
     if m.indices.is_empty() || m.normals.len() != m.positions.len() {
         return Err("the file contains no triangle geometry".into());
     }
     Ok(m)
+}
+
+/// Calls `f` for every triangle primitive under `roots` with its node-to-root transform.
+fn walk<'a>(
+    g: &'a gltf::Gltf,
+    roots: Vec<(gltf::Node<'a>, Mat4)>,
+    skip: &[&str],
+    f: &mut dyn FnMut(&gltf::Node<'a>, &gltf::Primitive<'a>, Mat4) -> Result<(), String>,
+) -> Result<(), String> {
+    let _ = g;
+    let mut stack = roots;
+    let mut visited = 0usize;
+    while let Some((node, world)) = stack.pop() {
+        visited += 1;
+        if visited > 100_000 {
+            return Err("node hierarchy too large or cyclic".into());
+        }
+        if node.name().is_some_and(|n| skip.contains(&n)) {
+            continue;
+        }
+        stack.extend(node.children().map(|c| {
+            let m = world * Mat4::from_cols_array_2d(&c.transform().matrix());
+            (c, m)
+        }));
+        let Some(mesh) = node.mesh() else { continue };
+        for prim in mesh.primitives() {
+            if prim.mode() == gltf::mesh::Mode::Triangles {
+                f(&node, &prim, world)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn append(g: &gltf::Gltf, prim: &gltf::Primitive, world: Mat4, m: &mut ModelMesh) -> Result<(), String> {
+    let blob = g.blob.as_deref();
+    let normal_m = Mat3::from_mat4(world).inverse().transpose();
+    let reader = prim.reader(|b| match b.source() {
+        gltf::buffer::Source::Bin => blob,
+        gltf::buffer::Source::Uri(_) => None,
+    });
+    let Some(pos) = reader.read_positions() else {
+        return Err("only self-contained .glb files are supported (external buffers found)".into());
+    };
+    let base = m.positions.len();
+    for p in pos {
+        let w = world.transform_point3(Vec3::from(p));
+        m.min = m.min.min(w);
+        m.max = m.max.max(w);
+        m.positions.push(w.to_array());
+    }
+    let count = m.positions.len() - base;
+    let idx: Vec<u32> = match reader.read_indices() {
+        Some(i) => i.into_u32().collect(),
+        None => (0..count as u32).collect(),
+    };
+    if !idx.len().is_multiple_of(3) || idx.iter().any(|&i| i as usize >= count) {
+        return Err("corrupt mesh: index out of range".into());
+    }
+    let flip = world.determinant() < 0.0; // mirrored nodes flip winding
+    for t in idx.chunks(3) {
+        let (a, b, c) = (base as u32 + t[0], base as u32 + t[1], base as u32 + t[2]);
+        m.indices.extend(if flip { [a, c, b] } else { [a, b, c] });
+    }
+    match reader.read_normals() {
+        Some(n) => m.normals.extend(n.map(|n| (normal_m * Vec3::from(n)).normalize_or(Vec3::Y).to_array())),
+        None => m.normals.extend(face_normals(&m.positions[base..], &idx)),
+    }
+    if m.triangles() > MAX_TRIANGLES {
+        return Err(format!("model exceeds {MAX_TRIANGLES} triangles"));
+    }
+    Ok(())
 }
 
 /// Area-weighted vertex normals for meshes that ship without them.

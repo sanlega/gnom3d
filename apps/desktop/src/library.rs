@@ -107,8 +107,17 @@ pub const STRUCTURES: &[Structure] = &[
     },
 ];
 
-/// Items shown for a search and filter, fixtures first.
-pub fn items(scene: &Scene, filter: Filter, query: &str) -> Vec<Item> {
+/// Fixture manufacturers in the library, alphabetical, with how many types each has.
+pub fn manufacturers() -> Vec<(&'static str, usize)> {
+    let mut m: std::collections::BTreeMap<&'static str, usize> = std::collections::BTreeMap::new();
+    for t in fixtures::library() {
+        *m.entry(t.manufacturer.as_str()).or_default() += 1;
+    }
+    m.into_iter().collect()
+}
+
+/// Items shown for a search, filter and manufacturer (empty = all), fixtures first.
+pub fn items(scene: &Scene, filter: Filter, query: &str, maker: &str) -> Vec<Item> {
     let q = query.to_lowercase();
     let hit = |s: &str| q.is_empty() || s.to_lowercase().contains(&q);
     let mut out = Vec::new();
@@ -120,9 +129,15 @@ pub fn items(scene: &Scene, filter: Filter, query: &str) -> Vec<Item> {
             Filter::Static => !moving,
             _ => false,
         };
-        if shown && (hit(&t.model) || hit(&t.manufacturer) || hit(category(t.category)) || hit(&t.id)) {
+        if shown
+            && (maker.is_empty() || t.manufacturer == maker)
+            && (hit(&t.model) || hit(&t.manufacturer) || hit(category(t.category)) || hit(&t.id))
+        {
             out.push(Item::Fixture(&t.id));
         }
+    }
+    if !maker.is_empty() {
+        return out;
     }
     if matches!(filter, Filter::All | Filter::Structures) {
         out.extend(STRUCTURES.iter().enumerate().filter(|(_, s)| hit(s.name) || hit(s.hint)).map(|(i, _)| Item::Structure(i)));
@@ -321,7 +336,7 @@ mod tests {
     #[test]
     fn every_item_has_a_framed_preview() {
         let scene = gnom3d_core::templates::empty();
-        let all = items(&scene, Filter::All, "");
+        let all = items(&scene, Filter::All, "", "");
         assert_eq!(all.len(), fixtures::library().len() + STRUCTURES.len());
         for item in &all {
             let s = preview_scene(&scene, item).unwrap();
@@ -331,16 +346,16 @@ mod tests {
             assert!(cam.eye.distance((lo + hi) / 2.0) > (hi - lo).length() / 2.0, "{item:?}: camera inside the object");
         }
         assert!(
-            items(&scene, Filter::Moving, "").iter().all(|i| matches!(i, Item::Fixture(id) if fixtures::find(id).unwrap().is_moving()))
+            items(&scene, Filter::Moving, "", "").iter().all(|i| matches!(i, Item::Fixture(id) if fixtures::find(id).unwrap().is_moving()))
         );
         let gradas = STRUCTURES.iter().position(|s| s.name == "Gradas").unwrap();
-        assert_eq!(items(&scene, Filter::Structures, "grada"), vec![Item::Structure(gradas)]);
+        assert_eq!(items(&scene, Filter::Structures, "grada", ""), vec![Item::Structure(gradas)]);
         // Imported models appear under Models and preview alone, with their mesh.
         let mut doc = gnom3d_core::Document::default();
         let glb = gnom3d_core::model::sample_triangle_glb();
         let cmds = gnom3d_core::model::import_commands(&doc.scene, "tri", &glb, Transform::default(), [1.0; 3]).unwrap();
         doc.execute(gnom3d_core::Command::Batch { commands: cmds }).unwrap();
-        let models = items(&doc.scene, Filter::Models, "");
+        let models = items(&doc.scene, Filter::Models, "", "");
         assert_eq!(models.len(), 1);
         let s = preview_scene(&doc.scene, &models[0]).unwrap();
         assert_eq!((s.objects.len(), s.assets.len()), (1, 1));

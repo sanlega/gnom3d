@@ -10,4 +10,4 @@ glam = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 image = { workspace = true }
-gltf = { version = "1.4", default-features = false, features = ["utils"] }
+gltf = { version = "1.4", default-features = false, features = ["utils", "names"] }

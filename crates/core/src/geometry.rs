@@ -3,7 +3,8 @@
 
 use glam::{Mat4, Quat, Vec3};
 
-use crate::fixtures::{self, Body, ColorSystem};
+use crate::families::{self, Family};
+use crate::fixtures::{self, Body, ColorSystem, EmitterLayout, Emitters, FixtureType};
 use crate::photometry;
 use crate::scene::{ObjectId, ObjectKind, Scene, SceneObject};
 
@@ -14,6 +15,21 @@ pub enum Primitive {
     Cylinder,
     /// Bounding box of an imported model; the renderer draws the model's own mesh instead.
     Model,
+    /// Bounding box of a family model mesh (`families::mesh`); the renderer draws the mesh with
+    /// `mesh_frame`.
+    Mesh(u32),
+}
+
+/// The frame a `Primitive::Mesh` part's mesh is drawn in (its matrix is the mesh's bounding box in
+/// that frame, for picking and plots).
+pub fn mesh_frame(p: &Part) -> Mat4 {
+    match p.primitive {
+        Primitive::Mesh(i) => {
+            let m = families::mesh(i);
+            p.matrix * box_at((m.min + m.max) / 2.0, (m.max - m.min).max(Vec3::splat(1e-4))).inverse()
+        }
+        _ => p.matrix,
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,6 +73,75 @@ fn box_at(center: Vec3, size: Vec3) -> Mat4 {
     Mat4::from_scale_rotation_translation(size, Quat::IDENTITY, center)
 }
 
+/// Where a fixture drawn with its family model puts each part.
+struct FamilyFrames {
+    /// Pieces with the (scaled) frame they are drawn in.
+    parts: Vec<(&'static [families::Piece], Mat4)>,
+    /// Unscaled frame of the emitter face and the face (min, max) at this fixture's size.
+    emitter: (Mat4, Vec3, Vec3),
+}
+
+/// Stretches `fam` to the size of `t` (its body) and poses it with the fixture's pan and tilt.
+fn family_frames(obj: &SceneObject, world: Mat4, t: &FixtureType, fam: &'static Family) -> FamilyFrames {
+    let (lo, hi) = fam.emitter;
+    match (&fam.moving, t.body) {
+        (Some(mv), Body::MovingHead { base, head_radius, head_length }) => {
+            let (pan, tilt) = obj.fixture().map(|f| (f.state.pan_deg, f.state.tilt_deg)).unwrap_or_default();
+            // A head wider than long (moving bar) takes its length along X, and the yoke spans it.
+            let (head_scale, yoke_scale) = if mv.head_size.x > mv.head_size.y {
+                let k = 2.0 * head_radius / mv.head_size.z;
+                let s = Vec3::new(head_length / mv.head_size.x, k, k);
+                (s, s)
+            } else {
+                let k = 2.0 * head_radius / mv.head_size.x;
+                (Vec3::new(k, head_length / mv.head_size.y, k), Vec3::splat(k))
+            };
+            let yoke = world * Mat4::from_translation(Vec3::Y * base[1]) * Mat4::from_rotation_y(pan.to_radians());
+            let head = yoke * Mat4::from_translation(mv.head_at * yoke_scale.y) * Mat4::from_rotation_x(tilt.to_radians());
+            FamilyFrames {
+                parts: vec![
+                    (&fam.base, world * Mat4::from_scale(Vec3::from(base) / fam.base_size)),
+                    (&mv.yoke, yoke * Mat4::from_scale(yoke_scale)),
+                    (&mv.head, head * Mat4::from_scale(head_scale)),
+                ],
+                emitter: (head, lo * head_scale, hi * head_scale),
+            }
+        }
+        _ => {
+            let size = match t.body {
+                Body::Can { radius, length } => Vec3::new(2.0 * radius, length, 2.0 * radius),
+                Body::Bar { length, width, height, .. } => Vec3::new(length, height, width),
+                Body::MovingHead { base, .. } => Vec3::from(base),
+            };
+            let scale = size / fam.base_size;
+            FamilyFrames { parts: vec![(&fam.base, world * Mat4::from_scale(scale))], emitter: (world, lo * scale, hi * scale) }
+        }
+    }
+}
+
+/// The family model of a fixture type, when it has one that is bundled.
+fn family_of(t: &FixtureType) -> Option<&'static Family> {
+    families::get(t.family.as_deref()?)
+}
+
+/// Visible LED cells of a type: its own, or one per pixel of an LED bar.
+fn emitters_of(t: &FixtureType) -> Option<Emitters> {
+    t.emitters.or(match t.body {
+        // One cell is a whole lit face, not a single LED.
+        Body::Bar { cells, .. } if cells > 1 => {
+            Some(Emitters { count: cells.clamp(1, u32::from(fixtures::MAX_EMITTERS)) as u16, layout: EmitterLayout::Line })
+        }
+        _ => None,
+    })
+}
+
+/// The bounding-box part of a model mesh drawn in `frame`.
+fn mesh_part(mesh: u32, frame: Mat4, color: Vec3, surface: Surface, emission: f32) -> Part {
+    let m = families::mesh(mesh);
+    let bbox = box_at((m.min + m.max) / 2.0, (m.max - m.min).max(Vec3::splat(1e-4)));
+    Part { primitive: Primitive::Mesh(mesh), matrix: frame * bbox, color, surface, emission }
+}
+
 struct Head {
     /// Frame of the yoke (after pan) and of the head (after tilt), in world space.
     yoke: Mat4,
@@ -81,6 +166,11 @@ pub struct Beam {
 pub fn fixture_beam_at(obj: &SceneObject, world: Mat4) -> Option<Beam> {
     let f = obj.fixture()?;
     let t = fixtures::find(&f.type_id)?;
+    if let Some(fam) = family_of(t) {
+        let (frame, lo, hi) = family_frames(obj, world, t, fam).emitter;
+        let center = Vec3::new((lo.x + hi.x) / 2.0, hi.y + 0.005, (lo.z + hi.z) / 2.0);
+        return Some(Beam { origin: frame.transform_point3(center), direction: frame.transform_vector3(Vec3::Y).normalize() });
+    }
     let (frame, front) = match t.body {
         Body::MovingHead { base, head_radius, head_length } => {
             let h = moving_head_frames(obj, world, base, head_radius);
@@ -226,6 +316,49 @@ pub fn parts_at(scene: &Scene, obj: &SceneObject, m: Mat4, out: &mut Vec<Part>) 
             };
             let on = if f.state.shutter_open { f.state.dimmer } else { 0.0 };
             let cd = photometry::peak_candela(t.luminous_flux_lm, f.state.zoom_deg) * on;
+            if let Some(fam) = family_of(t) {
+                let frames = family_frames(obj, m, t, fam);
+                for (list, frame) in &frames.parts {
+                    for p in *list {
+                        out.push(mesh_part(p.mesh, *frame, p.color, if p.metal { Surface::Metal } else { Surface::Matte }, 0.0));
+                    }
+                }
+                let (ef, lo, hi) = frames.emitter;
+                let (w, d) = (hi.x - lo.x, hi.z - lo.z);
+                let center = Vec3::new((lo.x + hi.x) / 2.0, hi.y + 0.002, (lo.z + hi.z) / 2.0);
+                let em = emitters_of(t);
+                let cells = families::cell_layout(em.map(|e| e.layout), em.map_or(1, |e| e.count), w, d);
+                let pixels = &f.state.cell_colors;
+                if em.is_none() && !fam.round {
+                    // One rectangular face (panels, strobes): light it whole.
+                    let face = ef * box_at(center, Vec3::new(w * 0.94, 0.004, d * 0.94));
+                    out.push(Part {
+                        primitive: Primitive::Cube,
+                        matrix: face,
+                        color: light,
+                        surface: Surface::Emissive,
+                        emission: cd / (w * d * 0.88).max(1e-4),
+                    });
+                } else {
+                    let area: f32 = cells.iter().map(|(_, size)| std::f32::consts::FRAC_PI_4 * size * size).sum::<f32>().max(1e-5);
+                    for (i, (c, size)) in cells.iter().enumerate() {
+                        let color = if pixels.is_empty() {
+                            light
+                        } else {
+                            pixels.get(i * pixels.len() / cells.len()).map_or(Vec3::ZERO, |&rgb| Vec3::from(rgb))
+                        };
+                        let cell = ef * box_at(center + Vec3::new(c.x, 0.0, c.y), Vec3::new(*size, 0.004, *size));
+                        out.push(Part {
+                            primitive: Primitive::Cylinder,
+                            matrix: cell,
+                            color,
+                            surface: Surface::Emissive,
+                            emission: cd / area,
+                        });
+                    }
+                }
+                return;
+            }
             match t.body {
                 Body::MovingHead { base, head_radius: r, head_length: hl } => {
                     let h = moving_head_frames(obj, m, base, r);

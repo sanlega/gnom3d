@@ -136,6 +136,10 @@ Pulsa `L`, el botón **Añadir desde la biblioteca** en el panel izquierdo o **V
   - `CMY Moving Spot (600 W class)` (mezcla sustractiva CMY + CTO)
   - `Discharge Moving Spot, Colour Wheel (250 W class)` (rueda de color de 8 ranuras)
 
+Además trae **focos reales**: 479 tipos de 98 marcas tomados de Open Fixture Library, con sus modos DMX, ruedas de color, gobos, prismas y píxeles. Usa el desplegable **Todas las marcas** para ver solo los de una marca. Si a un foco le falta un dato (flujo, ángulo, velocidades), se estima y se indica en su ficha. No incluye láseres, máquinas de humo ni pirotecnia. Las marcas que no están (por ejemplo V-Show) se pueden añadir con **Importar GDTF…**.
+
+Cada foco se dibuja con el modelo de su familia (spot, beam, wash LED, barra móvil, PAR LED, PAR64, barra LED, panel, cegadora, estrobo o recorte) estirado a sus medidas. Sus LEDs se dibujan en la cara frontal en anillos, rejilla o línea según el foco, y cada celda toma el color de su píxel cuando llega DMX. Los canales **Ámbar**, **Lima** y **UV** tiñen el haz de forma aproximada.
+
 En el panel izquierdo, debajo de **Añadir desde la biblioteca**, también tienes botones directos para insertar **Escenario**, **Truss**, **Esquina de truss**, **Bloque**, **Pared**, **Escalera**, **Gradas**, **Pantalla LED**, **Público**, **Haze local**, **Máquina de haze**, **Máquina de humo bajo**, **Cámara** (crea una cámara fija desde el punto de vista actual) y **GLB…**.
 
 ### Añadir y colgar focos

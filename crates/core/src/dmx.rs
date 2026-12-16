@@ -370,7 +370,8 @@ fn attr_to_normalized(t: &FixtureType, mode: &DmxMode, s: &FixtureState, attr: &
         Attribute::Cyan => 1.0 - s.color[0],
         Attribute::Magenta => 1.0 - s.color[1],
         Attribute::Yellow => 1.0 - s.color[2],
-        Attribute::Cto => 0.0,
+        // Mixed colours are sent from RGB(W); the extra emitters stay at 0.
+        Attribute::Cto | Attribute::Amber | Attribute::Lime | Attribute::Uv => 0.0,
         // With CMY in the same mode the CMY makes the whole colour: leave the wheel open (whitest
         // slot) so decoding does not apply the colour twice.
         Attribute::ColorWheel { slots } if mode.channels.iter().any(|c| c.attribute == Attribute::Cyan) => {
@@ -394,6 +395,10 @@ fn attr_to_normalized(t: &FixtureType, mode: &DmxMode, s: &FixtureState, attr: &
         Attribute::Other => 0.0,
     }
 }
+
+/// Linear-RGB tint each extra LED colour adds at full: amber (~590 nm), lime (~565 nm) and UV,
+/// which only shows as a faint violet. Approximations for the look, not measured spectra.
+pub const ADDITIVE_TINTS: [[f32; 3]; 3] = [[1.0, 0.42, 0.0], [0.55, 1.0, 0.05], [0.12, 0.0, 0.3]];
 
 /// Fixture & LED screen state → DMX values, for the DMX monitor and test output.
 pub fn encode(scene: &Scene) -> Universes {
@@ -550,6 +555,17 @@ pub fn decode_into(scene: &mut Scene, universes: &Universes) {
                             has_sub = true;
                             cto = n;
                         }
+                        Attribute::Amber | Attribute::Lime | Attribute::Uv => {
+                            has_rgb = true;
+                            let tint = match c.attribute {
+                                Attribute::Amber => ADDITIVE_TINTS[0],
+                                Attribute::Lime => ADDITIVE_TINTS[1],
+                                _ => ADDITIVE_TINTS[2],
+                            };
+                            for k in 0..3 {
+                                rgb[k] += n * tint[k];
+                            }
+                        }
                         Attribute::ColorWheel { slots } => {
                             has_sub = true;
                             let slot = wheel_color(slots, hi as u8);
@@ -688,6 +704,24 @@ mod tests {
                 f.patch = Some(*p);
             }
         }
+    }
+
+    #[test]
+    fn amber_channel_tints_the_beam() {
+        // ADJ 12P HEX IP, mode 2: R G B W A UV Dimmer.
+        let mut s = scene_with(1, "ofl.american-dj.12p-hex-ip");
+        let id = s.objects[0].id;
+        if let ObjectKind::Fixture(f) = &mut s.get_mut(id).unwrap().kind {
+            f.mode = 1;
+            f.patch = Some(DmxAddress { universe: 1, address: 1 });
+        }
+        let mut u = [0u8; 512];
+        u[4] = 255; // amber
+        u[6] = 255; // dimmer
+        decode_into(&mut s, &Universes::from([(1, u)]));
+        let ObjectKind::Fixture(f) = &s.objects[0].kind else { unreachable!() };
+        let c = f.state.color;
+        assert!(c[0] > c[1] && c[1] > c[2] && c[1] > 0.2, "amber light: {c:?}");
     }
 
     #[test]

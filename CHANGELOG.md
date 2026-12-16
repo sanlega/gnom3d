@@ -2,6 +2,13 @@
 
 ## Sin publicar
 
+- Biblioteca de focos reales: 479 tipos de 98 marcas (Clay Paky, Robe, Martin, ARRI, Chauvet, Shehds…)
+  convertidos de Open Fixture Library (MIT) con sus modos DMX, ruedas de color, gobos, prismas y celdas de
+  píxel. Selector de marca en la Biblioteca. Sin láseres, humo ni pirotecnia.
+- Modelos 3D por familia: 11 modelos detallados y ligeros (spot, beam, wash LED, barra móvil, PAR LED,
+  PAR64, barra LED, panel, cegadora, estrobo, recorte) que se estiran al tamaño de cada foco; las celdas
+  LED de la cara se generan según el foco (anillos, rejilla o línea) y siguen el pixel mapping por DMX.
+- Canales Ámbar, Lima y UV (tinte aproximado), también en GDTF (`ColorAdd_RY/GY/UV`).
 - Informes: color por tipo de luminaria (mismo color y letra en equipo, patch y planos); dossier
   rediseñado con portada, índice, secciones numeradas, totales, barra de canales por universo y tabla
   de cargas en truss; logo propio en portada, cabeceras y cajetín (**Archivo › Logo de los informes…**,
