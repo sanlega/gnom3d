@@ -2862,6 +2862,16 @@ impl Renderer {
     }
 }
 
+/// A renderer on one GPU device shared by every test, as the desktop shares eframe's device.
+/// One device per test (up to ~24 in parallel in one process) made the NVIDIA driver time out
+/// and reset the GPU under the realistic passes' load, losing every device mid-test.
+#[cfg(test)]
+pub(crate) fn test_renderer() -> Result<Renderer, String> {
+    static DEVICE: std::sync::OnceLock<Result<(wgpu::Device, wgpu::Queue), String>> = std::sync::OnceLock::new();
+    let shared = DEVICE.get_or_init(|| Renderer::headless().map(|r| (r.device.clone(), r.queue.clone())));
+    shared.clone().map(|(device, queue)| Renderer::new(device, queue))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2873,7 +2883,7 @@ mod tests {
     /// Needs a GPU (or a software adapter). Skips, loudly, when none is available.
     #[test]
     fn headless_capture_shows_beams_in_haze() {
-        let mut r = match Renderer::headless() {
+        let mut r = match test_renderer() {
             Ok(r) => r,
             Err(e) => {
                 eprintln!("SKIPPED: {e}");
@@ -2903,7 +2913,7 @@ mod tests {
 
     #[test]
     fn work_mode_is_readable_and_shows_beams_without_haze() {
-        let mut r = match Renderer::headless() {
+        let mut r = match test_renderer() {
             Ok(r) => r,
             Err(e) => {
                 eprintln!("SKIPPED: {e}");
@@ -2932,7 +2942,7 @@ mod tests {
 
     #[test]
     fn local_haze_volume_shows_beams_only_where_it_is() {
-        let mut r = match Renderer::headless() {
+        let mut r = match test_renderer() {
             Ok(r) => r,
             Err(e) => {
                 eprintln!("SKIPPED: {e}");
@@ -2961,7 +2971,7 @@ mod tests {
 
     #[test]
     fn orthographic_views_see_haze_wherever_the_eye_is() {
-        let mut r = match Renderer::headless() {
+        let mut r = match test_renderer() {
             Ok(r) => r,
             Err(e) => {
                 eprintln!("SKIPPED: {e}");
@@ -3011,7 +3021,7 @@ mod tests {
 
     #[test]
     fn objects_cast_shadows_on_surfaces_and_beams() {
-        let mut r = match Renderer::headless() {
+        let mut r = match test_renderer() {
             Ok(r) => r,
             Err(e) => {
                 eprintln!("SKIPPED: {e}");
@@ -3060,7 +3070,7 @@ mod tests {
 
     #[test]
     fn lux_map_is_hotter_inside_the_beam_and_ignores_exposure() {
-        let mut r = match Renderer::headless() {
+        let mut r = match test_renderer() {
             Ok(r) => r,
             Err(e) => {
                 eprintln!("SKIPPED: {e}");
@@ -3081,7 +3091,7 @@ mod tests {
 
     #[test]
     fn beams_only_is_black_without_haze_and_shows_beams_in_it() {
-        let mut r = match Renderer::headless() {
+        let mut r = match test_renderer() {
             Ok(r) => r,
             Err(e) => {
                 eprintln!("SKIPPED: {e}");
@@ -3103,7 +3113,7 @@ mod tests {
 
     #[test]
     fn clay_lights_neutral_grey_and_wireframe_draws_edges() {
-        let mut r = match Renderer::headless() {
+        let mut r = match test_renderer() {
             Ok(r) => r,
             Err(e) => {
                 eprintln!("SKIPPED: {e}");
@@ -3127,7 +3137,7 @@ mod tests {
 
     #[test]
     fn work_light_lights_surfaces_not_haze() {
-        let mut r = match Renderer::headless() {
+        let mut r = match test_renderer() {
             Ok(r) => r,
             Err(e) => {
                 eprintln!("SKIPPED: {e}");
@@ -3155,7 +3165,7 @@ mod tests {
 
     #[test]
     fn measured_profiles_reach_the_gpu_once_per_type() {
-        let mut r = match Renderer::headless() {
+        let mut r = match test_renderer() {
             Ok(r) => r,
             Err(e) => {
                 eprintln!("SKIPPED: {e}");
@@ -3186,7 +3196,7 @@ mod tests {
 
     #[test]
     fn strobe_prism_and_gobo_shape_the_light() {
-        let mut r = match Renderer::headless() {
+        let mut r = match test_renderer() {
             Ok(r) => r,
             Err(e) => {
                 eprintln!("SKIPPED: {e}");
@@ -3219,7 +3229,7 @@ mod tests {
 
     #[test]
     fn gobo_images_mask_the_beam() {
-        let mut r = match Renderer::headless() {
+        let mut r = match test_renderer() {
             Ok(r) => r,
             Err(e) => {
                 eprintln!("SKIPPED: {e}");
@@ -3262,7 +3272,7 @@ mod tests {
 
     #[test]
     fn imported_model_is_drawn() {
-        let mut r = match Renderer::headless() {
+        let mut r = match test_renderer() {
             Ok(r) => r,
             Err(e) => {
                 eprintln!("SKIPPED: {e}");
@@ -3284,7 +3294,7 @@ mod tests {
 
     #[test]
     fn lit_led_screen_brightens_the_floor_in_front() {
-        let mut r = match Renderer::headless() {
+        let mut r = match test_renderer() {
             Ok(r) => r,
             Err(e) => {
                 eprintln!("SKIPPED: {e}");
@@ -3313,7 +3323,7 @@ mod tests {
 
     #[test]
     fn led_screen_uploads_texture_only_when_pixels_change() {
-        let mut r = match Renderer::headless() {
+        let mut r = match test_renderer() {
             Ok(r) => r,
             Err(e) => {
                 eprintln!("SKIPPED: {e}");
@@ -3389,7 +3399,7 @@ mod tests {
 
     #[test]
     fn pixel_bar_renders_per_cell_segments_and_lights() {
-        let mut r = match Renderer::headless() {
+        let mut r = match test_renderer() {
             Ok(r) => r,
             Err(e) => {
                 eprintln!("SKIPPED: {e}");
@@ -3436,7 +3446,7 @@ mod tests {
     /// The realistic post chain: TAA stills, tone mappers, auto exposure.
     #[test]
     fn taa_tone_mappers_and_auto_exposure() {
-        let mut r = match Renderer::headless() {
+        let mut r = match test_renderer() {
             Ok(r) => r,
             Err(e) => {
                 eprintln!("SKIPPED: {e}");
@@ -3474,7 +3484,7 @@ mod tests {
     /// floor mirrors the lit wall (SSR).
     #[test]
     fn screen_space_effects_add_indirect_light_occlusion_and_reflections() {
-        let mut r = match Renderer::headless() {
+        let mut r = match test_renderer() {
             Ok(r) => r,
             Err(e) => {
                 eprintln!("SKIPPED: {e}");
@@ -3520,7 +3530,7 @@ mod tests {
 
     #[test]
     fn incremental_build_matches_a_fresh_build_after_every_edit() {
-        let (mut r, mut fresh) = match (Renderer::headless(), Renderer::headless()) {
+        let (mut r, mut fresh) = match (test_renderer(), test_renderer()) {
             (Ok(a), Ok(b)) => (a, b),
             (Err(e), _) | (_, Err(e)) => {
                 eprintln!("SKIPPED: {e}");
@@ -3588,7 +3598,7 @@ mod tests {
 
     #[test]
     fn camera_draws_only_instances_in_view() {
-        let mut r = match Renderer::headless() {
+        let mut r = match test_renderer() {
             Ok(r) => r,
             Err(e) => {
                 eprintln!("SKIPPED: {e}");

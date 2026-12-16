@@ -345,9 +345,7 @@ impl Renderer {
         }
         let cap = opts.path_max_samples.max(1);
         let add = opts.path_spp.max(1).min(cap.saturating_sub(st.samples));
-        p.size[2..].copy_from_slice(&[st.samples, add]);
         p.counts[3] = st.samples + add;
-        queue.write_buffer(&st.params, 0, bytemuck::bytes_of(&p));
 
         let group0 = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("path lights"),
@@ -382,14 +380,25 @@ impl Renderer {
         queue.write_buffer(&self.globals_buf, 0, bytemuck::bytes_of(&globals));
 
         let targets = self.targets.as_ref().expect("targets created by render");
-        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("path traced frame") });
-        if add > 0 {
-            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("path trace"), timestamp_writes: None });
-            pass.set_pipeline(&st.pipeline);
-            pass.set_bind_group(0, &group0, &[]);
-            pass.set_bind_group(1, &group1, &[]);
-            pass.dispatch_workgroups(w.div_ceil(8), h.div_ceil(8), 1);
+        // One sample per dispatch, each in its own submission: a dispatch holding several samples of a
+        // big show can run past Windows' ~2 s GPU timeout (TDR), which resets the GPU and loses every
+        // device on it, the desktop's included.
+        for k in 0..add {
+            p.size[2..].copy_from_slice(&[st.samples + k, 1]);
+            queue.write_buffer(&st.params, 0, bytemuck::bytes_of(&p));
+            let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("path trace sample") });
+            {
+                let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("path trace"), timestamp_writes: None });
+                pass.set_pipeline(&st.pipeline);
+                pass.set_bind_group(0, &group0, &[]);
+                pass.set_bind_group(1, &group1, &[]);
+                pass.dispatch_workgroups(w.div_ceil(8), h.div_ceil(8), 1);
+            }
+            queue.submit([enc.finish()]);
         }
+        p.size[2..].copy_from_slice(&[st.samples + add, 0]);
+        queue.write_buffer(&st.params, 0, bytemuck::bytes_of(&p));
+        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("path traced frame") });
         let fullscreen = |enc: &mut wgpu::CommandEncoder,
                           label,
                           view: &wgpu::TextureView,
@@ -565,7 +574,7 @@ mod tests {
 
     #[test]
     fn spot_makes_a_pool_and_bounces_light_onto_a_wall_it_does_not_reach() {
-        let mut r = match Renderer::headless() {
+        let mut r = match crate::test_renderer() {
             Ok(r) => r,
             Err(e) => {
                 eprintln!("SKIPPED: {e}");
