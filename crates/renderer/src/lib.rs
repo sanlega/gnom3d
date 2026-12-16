@@ -1,7 +1,8 @@
 //! GNOM3D Engine. Renders a `gnom3d_core::Scene` into an offscreen sRGB texture:
 //!
-//! 1. shadow pass: one depth map per luminaire (up to `MAX_SHADOWED_LIGHTS`), drawing only the
-//!    set pieces inside its frustum,
+//! 1. shadow pass: the most important luminaires get a depth map in a shared atlas (bigger tiles for
+//!    the more important), drawing only the casters inside the frustum and only when the light or
+//!    those casters changed since the map was last drawn,
 //! 2. depth prepass, then the forward HDR pass (instanced primitives, the luminaires of each screen
 //!    tile evaluated per pixel, shadowed),
 //! 3. volumetric single-scattering pass at half resolution (analytic cone segments, adaptive
@@ -30,10 +31,11 @@ pub use wgpu;
 const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 pub const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
-// shortcut: lights after the first 48 in scene order are unshadowed; pick the most visible ones if shows outgrow it.
-const MAX_SHADOWED_LIGHTS: usize = 48;
 /// Dynamic-offset stride for the per-light shadow matrix (uniform alignment).
 const SHADOW_STRIDE: u64 = 256;
+/// Radius of a luminaire's lens for shadow penumbrae.
+// shortcut: one lens size for every fixture; read it from the fixture type if penumbrae need to differ.
+const LENS_RADIUS: f32 = 0.08;
 
 /// Graphics profiles. Each trades resolution and volumetric sampling for speed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,15 +61,21 @@ impl Quality {
             Quality::Ultra => 1.5,
         }
     }
-    /// Shadow map resolution per luminaire.
+    /// Shadow map resolution of a mid-importance luminaire; the atlas is 16 of these wide.
     pub fn shadow_size(self) -> u32 {
         match self {
-            Quality::UltraLow => 256,
-            Quality::Low => 384,
-            Quality::Medium => 512,
-            Quality::High => 768,
-            Quality::Ultra => 1024,
+            Quality::UltraLow => 128,
+            Quality::Low => 192,
+            Quality::Medium => 256,
+            Quality::High => 384,
+            Quality::Ultra => 512,
         }
+    }
+    /// Shadow atlas budget: `(tile size, tile count)` per importance tier, most important first.
+    /// Medium holds 112 maps in 46 MB.
+    fn shadow_tiers(self) -> [(u32, u32); 4] {
+        let s = self.shadow_size();
+        [(4 * s, 4), (2 * s, 12), (s, 32), (s / 2, 64)]
     }
     /// Samples per beam segment in the volumetric pass.
     pub fn volume_samples(self) -> u32 {
@@ -175,6 +183,10 @@ pub struct FrameStats {
     /// Lights a pixel walks on average (whole-screen ones plus its tile's), and the whole-screen ones.
     pub lights_per_pixel: f32,
     pub global_lights: u32,
+    /// Luminaires with a shadow map this frame, and how many of those maps were drawn again
+    /// (the rest were reused from an earlier frame).
+    pub shadow_maps: u32,
+    pub shadow_redrawn: u32,
 }
 
 #[repr(C)]
@@ -228,11 +240,100 @@ struct ScreenGpu {
     last_pixels: Vec<u8>,
 }
 
-struct Shadows {
+/// One tile of the shadow atlas.
+struct ShadowSlot {
+    x: u32,
+    y: u32,
     size: u32,
-    layers: u32,
-    array_view: wgpu::TextureView,
-    layer_views: Vec<wgpu::TextureView>,
+    tier: u8,
+    /// Light index that drew it last, `u32::MAX` if none.
+    owner: u32,
+    /// Hash of what the tile holds (light matrix and casters); a map is only redrawn when it changes.
+    hash: u64,
+}
+
+struct Shadows {
+    /// The quality the atlas was sized for (None: the 1×1 placeholder).
+    quality: Option<Quality>,
+    view: wgpu::TextureView,
+    slots: Vec<ShadowSlot>,
+}
+
+/// What the shaders read per light, indexed like `lights` (see `ShadowInfo` in common.wgsl).
+#[repr(C)]
+#[derive(Clone, Copy, Default, Pod, Zeroable)]
+struct ShadowInfo {
+    view_proj: [[f32; 4]; 4],
+    rect: [f32; 4],
+    params: [f32; 4],
+}
+
+/// Gives the most important lights (`scores`, 0 = never) the atlas tiles, best tier first. A light
+/// that held a tile of the right tier keeps it (and its cached map); a held tile is favoured so the
+/// ranking does not flicker. Returns each light's tile.
+fn assign_slots(slots: &mut [ShadowSlot], scores: &[f32]) -> Vec<Option<usize>> {
+    let held: Vec<Option<usize>> = {
+        let mut h = vec![None; scores.len()];
+        for (k, s) in slots.iter().enumerate() {
+            if let Some(slot) = h.get_mut(s.owner as usize) {
+                *slot = Some(k);
+            }
+        }
+        h
+    };
+    let mut order: Vec<usize> = (0..scores.len()).filter(|&i| scores[i] > 0.0).collect();
+    let key = |i: usize| scores[i] * if held[i].is_some() { 1.25 } else { 1.0 };
+    order.sort_by(|&a, &b| key(b).total_cmp(&key(a)));
+    let tiers = slots.iter().map(|s| s.tier as usize + 1).max().unwrap_or(0);
+    let capacity: Vec<usize> = (0..tiers).map(|t| slots.iter().filter(|s| s.tier as usize == t).count()).collect();
+    let mut out = vec![None; scores.len()];
+    let mut pending: Vec<(usize, usize)> = Vec::new();
+    let (mut tier, mut left) = (0, capacity.first().copied().unwrap_or(0));
+    let mut kept = vec![false; slots.len()];
+    for i in order {
+        while left == 0 && tier + 1 < tiers {
+            tier += 1;
+            left = capacity[tier];
+        }
+        if left == 0 {
+            break;
+        }
+        left -= 1;
+        match held[i] {
+            Some(k) if slots[k].tier as usize == tier => {
+                out[i] = Some(k);
+                kept[k] = true;
+            }
+            _ => pending.push((i, tier)),
+        }
+    }
+    for (i, tier) in pending {
+        let k = (0..slots.len()).find(|&k| !kept[k] && slots[k].tier as usize == tier).expect("a free tile in every tier with demand");
+        out[i] = Some(k);
+        kept[k] = true;
+    }
+    for s in slots.iter_mut() {
+        s.owner = u32::MAX;
+    }
+    for (i, k) in out.iter().enumerate() {
+        if let Some(k) = k {
+            slots[*k].owner = i as u32;
+        }
+    }
+    out
+}
+
+/// How much a light deserves a shadow map: peak intensity times the screen tiles its beam covers,
+/// falling off with distance from the camera. 0 when it is off screen.
+fn shadow_importance(l: &GpuLight, view_proj: Mat4, width: u32, height: u32, eye: Vec3) -> f32 {
+    let area = tiles::covered_tiles(l, view_proj, width, height) as f32;
+    let peak = l.color[0].max(l.color[1]).max(l.color[2]);
+    peak * area / (10.0 + eye.distance(Vec3::from_slice(&l.pos[..3])))
+}
+
+/// FNV-1a step over one 32-bit word.
+fn mix(h: u64, x: u32) -> u64 {
+    (h ^ x as u64).wrapping_mul(0x100000001b3)
 }
 
 struct Targets {
@@ -272,14 +373,14 @@ pub struct Renderer {
     downsample_pipeline: wgpu::RenderPipeline,
     linear_sampler: wgpu::Sampler,
     shadow_pipeline: wgpu::RenderPipeline,
+    shadow_clear_pipeline: wgpu::RenderPipeline,
     shadow_uniform: wgpu::Buffer,
     shadow_layout: wgpu::BindGroupLayout,
     /// Per shadowed light, the caster instances inside its frustum (indices into the instances).
     caster_ids_buf: wgpu::Buffer,
-    shadow_mats_buf: wgpu::Buffer,
+    shadow_info_buf: wgpu::Buffer,
     shadow_sampler: wgpu::Sampler,
     shadows: Shadows,
-    shadow_count: u32,
     globals_buf: wgpu::Buffer,
     lights_buf: wgpu::Buffer,
     lights_cap: usize,
@@ -307,9 +408,11 @@ pub struct Renderer {
     /// Bumped whenever the output texture is recreated (consumers must re-bind it).
     pub output_generation: u64,
     parts: Vec<Part>,
-    /// Instances are stored cubes first, then cylinders.
+    /// Instances are stored cubes first, then cylinders, then models, then shadow proxies.
     instances: Vec<Instance>,
     cube_count: u32,
+    /// Bounding boxes of the fixture bodies: cubes that only cast shadows (see `cull_casters`).
+    proxy_range: std::ops::Range<u32>,
     /// Imported models: instance range per asset (after cubes and cylinders) and GPU mesh cache.
     model_batches: Vec<(String, std::ops::Range<u32>)>,
     model_meshes: std::collections::HashMap<String, mesh::GpuMesh>,
@@ -388,7 +491,7 @@ impl Renderer {
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Texture {
                         sample_type: wgpu::TextureSampleType::Depth,
-                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        view_dimension: wgpu::TextureViewDimension::D2,
                         multisampled: false,
                     },
                     count: None,
@@ -716,19 +819,38 @@ impl Renderer {
             multiview_mask: None,
             cache: None,
         });
+        // Clears one atlas tile to the far plane: a triangle over the viewport that always passes.
+        let shadow_clear_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("shadow clear"),
+            layout: Some(&shadow_pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shadow_sm,
+                entry_point: Some("vs_clear"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: Default::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Always),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: None,
+            multiview_mask: None,
+            cache: None,
+        });
         let caster_ids_buf = Self::u32_buffer(&device, "caster ids", 1024);
         let shadow_uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("shadow matrices (uniform)"),
-            size: SHADOW_STRIDE * MAX_SHADOWED_LIGHTS as u64,
+            size: SHADOW_STRIDE * 112,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let shadow_mats_buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("shadow matrices (storage)"),
-            size: 64 * MAX_SHADOWED_LIGHTS as u64,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let lights_cap = 64;
+        let shadow_info_buf = Self::shadow_info_buffer(&device, lights_cap);
         let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("shadow"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -736,7 +858,7 @@ impl Renderer {
             compare: Some(wgpu::CompareFunction::LessEqual),
             ..Default::default()
         });
-        let shadows = Self::shadow_maps(&device, 1, 1);
+        let shadows = Self::shadow_atlas(&device, None);
         let fullscreen = |label, layout: &wgpu::PipelineLayout, sm: &wgpu::ShaderModule, entry, format: wgpu::TextureFormat, blend| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
@@ -787,7 +909,6 @@ impl Renderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let lights_cap = 64;
         let lights_buf = Self::storage(&device, lights_cap);
         let profiles_cap = 4;
         let profiles_buf = Self::profile_buffer(&device, profiles_cap);
@@ -810,9 +931,9 @@ impl Renderer {
             &group0_layout,
             &globals_buf,
             &lights_buf,
-            &shadows.array_view,
+            &shadows.view,
             &shadow_sampler,
-            &shadow_mats_buf,
+            &shadow_info_buf,
             &profiles_buf,
             (&gobo_view, &linear_sampler),
             (&tile_ranges_buf, &tile_lights_buf),
@@ -842,13 +963,13 @@ impl Renderer {
             downsample_pipeline,
             linear_sampler,
             shadow_pipeline,
+            shadow_clear_pipeline,
             shadow_uniform,
             shadow_layout,
             caster_ids_buf,
-            shadow_mats_buf,
+            shadow_info_buf,
             shadow_sampler,
             shadows,
-            shadow_count: 0,
             globals_buf,
             lights_buf,
             lights_cap,
@@ -873,6 +994,7 @@ impl Renderer {
             parts: Vec::new(),
             instances: Vec::new(),
             cube_count: 0,
+            proxy_range: 0..0,
             model_batches: Vec::new(),
             model_meshes: Default::default(),
             lights: Vec::new(),
@@ -885,6 +1007,15 @@ impl Renderer {
         device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("lights"),
             size: (cap * std::mem::size_of::<GpuLight>()) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
+    }
+
+    fn shadow_info_buffer(device: &wgpu::Device, cap: usize) -> wgpu::Buffer {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("shadow info"),
+            size: (cap * std::mem::size_of::<ShadowInfo>()) as u64,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         })
@@ -945,7 +1076,7 @@ impl Renderer {
         lights: &wgpu::Buffer,
         shadow_maps: &wgpu::TextureView,
         shadow_sampler: &wgpu::Sampler,
-        shadow_mats: &wgpu::Buffer,
+        shadow_info: &wgpu::Buffer,
         profiles: &wgpu::Buffer,
         (gobo_view, gobo_sampler): (&wgpu::TextureView, &wgpu::Sampler),
         (tile_ranges, tile_lights): (&wgpu::Buffer, &wgpu::Buffer),
@@ -958,7 +1089,7 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 1, resource: lights.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(shadow_maps) },
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(shadow_sampler) },
-                wgpu::BindGroupEntry { binding: 4, resource: shadow_mats.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 4, resource: shadow_info.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 5, resource: profiles.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(gobo_view) },
                 wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::Sampler(gobo_sampler) },
@@ -974,19 +1105,40 @@ impl Renderer {
             &self.group0_layout,
             &self.globals_buf,
             &self.lights_buf,
-            &self.shadows.array_view,
+            &self.shadows.view,
             &self.shadow_sampler,
-            &self.shadow_mats_buf,
+            &self.shadow_info_buf,
             &self.profiles_buf,
             (&self.gobo_view, &self.linear_sampler),
             (&self.tile_ranges_buf, &self.tile_lights_buf),
         );
     }
 
-    fn shadow_maps(device: &wgpu::Device, size: u32, layers: u32) -> Shadows {
+    /// The shadow atlas for `quality`: tiles of each tier packed in rows (None: a 1×1 placeholder).
+    fn shadow_atlas(device: &wgpu::Device, quality: Option<Quality>) -> Shadows {
+        let mut slots = Vec::new();
+        let (mut w, mut h) = (1, 1);
+        if let Some(q) = quality {
+            w = 16 * q.shadow_size();
+            h = 0;
+            for (tier, (size, count)) in q.shadow_tiers().into_iter().enumerate() {
+                let per_row = w / size;
+                for k in 0..count {
+                    slots.push(ShadowSlot {
+                        x: k % per_row * size,
+                        y: h + k / per_row * size,
+                        size,
+                        tier: tier as u8,
+                        owner: u32::MAX,
+                        hash: 0,
+                    });
+                }
+                h += count.div_ceil(per_row) * size;
+            }
+        }
         let tex = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("shadow maps"),
-            size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: layers },
+            label: Some("shadow atlas"),
+            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -994,82 +1146,189 @@ impl Renderer {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
-        let array_view =
-            tex.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
-        let layer_views = (0..layers)
-            .map(|i| {
-                tex.create_view(&wgpu::TextureViewDescriptor {
-                    dimension: Some(wgpu::TextureViewDimension::D2),
-                    base_array_layer: i,
-                    array_layer_count: Some(1),
-                    ..Default::default()
-                })
-            })
-            .collect();
-        Shadows { size, layers, array_view, layer_views }
+        Shadows { quality, view: tex.create_view(&Default::default()), slots }
     }
 
     /// For each shadow matrix, the non-emissive caster instances whose bounding sphere touches its
-    /// frustum: one flat id list, and per light the `(caster, range in the list)` draws.
+    /// frustum: one flat id list, per light the `(caster, range in the list)` draws, and a hash of
+    /// the matrix and of those instances' transforms (equal hash, equal depth map). The `proxy`
+    /// caster group (fixture bounding boxes) skips the box that holds the light itself.
     #[allow(clippy::type_complexity)]
     fn cull_casters(
         &self,
         casters: &[(&mesh::GpuMesh, std::ops::Range<u32>)],
+        proxy: Option<usize>,
         mats: &[Mat4],
-    ) -> (Vec<u32>, Vec<Vec<(usize, std::ops::Range<u32>)>>) {
+        origins: &[Vec3],
+    ) -> (Vec<u32>, Vec<Vec<(usize, std::ops::Range<u32>)>>, Vec<u64>) {
         if mats.is_empty() {
-            return (Vec::new(), Vec::new());
+            return (Vec::new(), Vec::new(), Vec::new());
         }
-        // World bounding spheres once per frame; emissive parts (lenses, LED faces) block no light.
-        let spheres: Vec<Vec<(u32, glam::Vec4)>> = casters
-            .iter()
-            .map(|(m, range)| {
-                range
-                    .clone()
-                    .filter_map(|k| {
-                        let inst = &self.instances[k as usize];
-                        if (inst.material[0] - 2.0).abs() < 0.5 {
-                            return None;
-                        }
-                        let model = Mat4::from_cols_array_2d(&inst.model);
-                        let scale =
-                            model.x_axis.truncate().length().max(model.y_axis.truncate().length()).max(model.z_axis.truncate().length());
-                        Some((k, model.transform_point3(m.bounds.truncate()).extend(m.bounds.w * scale)))
-                    })
-                    .collect()
-            })
-            .collect();
-        let mut ids = Vec::new();
-        let draws = mats
-            .iter()
-            .map(|vp| {
-                let (r0, r1, r2, r3) = (vp.row(0), vp.row(1), vp.row(2), vp.row(3));
-                let planes = [r3 + r0, r3 - r0, r3 + r1, r3 - r1, r2, r3 - r2].map(|p| p / p.truncate().length().max(1e-12));
-                let mut list = Vec::new();
-                for (c, group) in spheres.iter().enumerate() {
-                    let start = ids.len() as u32;
-                    for &(k, s) in group {
-                        if planes.iter().all(|p| p.truncate().dot(s.truncate()) + p.w >= -s.w) {
-                            ids.push(k);
-                        }
-                    }
-                    if ids.len() as u32 > start {
-                        list.push((c, start..ids.len() as u32));
+        // World bounding spheres once per frame, in one list ordered by caster group; emissive parts
+        // (lenses, LED faces) block no light.
+        let mut all: Vec<(usize, u32, glam::Vec4)> = Vec::new();
+        for (c, (m, range)) in casters.iter().enumerate() {
+            for k in range.clone() {
+                let inst = &self.instances[k as usize];
+                if (inst.material[0] - 2.0).abs() < 0.5 {
+                    continue;
+                }
+                let model = Mat4::from_cols_array_2d(&inst.model);
+                let scale = model.x_axis.truncate().length().max(model.y_axis.truncate().length()).max(model.z_axis.truncate().length());
+                all.push((c, k, model.transform_point3(m.bounds.truncate()).extend(m.bounds.w * scale)));
+            }
+        }
+        // A light only tests the spheres in the grid cells (on the ground plane) its frustum's box
+        // touches, plus the few too big for the grid, instead of every sphere in the scene.
+        let (mut lo, mut hi) = (glam::Vec2::MAX, glam::Vec2::MIN);
+        let mut big = Vec::new();
+        for (n, (_, _, s)) in all.iter().enumerate() {
+            if s.w > 48.0 {
+                big.push(n as u32);
+                continue;
+            }
+            let c = glam::Vec2::new(s.x, s.z);
+            lo = lo.min(c - s.w);
+            hi = hi.max(c + s.w);
+        }
+        let cell_size = ((hi - lo).max_element() / 128.0).max(16.0);
+        let dims = ((hi - lo) / cell_size).ceil().max(glam::Vec2::ONE).as_uvec2();
+        let cell_range = |a: glam::Vec2, b: glam::Vec2| {
+            let f = |v: glam::Vec2| ((v - lo) / cell_size).floor().clamp(glam::Vec2::ZERO, (dims - 1).as_vec2()).as_uvec2();
+            (f(a), f(b))
+        };
+        let mut starts = vec![0u32; (dims.x * dims.y) as usize + 1];
+        let each_cell = |f: &mut dyn FnMut(usize, u32)| {
+            for (n, (_, _, s)) in all.iter().enumerate().filter(|(_, (_, _, s))| s.w <= 48.0) {
+                let (a, b) = cell_range(glam::Vec2::new(s.x - s.w, s.z - s.w), glam::Vec2::new(s.x + s.w, s.z + s.w));
+                for y in a.y..=b.y {
+                    for x in a.x..=b.x {
+                        f((y * dims.x + x) as usize, n as u32);
                     }
                 }
+            }
+        };
+        each_cell(&mut |cell, _| starts[cell + 1] += 1);
+        for i in 1..starts.len() {
+            starts[i] += starts[i - 1];
+        }
+        let mut grid = vec![0u32; *starts.last().unwrap() as usize];
+        let mut fill = starts.clone();
+        // Height range of what each cell holds, to reject whole cells against a frustum.
+        let mut cell_y = vec![(f32::MAX, f32::MIN); starts.len() - 1];
+        each_cell(&mut |cell, n| {
+            grid[fill[cell] as usize] = n;
+            fill[cell] += 1;
+            let s = all[n as usize].2;
+            cell_y[cell] = (cell_y[cell].0.min(s.y - s.w), cell_y[cell].1.max(s.y + s.w));
+        });
+        // Transform hashes, worked out when a light first needs an instance.
+        let mut inst_hash = vec![0u64; self.instances.len()];
+        let mut seen = vec![0u32; all.len()];
+        let mut by_group: Vec<Vec<u32>> = vec![Vec::new(); casters.len()];
+        let mut ids = Vec::new();
+        let mut hashes = Vec::with_capacity(mats.len());
+        let draws = mats
+            .iter()
+            .zip(origins)
+            .enumerate()
+            .map(|(li, (vp, &origin))| {
+                let (r0, r1, r2, r3) = (vp.row(0), vp.row(1), vp.row(2), vp.row(3));
+                let planes = [r3 + r0, r3 - r0, r3 + r1, r3 - r1, r2, r3 - r2].map(|p| p / p.truncate().length().max(1e-12));
+                let inv = vp.inverse();
+                let (mut blo, mut bhi) = (glam::Vec2::MAX, glam::Vec2::MIN);
+                for corner in 0..8 {
+                    let ndc =
+                        Vec3::new(if corner & 1 == 0 { -1.0 } else { 1.0 }, if corner & 2 == 0 { -1.0 } else { 1.0 }, (corner >> 2) as f32);
+                    let w = inv.project_point3(ndc);
+                    blo = blo.min(glam::Vec2::new(w.x, w.z));
+                    bhi = bhi.max(glam::Vec2::new(w.x, w.z));
+                }
+                by_group.iter_mut().for_each(Vec::clear);
+                let stamp = li as u32 + 1;
+                let mut test = |n: u32, by_group: &mut Vec<Vec<u32>>| {
+                    if seen[n as usize] == stamp {
+                        return;
+                    }
+                    seen[n as usize] = stamp;
+                    let (c, k, s) = all[n as usize];
+                    if !planes.iter().all(|p| p.truncate().dot(s.truncate()) + p.w >= -s.w) {
+                        return;
+                    }
+                    if proxy == Some(c) && s.truncate().distance(origin) <= s.w + 0.3 {
+                        // The light sits in its own fixture: only that body is left out.
+                        let model = Mat4::from_cols_array_2d(&self.instances[k as usize].model);
+                        let local = model.inverse().transform_point3(origin).abs();
+                        let sx = model.x_axis.truncate().length().max(1e-4);
+                        let sy = model.y_axis.truncate().length().max(1e-4);
+                        let sz = model.z_axis.truncate().length().max(1e-4);
+                        if local.x <= 0.5 + 0.15 / sx && local.y <= 0.5 + 0.15 / sy && local.z <= 0.5 + 0.15 / sz {
+                            return;
+                        }
+                    }
+                    by_group[c].push(n);
+                };
+                for &n in &big {
+                    test(n, &mut by_group);
+                }
+                if lo.x <= hi.x {
+                    let (a, b) = cell_range(blo, bhi);
+                    for y in a.y..=b.y {
+                        for x in a.x..=b.x {
+                            let cell = (y * dims.x + x) as usize;
+                            if starts[cell] == starts[cell + 1] {
+                                continue;
+                            }
+                            let (y0, y1) = cell_y[cell];
+                            let c0 = lo + glam::Vec2::new(x as f32, y as f32) * cell_size;
+                            let centre = Vec3::new(c0.x + cell_size * 0.5, (y0 + y1) * 0.5, c0.y + cell_size * 0.5);
+                            let half = Vec3::new(cell_size * 0.5, (y1 - y0) * 0.5, cell_size * 0.5);
+                            if planes.iter().any(|p| p.truncate().dot(centre) + p.w + p.truncate().abs().dot(half) < 0.0) {
+                                continue;
+                            }
+                            for &n in &grid[starts[cell] as usize..starts[cell + 1] as usize] {
+                                test(n, &mut by_group);
+                            }
+                        }
+                    }
+                }
+                let mut hash = vp.to_cols_array().iter().fold(0xcbf29ce484222325, |h, f| mix(h, f.to_bits()));
+                let mut list = Vec::new();
+                for (c, group) in by_group.iter().enumerate() {
+                    if group.is_empty() {
+                        continue;
+                    }
+                    let start = ids.len() as u32;
+                    hash = mix(hash, c as u32);
+                    for &n in group {
+                        let k = all[n as usize].1;
+                        let h = &mut inst_hash[k as usize];
+                        if *h == 0 {
+                            *h = self.instances[k as usize].model.iter().flatten().fold(0xcbf29ce484222325, |h, f| mix(h, f.to_bits())) | 1;
+                        }
+                        hash = mix(mix(hash, *h as u32), (*h >> 32) as u32);
+                        ids.push(k);
+                    }
+                    list.push((c, start..ids.len() as u32));
+                }
+                hashes.push(hash);
                 list
             })
             .collect();
-        (ids, draws)
+        (ids, draws, hashes)
     }
 
-    /// View-projection of a luminaire's shadow map: a square frustum covering its whole cone.
-    fn light_view_proj(l: &GpuLight) -> Mat4 {
+    /// Shadow-map projection of a luminaire (a square frustum covering its whole cone, out to twice
+    /// its haze range) and the world size of one texel per metre of depth for a `size` map.
+    fn light_view_proj(l: &GpuLight, size: u32) -> (Mat4, f32, f32, f32) {
         let (pos, dir) = (Vec3::from_slice(&l.pos[..3]), Vec3::from_slice(&l.dir[..3]));
         let cutoff_deg = l.dir[3].clamp(-1.0, 1.0).acos().to_degrees();
         // 8 % margin so PCF at the cone edge never samples outside the map.
-        let fov = (2.0 * cutoff_deg * 1.08).clamp(1.0, 170.0);
-        Camera { eye: pos, target: pos + dir, fov_y_deg: fov, ortho_height: None }.view_proj(1.0)
+        let fov = (2.0 * cutoff_deg * 1.08).clamp(1.0, 170.0).to_radians();
+        let (near, far) = (0.1, (l.pos[3] * 2.0).max(5.0));
+        let eye = Camera { eye: pos, target: pos + dir, fov_y_deg: 50.0, ortho_height: None };
+        let proj = glam::camera::rh::proj::directx::perspective(fov, 1.0, near, far);
+        (proj * eye.view(), 2.0 * (fov / 2.0).tan() / size as f32, near, far)
     }
 
     pub fn device(&self) -> &wgpu::Device {
@@ -1210,6 +1469,7 @@ impl Renderer {
         let mut cylinders = Vec::new();
         // Keyed by scene asset id, or `family:<n>` for family model meshes.
         let mut models: std::collections::BTreeMap<String, Vec<Instance>> = Default::default();
+        let mut proxies = Vec::new();
         self.screen_draws.clear();
         let active_screens: std::collections::HashSet<ObjectId> =
             scene.objects.iter().filter(|o| matches!(o.kind, gnom3d_core::ObjectKind::LedScreen { .. })).map(|o| o.id).collect();
@@ -1303,6 +1563,7 @@ impl Renderer {
                     }
                     (Primitive::Model, _) => {}
                     (Primitive::Mesh(i), _) => {
+                        proxies.push(instance(p, 0.0, false));
                         let whole = Part { matrix: gnom3d_core::geometry::mesh_frame(p), ..*p };
                         models.entry(format!("family:{i}")).or_default().push(instance(&whole, kind, selected));
                     }
@@ -1325,6 +1586,10 @@ impl Renderer {
             self.instances.extend(list);
             self.model_batches.push((asset, start..self.instances.len() as u32));
         }
+        // Fixture bodies cast shadows as their bounding boxes (see `cull_casters`).
+        let proxy_start = self.instances.len() as u32;
+        self.instances.extend(proxies);
+        self.proxy_range = proxy_start..self.instances.len() as u32;
         self.lights.clear();
         self.profiles.clear();
         let mut profile_ids: Vec<*const f32> = Vec::new();
@@ -1439,25 +1704,44 @@ impl Renderer {
         if self.lights.len() > self.lights_cap {
             self.lights_cap = self.lights.len().next_power_of_two();
             self.lights_buf = Self::storage(&self.device, self.lights_cap);
+            self.shadow_info_buf = Self::shadow_info_buffer(&self.device, self.lights_cap);
             self.rebuild_group0();
         }
         let work = opts.mode == RenderMode::Work;
-        self.shadow_count = if work { 0 } else { (self.beam_lights as usize).min(MAX_SHADOWED_LIGHTS) as u32 };
-        let size = opts.quality.shadow_size();
-        if self.shadows.size != size || self.shadows.layers < self.shadow_count {
-            let layers = self.shadow_count.max(self.shadows.layers).next_power_of_two().min(MAX_SHADOWED_LIGHTS as u32);
-            self.shadows = Self::shadow_maps(&self.device, size, layers.max(1));
-            self.rebuild_group0();
-        }
-        let shadow_mats: Vec<Mat4> = self.lights[..self.shadow_count as usize].iter().map(Self::light_view_proj).collect();
-        if !shadow_mats.is_empty() {
-            self.queue.write_buffer(&self.shadow_mats_buf, 0, bytemuck::cast_slice(&shadow_mats));
-            let mut padded = vec![0u8; SHADOW_STRIDE as usize * shadow_mats.len()];
-            for (i, m) in shadow_mats.iter().enumerate() {
-                let at = i * SHADOW_STRIDE as usize;
-                padded[at..at + 64].copy_from_slice(bytemuck::bytes_of(m));
+        let vp = camera.view_proj(w as f32 / h as f32);
+        // Shadow maps go to the most important lights; each keeps its tile while it stays in its tier.
+        let mut shadow_info = vec![ShadowInfo::default(); self.lights.len()];
+        let mut jobs: Vec<(usize, usize)> = Vec::new(); // (light, tile)
+        if !work {
+            if self.shadows.quality != Some(opts.quality) {
+                self.shadows = Self::shadow_atlas(&self.device, Some(opts.quality));
+                self.rebuild_group0();
             }
-            self.queue.write_buffer(&self.shadow_uniform, 0, &padded);
+            let scores: Vec<f32> =
+                self.lights[..self.beam_lights as usize].iter().map(|l| shadow_importance(l, vp, w, h, camera.eye)).collect();
+            let tiles = assign_slots(&mut self.shadows.slots, &scores);
+            let atlas = self.shadows.view.texture().size();
+            for (i, t) in tiles.iter().enumerate() {
+                let Some(t) = *t else { continue };
+                let slot = &self.shadows.slots[t];
+                let (mat, texel, near, far) = Self::light_view_proj(&self.lights[i], slot.size);
+                shadow_info[i] = ShadowInfo {
+                    view_proj: mat.to_cols_array_2d(),
+                    rect: [
+                        slot.x as f32 / atlas.width as f32,
+                        slot.y as f32 / atlas.height as f32,
+                        slot.size as f32 / atlas.width as f32,
+                        slot.size as f32 / atlas.height as f32,
+                    ],
+                    params: [texel, near, far, LENS_RADIUS],
+                };
+                jobs.push((i, t));
+            }
+        }
+        let shadow_mats: Vec<Mat4> = jobs.iter().map(|&(i, _)| Mat4::from_cols_array_2d(&shadow_info[i].view_proj)).collect();
+        let origins: Vec<Vec3> = jobs.iter().map(|&(i, _)| Vec3::from_slice(&self.lights[i].pos[..3])).collect();
+        if !self.lights.is_empty() {
+            self.queue.write_buffer(&self.shadow_info_buf, 0, bytemuck::cast_slice(&shadow_info));
         }
         self.queue.write_buffer(&self.instance_buf, 0, bytemuck::cast_slice(&self.instances));
         if !self.lights.is_empty() {
@@ -1472,7 +1756,6 @@ impl Renderer {
         if !self.profiles.is_empty() {
             self.queue.write_buffer(&self.profiles_buf, 0, bytemuck::cast_slice(&self.profiles));
         }
-        let vp = camera.view_proj(w as f32 / h as f32);
         let (haze, haze_count) = Self::haze_volumes(scene);
         // Running haze machines thicken the whole room on top of the scene's haze setting.
         let room_density = scene.atmosphere.density + gnom3d_core::haze::room_density(scene);
@@ -1506,7 +1789,7 @@ impl Renderer {
             inv_view_proj: vp.inverse().to_cols_array_2d(),
             cam_pos: camera.eye.extend(if work { 0.0 } else { opts.bloom.clamp(0.0, 1.0) }).to_array(),
             viewport: [w as f32, h as f32, 1.0 / w as f32, 1.0 / h as f32],
-            atmos: [if work { 0.0 } else { room_density }, scene.atmosphere.anisotropy, 1.0, self.shadow_count as f32],
+            atmos: [if work { 0.0 } else { room_density }, scene.atmosphere.anisotropy, 1.0, jobs.len() as f32],
             params: [opts.ambient_lux, opts.exposure, opts.quality.volume_samples() as f32, opts.frame as f32],
             counts: [self.lights.len() as u32, opts.grid as u32, self.beam_lights, camera.ortho_height.is_some() as u32],
             haze,
@@ -1516,7 +1799,7 @@ impl Renderer {
 
         let targets = self.targets.as_ref().expect("targets created above");
         let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame") });
-        let builtin_end = self.model_batches.first().map_or(self.instances.len() as u32, |(_, r)| r.start);
+        let builtin_end = self.model_batches.first().map_or(self.proxy_range.start, |(_, r)| r.start);
         let draws: Vec<(&mesh::GpuMesh, std::ops::Range<u32>)> = self
             .meshes
             .iter()
@@ -1524,49 +1807,73 @@ impl Renderer {
             .chain(self.model_batches.iter().map(|(a, r)| (&self.model_meshes[a], r.clone())))
             .filter(|(_, r)| !r.is_empty())
             .collect();
-        // Fixture bodies are most of the triangles and would be redrawn into every shadow map; the
-        // set, trusses and stage cast the shadows that read in haze, so only they are casters.
+        // Fixture bodies are most of the triangles, so they cast as their bounding boxes (the last
+        // group); the set, trusses and stage are drawn as they are.
         fn casters(r: &Renderer, builtin_end: u32) -> Vec<(&mesh::GpuMesh, std::ops::Range<u32>)> {
             r.meshes
                 .iter()
                 .zip([0..r.cube_count, r.cube_count..builtin_end])
                 .chain(r.model_batches.iter().filter(|(a, _)| !a.starts_with("family:")).map(|(a, r2)| (&r.model_meshes[a], r2.clone())))
+                .chain(std::iter::once((&r.meshes[0], r.proxy_range.clone())))
                 .filter(|(_, r)| !r.is_empty())
                 .collect()
         }
-        let (caster_ids, shadow_draws) = self.cull_casters(&casters(self, builtin_end), &shadow_mats);
+        let (caster_ids, shadow_draws, hashes) = {
+            let casters = casters(self, builtin_end);
+            let proxy = (!self.proxy_range.is_empty()).then(|| casters.len() - 1);
+            self.cull_casters(&casters, proxy, &shadow_mats, &origins)
+        };
         if (self.caster_ids_buf.size() as usize) < caster_ids.len() * 4 {
             self.caster_ids_buf = Self::u32_buffer(&self.device, "caster ids", caster_ids.len().next_power_of_two());
         }
         if !caster_ids.is_empty() {
             self.queue.write_buffer(&self.caster_ids_buf, 0, bytemuck::cast_slice(&caster_ids));
         }
+        // A map is drawn again only when its light or the casters in its frustum changed.
+        let redraw: Vec<usize> = (0..jobs.len()).filter(|&j| self.shadows.slots[jobs[j].1].hash != hashes[j]).collect();
+        for &j in &redraw {
+            self.shadows.slots[jobs[j].1].hash = hashes[j];
+        }
+        let mut padded = vec![0u8; SHADOW_STRIDE as usize * redraw.len()];
+        for (k, &j) in redraw.iter().enumerate() {
+            let at = k * SHADOW_STRIDE as usize;
+            padded[at..at + 64].copy_from_slice(bytemuck::bytes_of(&shadow_mats[j]));
+        }
+        if !padded.is_empty() {
+            self.queue.write_buffer(&self.shadow_uniform, 0, &padded);
+        }
         let shadow_group = self.shadow_group();
         let casters = casters(self, builtin_end);
         let timer = self.gpu_timer.as_ref();
         let mut written = [false; gpu_timer::STAGES.len()];
-        let n_shadows = self.shadow_count as usize;
-        written[0] = n_shadows > 0;
-        for (i, draws) in shadow_draws.iter().enumerate() {
+        written[0] = !redraw.is_empty();
+        if !redraw.is_empty() {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("shadow"),
                 color_attachments: &[],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &self.shadows.layer_views[i],
-                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
+                    view: &self.shadows.view,
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
                     stencil_ops: None,
                 }),
-                timestamp_writes: timer.and_then(|t| t.writes(0, i == 0, i + 1 == n_shadows)),
+                timestamp_writes: timer.and_then(|t| t.writes(0, true, true)),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&self.shadow_pipeline);
-            pass.set_bind_group(0, &shadow_group, &[(i as u64 * SHADOW_STRIDE) as u32]);
-            for (c, ids) in draws {
-                let m = casters[*c].0;
-                pass.set_vertex_buffer(0, m.vertices.slice(..));
-                pass.set_index_buffer(m.indices.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..m.index_count, 0, ids.clone());
+            for (k, &j) in redraw.iter().enumerate() {
+                let slot = &self.shadows.slots[jobs[j].1];
+                pass.set_viewport(slot.x as f32, slot.y as f32, slot.size as f32, slot.size as f32, 0.0, 1.0);
+                pass.set_scissor_rect(slot.x, slot.y, slot.size, slot.size);
+                pass.set_bind_group(0, &shadow_group, &[(k as u64 * SHADOW_STRIDE) as u32]);
+                pass.set_pipeline(&self.shadow_clear_pipeline);
+                pass.draw(0..3, 0..1);
+                pass.set_pipeline(&self.shadow_pipeline);
+                for (c, ids) in &shadow_draws[j] {
+                    let m = casters[*c].0;
+                    pass.set_vertex_buffer(0, m.vertices.slice(..));
+                    pass.set_index_buffer(m.indices.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..m.index_count, 0, ids.clone());
+                }
             }
         }
         let mut stats = FrameStats {
@@ -1577,6 +1884,8 @@ impl Renderer {
             internal_height: h,
             lights_per_pixel: global as f32 + per_tile,
             global_lights: global,
+            shadow_maps: jobs.len() as u32,
+            shadow_redrawn: redraw.len() as u32,
             ..Default::default()
         };
         written[1] = true;
@@ -1941,6 +2250,21 @@ mod tests {
         assert!(below - background < 0.5, "beams must stop at the floor: {below} vs {background}");
         let clear = shot(&mut r, &scene, 500.0);
         assert!(far > clear + 1.0, "haze must add scattered light in orthographic views: {far} vs {clear}");
+    }
+
+    #[test]
+    fn shadow_tiles_go_to_the_most_important_lights_and_stay_put() {
+        let slot = |tier| ShadowSlot { x: 0, y: 0, size: 64, tier, owner: u32::MAX, hash: 0 };
+        let mut slots = vec![slot(0), slot(1)];
+        let first = assign_slots(&mut slots, &[1.0, 0.0, 9.0, 7.0]);
+        assert_eq!(first[1], None, "a light off screen gets no map");
+        assert_eq!(slots[first[2].unwrap()].tier, 0, "the best light gets the big tile");
+        assert!(first[3].is_some() && first[0].is_none(), "the weakest light is left without");
+        // A slightly better rival does not evict a light that already holds a tile of its tier.
+        slots[first[3].unwrap()].hash = 42;
+        let again = assign_slots(&mut slots, &[1.0, 0.0, 9.0, 6.0, 7.0]);
+        assert_eq!((again[3], again[4]), (first[3], None));
+        assert_eq!(slots[again[3].unwrap()].hash, 42, "a kept tile keeps its cached map");
     }
 
     #[test]

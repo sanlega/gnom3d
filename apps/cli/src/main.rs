@@ -399,6 +399,7 @@ fn bench_show(path: &str, args: &[String]) -> Result<(), String> {
         stats.internal_width,
         stats.internal_height
     );
+    println!("{} shadow maps, {} redrawn last frame", stats.shadow_maps, stats.shadow_redrawn);
     println!(
         "frame avg {:.2} ms, p95 {:.2} ms, cpu {:.2} ms",
         times.iter().sum::<f64>() / n,

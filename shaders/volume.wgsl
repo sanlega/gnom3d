@@ -222,7 +222,7 @@ fn fs_volume(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
             // light and view paths if that is ever needed.
             let s = haze_at(o + d * t, mask);
             sum += profile(light, dot(l, a)) * gobo_mask(light, l) / dist2 * henyey_greenstein(dot(l, -d), g.atmos.y)
-                * s * exp(-g.atmos.x * (view_k * t + dist)) * shadow(i, o + d * t);
+                * s * exp(-g.atmos.x * (view_k * t + dist)) * shadow_point(i, o + d * t);
         }
         acc += light.color.rgb * (sum * dt);
     }

@@ -89,8 +89,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         if ndl <= 0.0 {
             continue;
         }
-        // Normal offset keeps a surface from shadowing itself at grazing angles.
-        let lit = shadow(i, in.world + n * 0.03);
+        let lit = shadow_surface(i, in.world, n, ndl, in.clip.xy);
         if lit <= 0.0 {
             continue;
         }
