@@ -21,8 +21,10 @@ use gnom3d_core::{ObjectId, Scene};
 use serde::{Deserialize, Serialize};
 use std::time::Instant;
 
+mod bvh;
 pub mod gpu_timer;
 mod mesh;
+mod pathtrace;
 mod tiles;
 
 pub use wgpu;
@@ -116,6 +118,8 @@ pub enum RenderMode {
     Work,
     #[default]
     Realistic,
+    /// Progressive path tracer: every `render` call refines one picture until `path_max_samples`.
+    PathTraced,
 }
 
 #[derive(Clone, Debug)]
@@ -140,6 +144,10 @@ pub struct RenderOptions {
     pub frame: u32,
     /// Show clock in seconds: drives strobes and gobo/prism rotation.
     pub time_s: f32,
+    /// `PathTraced`: samples per pixel added by each `render` call.
+    pub path_spp: u32,
+    /// `PathTraced`: the accumulation stops refining at this many samples per pixel.
+    pub path_max_samples: u32,
 }
 
 impl Default for RenderOptions {
@@ -157,6 +165,8 @@ impl Default for RenderOptions {
             selected: Vec::new(),
             frame: 0,
             time_s: 0.0,
+            path_spp: 1,
+            path_max_samples: 1024,
         }
     }
 }
@@ -175,6 +185,8 @@ pub struct FrameStats {
     /// Lights a pixel walks on average (whole-screen ones plus its tile's), and the whole-screen ones.
     pub lights_per_pixel: f32,
     pub global_lights: u32,
+    /// `PathTraced`: samples per pixel accumulated so far.
+    pub samples: u32,
 }
 
 #[repr(C)]
@@ -318,6 +330,7 @@ pub struct Renderer {
     beam_lights: u32,
     pub adapter_info: Option<wgpu::AdapterInfo>,
     gpu_timer: Option<gpu_timer::GpuTimer>,
+    path: Option<pathtrace::PathState>,
 }
 
 impl Renderer {
@@ -878,6 +891,7 @@ impl Renderer {
             lights: Vec::new(),
             beam_lights: 0,
             adapter_info: None,
+            path: None,
         }
     }
 
@@ -1431,6 +1445,11 @@ impl Renderer {
         let h = ((opts.height.max(1) as f32 * scale).round() as u32).clamp(1, 8192);
         self.ensure_targets(w, h);
         self.build(scene, opts);
+        if opts.mode == RenderMode::PathTraced {
+            let mut stats = self.render_path_traced(scene, camera, opts, (w, h));
+            stats.cpu_ms = t0.elapsed().as_secs_f32() * 1000.0;
+            return stats;
+        }
 
         if self.instances.len() > self.instance_cap {
             self.instance_cap = self.instances.len().next_power_of_two();

@@ -2,6 +2,11 @@
 
 ## Sin publicar
 
+- Render fotorrealista por path tracing progresivo (`RenderMode::PathTraced`): compute shader con BVH de dos
+  niveles construido en CPU, luz directa de los focos fotométricos y pantallas LED, rebotes, haze de
+  dispersión simple y acumulación que se reinicia al cambiar cámara, escena u opciones. CLI:
+  `gnom3d-cli render … --mode path_traced --spp N` (256 por defecto); escritorio: botón «Fotorrealista» en la
+  ventana de render (tope de 1024 muestras). Límites en `FEATURES.md`.
 - Escenografía, rigging y sonido genéricos (paramétricos, sin marcas ni pesos inventados): truss
   triangular, plano y tubo, truss curvo y círculos (`arc_radius`); torre de ground support con sleeve
   block, motor de cadena, trípode; tarima modular (faldón, ruedas), rampa, barandilla, valla

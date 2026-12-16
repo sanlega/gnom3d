@@ -36,6 +36,8 @@ use std::time::{Duration, Instant};
 use theme::{ACCENT, WARN};
 /// Default exposure (scale from HDR radiance to display). The toolbar shows offsets from it in EV.
 const DEFAULT_EXPOSURE: f32 = 0.02;
+/// Samples per pixel at which the path-traced render window stops refining.
+const PATH_MAX_SAMPLES: u32 = 1024;
 const DEFAULT_MCP_ADDR: &str = "127.0.0.1:7431";
 
 fn main() -> eframe::Result {
@@ -316,6 +318,8 @@ struct App {
     stats: FrameStats,
     /// Realistic render window: open, its renderer (created on first open), egui texture, size in px.
     render_open: bool,
+    /// The render window path-traces (progressive) instead of the raster simulation.
+    render_path: bool,
     render_renderer: Option<Renderer>,
     render_tex: Option<(egui::TextureId, u64)>,
     render_size: (u32, u32),
@@ -413,6 +417,7 @@ impl App {
             frame: 0,
             stats: FrameStats::default(),
             render_open: false,
+            render_path: false,
             render_renderer: None,
             render_tex: None,
             render_size: (1280, 720),
@@ -844,13 +849,18 @@ impl App {
                     theme::toggle(ui, &mut self.work_light, "Luz de trabajo")
                         .on_hover_text("Luz blanca cenital para ver la escena sin show. No es DMX y no brilla en el haze.");
                     ui.separator();
+                    theme::toggle(ui, &mut self.render_path, "Fotorrealista")
+                        .on_hover_text("Path tracing progresivo: la imagen se refina mientras la cámara y la escena no cambian.");
+                    ui.separator();
                     let s = &self.render_stats;
+                    let detail = if self.render_path {
+                        format!("{} / {PATH_MAX_SAMPLES} muestras", s.samples)
+                    } else {
+                        format!("CPU {:.1} ms", s.cpu_ms)
+                    };
                     ui.label(
-                        RichText::new(format!(
-                            "{}×{} · {} luces · CPU {:.1} ms",
-                            s.internal_width, s.internal_height, s.active_lights, s.cpu_ms
-                        ))
-                        .color(theme::MUTED),
+                        RichText::new(format!("{}×{} · {} luces · {detail}", s.internal_width, s.internal_height, s.active_lights))
+                            .color(theme::MUTED),
                     );
                 });
             });
@@ -3715,13 +3725,25 @@ impl App {
         let t0 = Instant::now();
         self.stats = self.renderer.render(&view_scene, &cam, &opts);
         self.prof.mark("render cpu");
+        let mut converging = false;
         if self.render_open {
             // The realistic window shows the same scene state and camera; its size is from last frame.
             let (rw, rh) = self.render_size;
-            let ropts = RenderOptions { width: rw, height: rh, ..self.render_options() };
+            let mut ropts = RenderOptions { width: rw, height: rh, ..self.render_options() };
+            if self.render_path {
+                // The selection tint is not drawn by the path tracer and would restart it on every click.
+                ropts = RenderOptions {
+                    mode: RenderMode::PathTraced,
+                    selected: Vec::new(),
+                    path_spp: 2,
+                    path_max_samples: PATH_MAX_SAMPLES,
+                    ..ropts
+                };
+            }
             let rs = &self.render_state;
             let r = self.render_renderer.get_or_insert_with(|| Renderer::new(rs.device.clone(), rs.queue.clone()));
             self.render_stats = r.render(&view_scene, &cam, &ropts);
+            converging = self.render_path && self.render_stats.samples < PATH_MAX_SAMPLES;
             self.prof.mark("render realistic");
         }
         if self.prof.gpu_wait() {
@@ -3734,7 +3756,7 @@ impl App {
             let s = &f.state;
             s.dimmer > 0.0 && (s.strobe_hz > 0.0 || s.gobo_rpm != 0.0 || (s.prism && s.prism_rpm > 0.0))
         });
-        if moving || live || animated || hazing {
+        if moving || live || animated || hazing || converging {
             // Repaint right away; vsync paces it to the display. A 16 ms delay is counted from the
             // end of this frame, so with vsync it halved the rate to about 30 fps.
             ui.ctx().request_repaint();
