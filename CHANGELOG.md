@@ -2,6 +2,11 @@
 
 ## Sin publicar
 
+- Modos de render de análisis (`--mode lux_map|clay|wireframe|beams_only` en la CLI; selector en la
+  ventana de render realista del escritorio): mapa de iluminancia en falso color con escala fija
+  de 10 a 10 000 lx y leyenda, arcilla gris con luz y sombras sin haze, alambre sobre relleno
+  oscuro (necesita `POLYGON_MODE_LINE`; sin él cae al sombreado de trabajo) y solo haces y lentes
+  sobre negro.
 - Escenografía, rigging y sonido genéricos (paramétricos, sin marcas ni pesos inventados): truss
   triangular, plano y tubo, truss curvo y círculos (`arc_radius`); torre de ground support con sleeve
   block, motor de cadena, trípode; tarima modular (faldón, ruedas), rampa, barandilla, valla
