@@ -88,6 +88,9 @@ pub enum EquipmentKind {
     Model,
     Camera,
     HazeMachine,
+    Rigging,
+    Scenery,
+    Audio,
 }
 
 impl EquipmentKind {
@@ -102,6 +105,9 @@ impl EquipmentKind {
             EquipmentKind::Model => "Modelo 3D",
             EquipmentKind::Camera => "Cámara",
             EquipmentKind::HazeMachine => "Máquina de haze",
+            EquipmentKind::Rigging => "Rigging",
+            EquipmentKind::Scenery => "Escenografía",
+            EquipmentKind::Audio => "Sonido",
         }
     }
 }
@@ -189,8 +195,10 @@ pub fn equipment(scene: &Scene) -> Vec<EquipmentLine> {
     let mut fixture_counts: BTreeMap<&str, usize> = BTreeMap::new();
     let mut stages: BTreeMap<[i32; 3], StageGroup> = BTreeMap::new();
     let mut screens: BTreeMap<[i32; 4], ScreenGroup> = BTreeMap::new();
-    let mut truss_count = 0usize;
-    let mut truss_length = 0.0f32;
+    // Per truss description (profile, curve): pieces and metres.
+    let mut trusses: BTreeMap<String, (usize, f32)> = BTreeMap::new();
+    // Rigging, scenery and audio: per (kind, description), pieces and metres when it has a length.
+    let mut pieces: BTreeMap<(EquipmentKind, String), (usize, Option<f32>)> = BTreeMap::new();
     let mut block_count = 0usize;
     let mut steps_count = 0usize;
     let mut model_count = 0usize;
@@ -209,9 +217,16 @@ pub fn equipment(scene: &Scene) -> Vec<EquipmentLine> {
                 let entry = stages.entry(key).or_insert(StageGroup { count: 0, width: *width, depth: *depth, height: *height });
                 entry.count += 1;
             }
-            ObjectKind::Truss { length } => {
-                truss_count += 1;
-                truss_length += *length;
+            ObjectKind::Truss { length, profile, arc_radius } => {
+                let l = geometry::truss_length(*length, *arc_radius);
+                let name = if *arc_radius > 0.0 {
+                    format!("Truss {} curvo (radio {} m)", profile.label(), fmt_num(*arc_radius))
+                } else {
+                    format!("Truss {}", profile.label())
+                };
+                let e = trusses.entry(name).or_default();
+                e.0 += 1;
+                e.1 += l;
             }
             ObjectKind::LedScreen { width, height, pixels_x, pixels_y, .. } => {
                 let key = [(width * 1000.0).round() as i32, (height * 1000.0).round() as i32, *pixels_x as i32, *pixels_y as i32];
@@ -231,8 +246,17 @@ pub fn equipment(scene: &Scene) -> Vec<EquipmentLine> {
             ObjectKind::Camera { .. } => camera_count += 1,
             ObjectKind::HazeMachine { low_fog: true, .. } => fog_count += 1,
             ObjectKind::HazeMachine { .. } => hazer_count += 1,
-            // People, not equipment.
-            ObjectKind::Audience { .. } | ObjectKind::HazeVolume { .. } => {}
+            // People and the venue's own columns, not equipment.
+            ObjectKind::Audience { .. } | ObjectKind::HazeVolume { .. } | ObjectKind::Column { .. } => {}
+            other => {
+                if let Some((kind, name, length)) = set_piece(other) {
+                    let e = pieces.entry((kind, name)).or_insert((0, None));
+                    e.0 += 1;
+                    if let Some(l) = length {
+                        e.1 = Some(e.1.unwrap_or(0.0) + l);
+                    }
+                }
+            }
         }
     }
 
@@ -280,14 +304,14 @@ pub fn equipment(scene: &Scene) -> Vec<EquipmentLine> {
         });
     }
 
-    if truss_count > 0 {
+    for (name, (count, length)) in trusses {
         out.push(EquipmentLine {
             kind: EquipmentKind::Truss,
             type_id: None,
-            count: truss_count,
-            model: format!("Truss ({} m totales)", fmt_num(truss_length)),
+            count,
+            model: format!("{name} ({} m totales)", fmt_num(length)),
             manufacturer: None,
-            total_length_m: Some(truss_length),
+            total_length_m: Some(length),
             total_power_w: None,
             total_weight_kg: None,
             estimated: false,
@@ -403,7 +427,70 @@ pub fn equipment(scene: &Scene) -> Vec<EquipmentLine> {
         });
     }
 
+    for ((kind, name), (count, length)) in pieces {
+        let model = match length {
+            Some(l) => format!("{name} ({} m totales)", fmt_num(l)),
+            None => name,
+        };
+        out.push(EquipmentLine {
+            kind,
+            type_id: None,
+            count,
+            model,
+            manufacturer: None,
+            total_length_m: length,
+            total_power_w: None,
+            total_weight_kg: None,
+            estimated: false,
+        });
+    }
+
     out
+}
+
+/// Equipment family, description and length (if it is counted in metres) of a rigging, scenery
+/// or audio piece; `None` for every other kind. Pieces are generic: no make, model or weight.
+fn set_piece(kind: &ObjectKind) -> Option<(EquipmentKind, String, Option<f32>)> {
+    let f = fmt_num;
+    let cap = |s: &str| {
+        let mut c = s.chars();
+        c.next().map(|x| x.to_uppercase().chain(c).collect::<String>()).unwrap_or_default()
+    };
+    Some(match kind {
+        ObjectKind::Tower { height, .. } => (EquipmentKind::Rigging, format!("Torre ground support de {} m", f(*height)), None),
+        ObjectKind::Hoist { .. } => (EquipmentKind::Rigging, "Motor de cadena".to_owned(), None),
+        ObjectKind::Stand { height } => (EquipmentKind::Rigging, format!("Trípode con barra en T, {} m", f(*height)), None),
+        ObjectKind::Platform { width, depth, height, skirt, casters } => {
+            let (nx, nz) = geometry::platform_modules(*width, *depth);
+            let extra = match (skirt, casters) {
+                (true, true) => ", con faldón y ruedas",
+                (true, false) => ", con faldón",
+                (false, true) => ", sobre ruedas",
+                (false, false) => "",
+            };
+            (
+                EquipmentKind::Scenery,
+                format!("Tarima {} × {} m a {} m{extra} ({} módulos)", f(*width), f(*depth), f(*height), nx * nz),
+                None,
+            )
+        }
+        ObjectKind::Ramp { width, length, height } => {
+            (EquipmentKind::Scenery, format!("Rampa {} × {} m, sube {} m", f(*width), f(*length), f(*height)), None)
+        }
+        ObjectKind::Railing { length, height } => {
+            (EquipmentKind::Scenery, format!("Barandilla de {} m de alto", f(*height)), Some(*length))
+        }
+        ObjectKind::Barrier { length } => (EquipmentKind::Scenery, "Valla antiavalancha".to_owned(), Some(*length)),
+        ObjectKind::Lectern => (EquipmentKind::Scenery, "Atril".to_owned(), None),
+        ObjectKind::Table { width, depth, .. } => (EquipmentKind::Scenery, format!("Mesa {} × {} m", f(*width), f(*depth)), None),
+        ObjectKind::Tent { width, depth, .. } => (EquipmentKind::Scenery, format!("Carpa {} × {} m", f(*width), f(*depth)), None),
+        ObjectKind::Drape { width, height, style, .. } => {
+            (EquipmentKind::Scenery, format!("{} {} × {} m", cap(style.label()), f(*width), f(*height)), None)
+        }
+        ObjectKind::LineArray { boxes, .. } => (EquipmentKind::Audio, format!("Line array de {boxes} cajas"), None),
+        ObjectKind::Speaker { model } => (EquipmentKind::Audio, cap(model.label()), None),
+        _ => return None,
+    })
 }
 
 fn object_name(scene: &Scene, id: ObjectId) -> String {
@@ -480,16 +567,16 @@ pub fn patch_sheet(scene: &Scene) -> Vec<PatchLine> {
     rows
 }
 
+/// Something a fixture can stand on or hang from.
 fn is_structure(kind: &ObjectKind) -> bool {
-    matches!(
+    !matches!(
         kind,
-        ObjectKind::Stage { .. }
-            | ObjectKind::Truss { .. }
-            | ObjectKind::TrussCorner
-            | ObjectKind::Block { .. }
-            | ObjectKind::Steps { .. }
-            | ObjectKind::Model { .. }
-            | ObjectKind::LedScreen { .. }
+        ObjectKind::Fixture(_)
+            | ObjectKind::Camera { .. }
+            | ObjectKind::Audience { .. }
+            | ObjectKind::HazeVolume { .. }
+            | ObjectKind::HazeMachine { .. }
+            | ObjectKind::Drape { .. }
     )
 }
 
@@ -563,7 +650,7 @@ pub(crate) fn truss_loads(scene: &Scene) -> Vec<TrussLoad> {
     loads
         .into_iter()
         .filter_map(|(id, (count, kg, estimated, unknown))| match scene.get(id).map(|o| &o.kind) {
-            Some(ObjectKind::Truss { length }) => Some(TrussLoad { id, length: *length, count, kg, estimated, unknown }),
+            Some(ObjectKind::Truss { length, .. }) => Some(TrussLoad { id, length: *length, count, kg, estimated, unknown }),
             _ => None,
         })
         .collect()
@@ -798,7 +885,7 @@ mod tests {
             .objects
             .iter()
             .filter_map(|o| match o.kind {
-                ObjectKind::Truss { length } => Some(length),
+                ObjectKind::Truss { length, .. } => Some(length),
                 _ => None,
             })
             .sum();
@@ -1023,5 +1110,31 @@ mod tests {
         let truss_y =
             attr(&drawing[drawing.find("stroke=\"#222\" stroke-width").map(|i| drawing[..i].rfind("<line").unwrap()).unwrap()..], "y1=\"");
         assert!(truss_y < floor_y - 50.0, "the truss is drawn metres above the floor: {truss_y} vs {floor_y}");
+    }
+
+    #[test]
+    fn set_pieces_are_listed_without_weights_and_plotted() {
+        let s = templates::outdoor();
+        let eq = equipment(&s);
+        let line = |kind: EquipmentKind, model: &str| eq.iter().find(|l| l.kind == kind && l.model.contains(model));
+        // One line per tower height: 6 roof towers of 13.5 m and 2 PA towers of 13 m.
+        let towers: Vec<_> =
+            eq.iter().filter(|l| l.model.starts_with("Torre ground support")).map(|l| (l.model.as_str(), l.count)).collect();
+        assert_eq!(towers, [("Torre ground support de 13 m", 2), ("Torre ground support de 13.5 m", 6)]);
+        assert_eq!(line(EquipmentKind::Rigging, "Motor de cadena").map(|l| l.count), Some(8));
+        assert_eq!(line(EquipmentKind::Audio, "Line array de 14 cajas").map(|l| l.count), Some(2));
+        assert_eq!(line(EquipmentKind::Scenery, "Valla antiavalancha").and_then(|l| l.total_length_m), Some(24.0));
+        assert!(eq.iter().filter(|l| l.kind != EquipmentKind::Fixture).all(|l| l.total_weight_kg.is_none()), "no invented weights");
+        for view in [PlotView::Top, PlotView::Front] {
+            assert_svg_balanced(&plot_svg_view(&s, view));
+        }
+        // An arc truss is plotted as a polyline.
+        let mut ring = Scene::default();
+        let kind = ObjectKind::Truss { length: 20.0, profile: gnom3d_core::TrussProfile::Box, arc_radius: 2.0 };
+        let mut o = SceneObject::new("Ring", Transform::at(glam::Vec3::Y * 6.0), kind);
+        o.id = ObjectId(1);
+        ring.objects.push(o);
+        assert!(plot_svg(&ring).contains("<polyline"));
+        assert!(equipment(&ring)[0].model.contains("curvo"));
     }
 }

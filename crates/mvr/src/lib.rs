@@ -68,6 +68,18 @@ use glam::{Mat4, Vec3};
 use gnom3d_core::dmx::DmxAddress;
 use gnom3d_core::fixtures;
 use gnom3d_core::{Command, Fixture, FixtureState, ObjectKind, Scene, SceneObject, Transform};
+
+/// Box (in the object's own frame) around everything drawn for `obj`.
+fn local_bounds(scene: &Scene, obj: &SceneObject) -> Option<(Vec3, Vec3)> {
+    let mut parts = Vec::new();
+    gnom3d_core::geometry::parts_at(scene, obj, Mat4::IDENTITY, &mut parts);
+    let corners = parts.iter().flat_map(|p| {
+        (0..8).map(move |k| {
+            p.matrix.transform_point3(Vec3::new((k & 1) as f32 - 0.5, ((k >> 1) & 1) as f32 - 0.5, ((k >> 2) & 1) as f32 - 0.5))
+        })
+    });
+    corners.fold(None, |acc: Option<(Vec3, Vec3)>, c| Some(acc.map_or((c, c), |(lo, hi)| (lo.min(c), hi.max(c)))))
+}
 use roxmltree::{Document, Node};
 use serde::Serialize;
 use zip::write::SimpleFileOptions;
@@ -248,24 +260,46 @@ pub fn export_mvr(scene: &Scene, name: &str) -> Result<Vec<u8>, String> {
                 }
                 ObjectKind::Truss { .. } | ObjectKind::TrussCorner => {
                     // A corner box goes out as a truss as long as it is wide (MVR has no junction pieces).
-                    let length = match obj.kind {
-                        ObjectKind::Truss { length } => length,
-                        _ => gnom3d_core::scene::TRUSS_CORNER_SIZE,
+                    let box_ = match obj.kind {
+                        // A curved or non-box truss goes out as the box around what is drawn.
+                        ObjectKind::Truss { arc_radius, profile, .. } if arc_radius > 0.0 || profile != gnom3d_core::TrussProfile::Box => {
+                            local_bounds(scene, obj)
+                        }
+                        ObjectKind::Truss { length, .. } => {
+                            Some((Vec3::new(-length / 2.0, -0.145, -0.145), Vec3::new(length / 2.0, 0.145, 0.145)))
+                        }
+                        _ => {
+                            let half = gnom3d_core::scene::TRUSS_CORNER_SIZE / 2.0;
+                            Some((Vec3::splat(-half), Vec3::splat(half)))
+                        }
                     };
                     let uuid = object_uuid(obj.id.0, idx);
                     let mat = gnom3d_to_mvr_matrix(&world).map_err(|e| format!("truss '{}': {e}", obj.name))?;
                     let mat_str = format_mvr_matrix(&mat);
                     let _ = writeln!(xml, "          <Truss name=\"{}\" uuid=\"{uuid}\">", escape_xml_attr(&obj.name));
                     let _ = writeln!(xml, "            <Matrix>{mat_str}</Matrix>");
-                    // ~290 mm square section, as the generic truss is drawn.
-                    xml.push_str(&geometry(&uuid, Some((Vec3::new(-length / 2.0, -0.145, -0.145), Vec3::new(length / 2.0, 0.145, 0.145)))));
+                    xml.push_str(&geometry(&uuid, box_));
                     xml.push_str("          </Truss>\n");
                 }
                 ObjectKind::Stage { .. }
                 | ObjectKind::Block { .. }
                 | ObjectKind::Steps { .. }
                 | ObjectKind::Model { .. }
-                | ObjectKind::LedScreen { .. } => {
+                | ObjectKind::LedScreen { .. }
+                | ObjectKind::Tower { .. }
+                | ObjectKind::Hoist { .. }
+                | ObjectKind::Stand { .. }
+                | ObjectKind::Platform { .. }
+                | ObjectKind::Ramp { .. }
+                | ObjectKind::Railing { .. }
+                | ObjectKind::Barrier { .. }
+                | ObjectKind::Lectern
+                | ObjectKind::Table { .. }
+                | ObjectKind::Tent { .. }
+                | ObjectKind::Drape { .. }
+                | ObjectKind::LineArray { .. }
+                | ObjectKind::Speaker { .. }
+                | ObjectKind::Column { .. } => {
                     let uuid = object_uuid(obj.id.0, idx);
                     let mat = gnom3d_to_mvr_matrix(&world).map_err(|e| format!("scene object '{}': {e}", obj.name))?;
                     let mat_str = format_mvr_matrix(&mat);
@@ -283,7 +317,8 @@ pub fn export_mvr(scene: &Scene, name: &str) -> Result<Vec<u8>, String> {
                         ObjectKind::LedScreen { width, height, .. } => {
                             Some((Vec3::new(-width / 2.0, -height / 2.0, -0.1), Vec3::new(width / 2.0, height / 2.0, 0.0)))
                         }
-                        _ => None,
+                        ObjectKind::Model { .. } => None,
+                        _ => local_bounds(scene, obj),
                     };
                     xml.push_str(&geometry(&uuid, bounds));
                     xml.push_str("          </SceneObject>\n");
@@ -538,7 +573,7 @@ pub fn to_commands(mvr: &MvrScene, type_for: impl Fn(&str) -> Option<String>) ->
             None => (truss.transform, DEFAULT_TRUSS_LENGTH_M),
         };
         commands.push(Command::Insert {
-            object: in_layer(SceneObject::new(name, transform, ObjectKind::Truss { length }), &truss.layer),
+            object: in_layer(SceneObject::new(name, transform, ObjectKind::truss(length)), &truss.layer),
             index: None,
         });
     }
@@ -976,7 +1011,7 @@ mod tests {
         let placed: Vec<(Vec3, f32)> = cmds
             .iter()
             .map(|c| match c {
-                Command::Insert { object: SceneObject { transform, kind: ObjectKind::Truss { length }, .. }, .. } => {
+                Command::Insert { object: SceneObject { transform, kind: ObjectKind::Truss { length, .. }, .. }, .. } => {
                     (transform.position, *length)
                 }
                 other => panic!("unexpected {other:?}"),
@@ -996,11 +1031,11 @@ mod tests {
             scene.objects.push(o);
         };
         let turned = Transform { position: Vec3::new(1.0, 6.0, -2.0), rotation_deg: Vec3::new(0.0, 90.0, 0.0) };
-        add("Long truss", turned, ObjectKind::Truss { length: 10.0 });
+        add("Long truss", turned, ObjectKind::truss(10.0));
         add("Deck", Transform::at(Vec3::new(0.0, 0.0, -1.0)), ObjectKind::Stage { width: 8.0, depth: 6.0, height: 1.2 });
         add("Riser", Transform::at(Vec3::new(3.0, 0.5, 0.0)), ObjectKind::Block { size: Vec3::new(2.0, 1.0, 1.5), color: [0.5; 3] });
-        add("Short truss", Transform::at(Vec3::new(0.0, 4.0, 0.0)), ObjectKind::Truss { length: 3.0 });
-        add("Same size", Transform::at(Vec3::new(0.0, 5.0, 0.0)), ObjectKind::Truss { length: 3.0 });
+        add("Short truss", Transform::at(Vec3::new(0.0, 4.0, 0.0)), ObjectKind::truss(3.0));
+        add("Same size", Transform::at(Vec3::new(0.0, 5.0, 0.0)), ObjectKind::truss(3.0));
 
         let bytes = export_mvr(&scene, "Sizes").unwrap();
         let parsed = import_mvr(&bytes).unwrap();
@@ -1010,8 +1045,8 @@ mod tests {
         let objects: Vec<SceneObject> =
             commands.into_iter().filter_map(|c| if let Command::Insert { object, .. } = c { Some(object) } else { None }).collect();
         let get = |n: &str| objects.iter().find(|o| o.name == n).unwrap();
-        assert!(matches!(get("Long truss").kind, ObjectKind::Truss { length } if (length - 10.0).abs() < 1e-3));
-        assert!(matches!(get("Short truss").kind, ObjectKind::Truss { length } if (length - 3.0).abs() < 1e-3));
+        assert!(matches!(get("Long truss").kind, ObjectKind::Truss { length, .. } if (length - 10.0).abs() < 1e-3));
+        assert!(matches!(get("Short truss").kind, ObjectKind::Truss { length, .. } if (length - 3.0).abs() < 1e-3));
         assert!((get("Long truss").transform.position - turned.position).length() < 1e-3);
         // The deck comes back as a block of its size, centred half its height above the floor.
         let deck = get("Deck");
@@ -1046,7 +1081,16 @@ mod tests {
             .objects
             .iter()
             .filter(|o| {
-                matches!(o.kind, ObjectKind::Stage { .. } | ObjectKind::Block { .. } | ObjectKind::Steps { .. } | ObjectKind::Model { .. })
+                !matches!(
+                    o.kind,
+                    ObjectKind::Fixture(_)
+                        | ObjectKind::Truss { .. }
+                        | ObjectKind::TrussCorner
+                        | ObjectKind::Camera { .. }
+                        | ObjectKind::Audience { .. }
+                        | ObjectKind::HazeVolume { .. }
+                        | ObjectKind::HazeMachine { .. }
+                )
             })
             .collect();
 

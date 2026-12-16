@@ -4,7 +4,7 @@ use glam::Vec3;
 
 use crate::command::{Command, Document};
 use crate::dmx::{self, DmxAddress};
-use crate::scene::{Atmosphere, Fixture, FixtureState, ObjectId, ObjectKind, Scene, SceneObject, Transform};
+use crate::scene::{Atmosphere, DrapeStyle, Fixture, FixtureState, ObjectId, ObjectKind, Scene, SceneObject, SpeakerModel, Transform};
 
 pub fn empty() -> Scene {
     Scene::default()
@@ -26,7 +26,7 @@ pub fn concert(moving_heads: usize) -> Scene {
     for r in 0..rows {
         let z = if rows == 1 { 0.0 } else { -3.5 + 7.0 * r as f32 / (rows - 1) as f32 };
         let y = 7.5;
-        let truss = b.insert(format!("Truss {}", r + 1), Transform::at(Vec3::new(0.0, y, z)), ObjectKind::Truss { length });
+        let truss = b.insert(format!("Truss {}", r + 1), Transform::at(Vec3::new(0.0, y, z)), ObjectKind::truss(length));
         for i in 0..per_row {
             if placed == moving_heads {
                 break;
@@ -91,8 +91,22 @@ pub fn theatre() -> Scene {
     wall(&mut b, "Wall L", -8.0, 6.0, 20.0, 90.0);
     wall(&mut b, "Wall R", 8.0, 6.0, 20.0, 90.0);
     wall(&mut b, "Back wall", 0.0, -4.0, 16.0, 0.0);
-    let foh_bar = b.insert("FOH bar", Transform::at(Vec3::new(0.0, 7.0, 10.0)), ObjectKind::Truss { length: 10.0 });
-    let wash_truss = b.insert("Wash truss", Transform::at(Vec3::new(0.0, 6.5, -1.0)), ObjectKind::Truss { length: 10.0 });
+    // Soft goods on the 1 m deck: cyclorama upstage, black legs and a border masking the wings and
+    // the grid, the red house curtain gathered open at the proscenium.
+    let deck = |x: f32, y: f32, z: f32| Transform::at(Vec3::new(x, y, z));
+    b.insert("Cyclorama", deck(0.0, 1.0, -3.3), drape(10.0, 7.0, DrapeStyle::Flat, [0.85, 0.85, 0.85]));
+    for (i, z) in [-1.8f32, 0.6].into_iter().enumerate() {
+        for (side, x) in [("L", -4.3f32), ("R", 4.3)] {
+            b.insert(format!("Leg {}{side}", i + 1), deck(x, 1.0, z), drape(1.4, 6.0, DrapeStyle::Pleated, BLACK));
+        }
+    }
+    b.insert("Border", deck(0.0, 5.4, 0.6), drape(10.0, 1.6, DrapeStyle::Pleated, BLACK));
+    for (side, x) in [("L", -4.4f32), ("R", 4.4)] {
+        b.insert(format!("House curtain {side}"), deck(x, 1.0, 3.2), drape(1.2, 6.5, DrapeStyle::Pleated, [0.35, 0.02, 0.03]));
+    }
+    b.insert("Lectern", deck(3.0, 1.0, 2.4), ObjectKind::Lectern);
+    let foh_bar = b.insert("FOH bar", Transform::at(Vec3::new(0.0, 7.0, 10.0)), ObjectKind::truss(10.0));
+    let wash_truss = b.insert("Wash truss", Transform::at(Vec3::new(0.0, 6.5, -1.0)), ObjectKind::truss(10.0));
     for i in 0..6 {
         let x = -4.5 + 1.8 * i as f32;
         let t = Transform { position: Vec3::new(x, 6.82, 10.0), rotation_deg: Vec3::new(-125.0, 0.0, 0.0) };
@@ -115,6 +129,16 @@ pub fn club() -> Scene {
         ObjectKind::Block { size: Vec3::new(2.0, 0.8, 0.8), color: [0.08, 0.08, 0.09] },
     );
     room(&mut b, 16.0, 12.0, 5.0, -3.0);
+    b.insert("Backdrop", Transform::at(Vec3::new(0.0, 0.6, -1.9)), drape(6.0, 4.4, DrapeStyle::Threads, [0.7, 0.7, 0.75]));
+    for (side, x) in [("L", -3.9f32), ("R", 3.9)] {
+        b.insert(format!("Sub {side}"), Transform::at(Vec3::new(x, 0.0, 1.4)), ObjectKind::Speaker { model: SpeakerModel::Sub });
+        b.insert(format!("Top {side}"), Transform::at(Vec3::new(x, 0.62, 1.4)), ObjectKind::Speaker { model: SpeakerModel::PointSource });
+        b.insert(format!("Column {side}"), Transform::at(Vec3::new(x * 1.6, 0.0, 6.0)), ObjectKind::Column { height: 5.0, diameter: 0.45 });
+    }
+    // DJ monitor facing the booth (yaw 180°: its front, local +Z, looks upstage).
+    let t = Transform { position: Vec3::new(1.4, 0.6, 0.4), rotation_deg: Vec3::new(0.0, 180.0, 0.0) };
+    b.insert("DJ monitor", t, ObjectKind::Speaker { model: SpeakerModel::Wedge });
+    b.insert("Bar", Transform::at(Vec3::new(0.0, 0.0, 8.2)), ObjectKind::Table { width: 6.0, depth: 0.7, height: 1.1 });
     let front = ground_support(&mut b, "Front", 8.0, 4.5, 1.8);
     hang(&mut b, front, "Beam", 4, 6.0, 4.5, 1.8, &["generic.beam"], -30.0, 6.0);
     hang(&mut b, front, "Wash", 4, 6.0, 4.5, 1.8, &["generic.wash"], -50.0, 25.0);
@@ -137,7 +161,26 @@ pub fn arena() -> Scene {
     hang(&mut b, front, "Front", 12, 16.0, 9.0, 4.0, &["generic.spot", "generic.wash"], -35.0, 14.0);
     hang(&mut b, back, "Back", 12, 16.0, 9.0, -4.0, &["generic.beam", "generic.spot"], -20.0, 8.0);
     side_towers(&mut b, 10.5, 6.0, 3);
-    let foh = b.insert("FOH truss", Transform::at(Vec3::new(0.0, 8.0, 16.0)), ObjectKind::Truss { length: 12.0 });
+    b.insert("Backdrop", Transform::at(Vec3::new(0.0, 1.5, -4.8)), drape(16.0, 7.0, DrapeStyle::Pleated, BLACK));
+    let riser = ObjectKind::Platform { width: 3.0, depth: 2.0, height: 0.4, skirt: true, casters: true };
+    b.insert("Drum riser", Transform::at(Vec3::new(0.0, 1.5, -2.0)), riser);
+    pa(&mut b, 10.0, 10.0, 4.5, 12.0, 12, 2.0);
+    for i in 0..6 {
+        let t = Transform::at(Vec3::new(-6.25 + 2.5 * i as f32, 0.0, 5.45));
+        b.insert(format!("Sub {}", i + 1), t, ObjectKind::Speaker { model: SpeakerModel::Sub });
+    }
+    for i in 0..4 {
+        // Wedges at the lip look upstage at the band (yaw 180°).
+        let t = Transform { position: Vec3::new(-4.5 + 3.0 * i as f32, 1.5, 4.4), rotation_deg: Vec3::new(0.0, 180.0, 0.0) };
+        b.insert(format!("Monitor {}", i + 1), t, ObjectKind::Speaker { model: SpeakerModel::Wedge });
+    }
+    b.insert("Barrier", Transform::at(Vec3::new(0.0, 0.0, 6.3)), ObjectKind::Barrier { length: 20.0 });
+    foh_position(&mut b, 22.0);
+    let foh = b.insert("FOH truss", Transform::at(Vec3::new(0.0, 8.0, 16.0)), ObjectKind::truss(12.0));
+    for x in [-4.0f32, 4.0] {
+        // Flown from the roof (12 m): hook on top of the truss, chain up to the steel.
+        b.insert("FOH hoist", Transform::at(Vec3::new(x, 8.15, 16.0)), ObjectKind::Hoist { chain: 12.0 - 8.15 - 0.52 });
+    }
     for i in 0..6 {
         let t = Transform { position: Vec3::new(-5.0 + 2.0 * i as f32, 7.82, 16.0), rotation_deg: Vec3::new(-120.0, 0.0, 0.0) };
         b.insert_child(format!("FOH {}", i + 1), foh, t, fixture("generic.par64", FixtureState { dimmer: 0.7, ..Default::default() }));
@@ -158,6 +201,25 @@ pub fn outdoor() -> Scene {
     hang(&mut b, mid, "Mid", 14, 18.0, 12.0, 0.0, &["generic.beam"], -15.0, 4.0);
     hang(&mut b, back, "Back", 12, 18.0, 12.0, -5.0, &["generic.spot", "generic.beam"], -10.0, 10.0);
     side_towers(&mut b, 11.5, 8.0, 4);
+    b.insert("Backdrop", Transform::at(Vec3::new(0.0, 1.8, -5.9)), drape(18.0, 9.0, DrapeStyle::Pleated, BLACK));
+    let riser = ObjectKind::Platform { width: 3.0, depth: 2.0, height: 0.6, skirt: true, casters: true };
+    b.insert("Drum riser", Transform::at(Vec3::new(0.0, 1.8, -2.5)), riser);
+    for (side, x) in [("L", -1.0f32), ("R", 1.0)] {
+        // PA wings: a ground-support tower each side carrying the hang.
+        b.insert(format!("PA tower {side}"), Transform::at(Vec3::new(x * 13.5, 0.0, 5.0)), ObjectKind::Tower { height: 13.0, sleeve: 0.0 });
+    }
+    pa(&mut b, 13.5, 11.5, 5.6, 12.6, 14, 2.5);
+    for i in 0..8 {
+        let t = Transform::at(Vec3::new(-8.75 + 2.5 * i as f32, 0.0, 6.45));
+        b.insert(format!("Sub {}", i + 1), t, ObjectKind::Speaker { model: SpeakerModel::Sub });
+    }
+    b.insert("Barrier", Transform::at(Vec3::new(0.0, 0.0, 7.3)), ObjectKind::Barrier { length: 24.0 });
+    // Loading ramp up to stage right, rising towards -X (yaw 90°: local -Z turns onto -X).
+    let t = Transform { position: Vec3::new(9.0 + 8.0, 0.0, -3.5), rotation_deg: Vec3::new(0.0, 90.0, 0.0) };
+    b.insert("Loading ramp", t, ObjectKind::Ramp { width: 2.0, length: 8.0, height: 1.8 });
+    let t = Transform { position: Vec3::new(9.0, 1.8, -4.5), rotation_deg: Vec3::new(0.0, 90.0, 0.0) };
+    b.insert("Stage rail", t, ObjectKind::Railing { length: 3.0, height: 1.1 });
+    foh_position(&mut b, 28.0);
     for i in 0..8 {
         let t = Transform { position: Vec3::new(-7.0 + 2.0 * i as f32, 1.8, -5.6), rotation_deg: Vec3::new(-10.0, 0.0, 0.0) };
         let state = FixtureState { dimmer: 0.9, color: PALETTE[i % 3], ..Default::default() };
@@ -170,11 +232,43 @@ pub fn outdoor() -> Scene {
 /// `span` apart (tower centres), across the stage at depth `z`. Returns the header truss id.
 fn ground_support(b: &mut Builder, name: &str, span: f32, height: f32, z: f32) -> ObjectId {
     for (side, x) in [("L", -span / 2.0), ("R", span / 2.0)] {
-        // A truss runs along local X: turned 90° about Z it stands up.
-        let t = Transform { position: Vec3::new(x, height / 2.0, z), rotation_deg: Vec3::new(0.0, 0.0, 90.0) };
-        b.insert(format!("{name} tower {side}"), t, ObjectKind::Truss { length: height });
+        // The header rides the sleeve blocks; a hoist under each top section lifts it.
+        let tower = ObjectKind::Tower { height: height + 1.5, sleeve: height };
+        b.insert(format!("{name} tower {side}"), Transform::at(Vec3::new(x, 0.0, z)), tower);
+        let hook = Vec3::new(x, height + 0.15, z);
+        b.insert(
+            format!("{name} hoist {side}"),
+            Transform::at(hook),
+            // Chain up to the underside of the 0.35 m top section.
+            ObjectKind::Hoist { chain: height + 1.15 - hook.y - 0.52 },
+        );
     }
-    b.insert(format!("{name} truss"), Transform::at(Vec3::new(0.0, height, z)), ObjectKind::Truss { length: span })
+    b.insert(format!("{name} truss"), Transform::at(Vec3::new(0.0, height, z)), ObjectKind::truss(span))
+}
+
+const BLACK: [f32; 3] = [0.02, 0.02, 0.025];
+
+fn drape(width: f32, height: f32, style: DrapeStyle, color: [f32; 3]) -> ObjectKind {
+    ObjectKind::Drape { width, height, style, color }
+}
+
+/// A flown line array each side at ±`x`, bumper at (`y`, `z`), each on a chain hoist up to `roof`.
+fn pa(b: &mut Builder, x: f32, y: f32, z: f32, roof: f32, boxes: u32, splay_deg: f32) {
+    for (side, sx) in [("L", -1.0f32), ("R", 1.0)] {
+        b.insert(format!("PA {side}"), Transform::at(Vec3::new(sx * x, y, z)), ObjectKind::LineArray { boxes, splay_deg });
+        let hook = y + 0.15;
+        b.insert(
+            format!("PA hoist {side}"),
+            Transform::at(Vec3::new(sx * x, hook, z)),
+            ObjectKind::Hoist { chain: (roof - hook - 0.52).max(0.05) },
+        );
+    }
+}
+
+/// Front-of-house mix position `z` metres out: a tent over the desk.
+fn foh_position(b: &mut Builder, z: f32) {
+    b.insert("FOH tent", Transform::at(Vec3::new(0.0, 0.0, z)), ObjectKind::Tent { width: 5.0, depth: 4.0, height: 2.5 });
+    b.insert("FOH desk", Transform::at(Vec3::new(0.0, 0.0, z)), ObjectKind::Table { width: 3.0, depth: 1.0, height: 0.85 });
 }
 
 /// `n` fixtures hung under `truss` at (`y`, `z`), spread over `width`, aimed downstage by `tilt_deg`.
@@ -201,7 +295,7 @@ fn hang(b: &mut Builder, truss: ObjectId, name: &str, n: usize, width: f32, y: f
 fn side_towers(b: &mut Builder, x: f32, height: f32, n: usize) {
     for (side, sx) in [("L", -1.0f32), ("R", 1.0)] {
         let t = Transform { position: Vec3::new(sx * x, height / 2.0, 0.0), rotation_deg: Vec3::new(0.0, 0.0, 90.0) };
-        let tower = b.insert(format!("Side tower {side}"), t, ObjectKind::Truss { length: height });
+        let tower = b.insert(format!("Side tower {side}"), t, ObjectKind::truss(height));
         for i in 0..n {
             let y = height - 0.6 - i as f32 * (height - 2.0) / n as f32;
             // At rest the beam points along local +Y: roll it onto its side, towards centre stage
@@ -281,12 +375,20 @@ mod tests {
             assert!(s.validate_hierarchy().is_ok());
             let towers: Vec<_> = s.objects.iter().filter(|o| o.name.contains("tower")).collect();
             assert!(!towers.is_empty());
-            // Feet on the floor: a vertical truss of length L centred at L/2.
-            assert!(
-                towers
-                    .iter()
-                    .all(|o| matches!(o.kind, ObjectKind::Truss { length } if (o.transform.position.y - length / 2.0).abs() < 1e-4))
-            );
+            // Feet on the floor: a ground-support tower at y = 0, or a vertical truss of length L
+            // centred at L/2.
+            assert!(towers.iter().all(|o| match o.kind {
+                ObjectKind::Tower { .. } => o.transform.position.y.abs() < 1e-4,
+                ObjectKind::Truss { length, .. } => (o.transform.position.y - length / 2.0).abs() < 1e-4,
+                _ => false,
+            }));
+            // Every header truss sits on its towers' sleeve blocks.
+            for o in s.objects.iter().filter(|o| matches!(o.kind, ObjectKind::Tower { sleeve, .. } if sleeve > 0.0)) {
+                let ObjectKind::Tower { sleeve, .. } = o.kind else { unreachable!() };
+                let header = o.name.replace(" tower L", " truss").replace(" tower R", " truss");
+                let h = s.objects.iter().find(|t| t.name == header).expect("header truss");
+                assert!((h.transform.position.y - sleeve).abs() < 1e-4);
+            }
         }
         assert!(outdoor().atmosphere.density < Atmosphere::default().density);
     }

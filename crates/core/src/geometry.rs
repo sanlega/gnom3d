@@ -6,7 +6,8 @@ use glam::{Mat4, Quat, Vec3};
 use crate::families::{self, Family};
 use crate::fixtures::{self, Body, ColorSystem, EmitterLayout, Emitters, FixtureType};
 use crate::photometry;
-use crate::scene::{ObjectId, ObjectKind, Scene, SceneObject};
+use crate::scene::{DrapeStyle, ObjectId, ObjectKind, Scene, SceneObject, SpeakerModel, TrussProfile};
+use std::f32::consts::FRAC_PI_2;
 
 /// Unit primitives: cube spans [-0.5, 0.5]³; cylinder has radius 0.5 and height 1 along Y.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -53,6 +54,133 @@ const BODY: Vec3 = Vec3::new(0.035, 0.035, 0.038);
 const DECK: Vec3 = Vec3::new(0.09, 0.085, 0.08);
 const ALU: Vec3 = Vec3::new(0.62, 0.63, 0.65);
 const SKIN: Vec3 = Vec3::new(0.35, 0.24, 0.18);
+const STEEL: Vec3 = Vec3::new(0.3, 0.31, 0.33);
+const CLOTH: Vec3 = Vec3::new(0.02, 0.02, 0.022);
+const WOOD: Vec3 = Vec3::new(0.22, 0.13, 0.07);
+const DARK: Vec3 = Vec3::new(0.08, 0.08, 0.085);
+const CANVAS: Vec3 = Vec3::new(0.8, 0.8, 0.78);
+const GRILLE: Vec3 = Vec3::new(0.06, 0.06, 0.065);
+const CONCRETE: Vec3 = Vec3::new(0.42, 0.41, 0.39);
+
+/// Most deck modules one platform may have, threads one drape may draw.
+pub const MAX_PLATFORM_MODULES: u32 = 2000;
+const MAX_THREADS: f32 = 600.0;
+
+/// Columns (along X) and rows (along Z) of a platform's 2 × 1 m deck modules.
+pub fn platform_modules(width: f32, depth: f32) -> (u32, u32) {
+    let n = |len: f32, module: f32| if len.is_finite() { (len / module - 0.01).ceil().clamp(1.0, 10_000.0) as u32 } else { 1 };
+    (n(width, 2.0), n(depth, 1.0))
+}
+
+/// The unit cylinder stretched into a rod of diameter `d` from `a` to `b`.
+fn rod(a: Vec3, b: Vec3, d: f32) -> Mat4 {
+    let v = b - a;
+    let len = v.length().max(1e-5);
+    Mat4::from_scale_rotation_translation(Vec3::new(d, len, d), Quat::from_rotation_arc(Vec3::Y, v / len), (a + b) / 2.0)
+}
+
+/// Chord centres (y, z) of a truss profile, and whether the last chord closes back to the first.
+fn chords(profile: TrussProfile) -> (&'static [(f32, f32)], bool) {
+    const H: f32 = 0.125; // chord centres of the ~290 mm class, 48 mm tube
+    match profile {
+        TrussProfile::Box => (&[(H, H), (H, -H), (-H, -H), (-H, H)], true),
+        TrussProfile::Triangle => (&[(H, 0.0), (-0.09, -H), (-0.09, H)], true),
+        TrussProfile::Ladder => (&[(H, 0.0), (-H, 0.0)], false),
+        TrussProfile::Pipe => (&[(0.0, 0.0)], false),
+    }
+}
+
+/// Where a point of a straight truss (x along it, y/z across) lands once bent on `arc_radius`
+/// around the origin (0 = straight). The middle of the arc is at +Z.
+pub fn truss_point(arc_radius: f32, p: Vec3) -> Vec3 {
+    if arc_radius <= 0.0 {
+        return p;
+    }
+    let (a, r) = (p.x / arc_radius, arc_radius + p.z);
+    Vec3::new(r * a.sin(), p.y, r * a.cos())
+}
+
+/// Length a truss really has: an arc cannot be longer than its full circle.
+pub fn truss_length(length: f32, arc_radius: f32) -> f32 {
+    if arc_radius > 0.0 { length.min(std::f32::consts::TAU * arc_radius) } else { length }
+}
+
+/// Chords and lacing of a generic truss (`ObjectKind::Truss`) in the frame `m`.
+fn truss_parts(m: Mat4, length: f32, profile: TrussProfile, arc_radius: f32, out: &mut Vec<Part>) {
+    let l = truss_length(length, arc_radius);
+    let (chord_list, closed) = chords(profile);
+    let mut push = |a: Vec3, b: Vec3, d: f32| {
+        let (a, b) = (truss_point(arc_radius, a), truss_point(arc_radius, b));
+        out.push(Part { primitive: Primitive::Cylinder, matrix: m * rod(a, b, d), color: ALU, surface: Surface::Metal, emission: 0.0 });
+    };
+    // About one bay every 0.5 m; an arc also needs short enough chord pieces to look round.
+    let bays = (l / 0.5).round().max(1.0) as u32;
+    let bays = if arc_radius > 0.0 { bays.max((l / arc_radius / 5f32.to_radians()).ceil() as u32) } else { bays };
+    let x = |i: u32| -l / 2.0 + l * i as f32 / bays as f32;
+    for &(y, z) in chord_list {
+        if arc_radius > 0.0 {
+            for i in 0..bays {
+                push(Vec3::new(x(i), y, z), Vec3::new(x(i + 1), y, z), 0.048);
+            }
+        } else {
+            push(Vec3::new(-l / 2.0, y, z), Vec3::new(l / 2.0, y, z), 0.048);
+        }
+    }
+    let faces = if closed { chord_list.len() } else { chord_list.len() - 1 };
+    for f in 0..faces {
+        let (a, b) = (chord_list[f], chord_list[(f + 1) % chord_list.len()]);
+        let (pa, pb) = (|x: f32| Vec3::new(x, a.0, a.1), |x: f32| Vec3::new(x, b.0, b.1));
+        for i in 0..bays {
+            if profile == TrussProfile::Ladder {
+                push(pa(x(i)), pb(x(i)), 0.02); // rungs
+            } else if i % 2 == 0 {
+                push(pa(x(i)), pb(x(i + 1)), 0.02);
+            } else {
+                push(pb(x(i)), pa(x(i + 1)), 0.02);
+            }
+        }
+        if profile == TrussProfile::Ladder {
+            push(pa(x(bays)), pb(x(bays)), 0.02);
+        }
+    }
+}
+
+/// Soft goods in the XY plane from the floor up to `height`, centred on x = 0.
+fn drape_parts(m: Mat4, width: f32, height: f32, style: DrapeStyle, color: Vec3, out: &mut Vec<Part>) {
+    let mut push = |primitive, matrix| out.push(Part { primitive, matrix: m * matrix, color, surface: Surface::Matte, emission: 0.0 });
+    match style {
+        DrapeStyle::Flat => push(Primitive::Cube, box_at(Vec3::Y * height / 2.0, Vec3::new(width, height, 0.02))),
+        DrapeStyle::Pleated => {
+            // Folds: narrow panels turned alternately left and right, like 50 % fullness.
+            let n = (width / 0.2).ceil().max(1.0) as u32;
+            let w = width / n as f32;
+            for i in 0..n {
+                let s = if i % 2 == 0 { 1.0 } else { -1.0 };
+                let panel = Mat4::from_translation(Vec3::new(-width / 2.0 + (i as f32 + 0.5) * w, height / 2.0, 0.0))
+                    * Mat4::from_rotation_y(s * 0.35)
+                    * Mat4::from_scale(Vec3::new(w * 1.07, height, 0.012));
+                push(Primitive::Cube, panel);
+            }
+        }
+        DrapeStyle::Threads | DrapeStyle::Gauze => {
+            let gap = if style == DrapeStyle::Threads { 0.03 } else { 0.08 };
+            let d = if style == DrapeStyle::Threads { 0.008 } else { 0.006 };
+            let cols = (width / gap).clamp(1.0, MAX_THREADS) as u32;
+            for i in 0..=cols {
+                let x = -width / 2.0 + width * i as f32 / cols as f32;
+                push(Primitive::Cylinder, rod(Vec3::new(x, 0.0, 0.0), Vec3::new(x, height, 0.0), d));
+            }
+            if style == DrapeStyle::Gauze {
+                let rows = (height / gap).clamp(1.0, MAX_THREADS) as u32;
+                for j in 0..=rows {
+                    let y = height * j as f32 / rows as f32;
+                    push(Primitive::Cylinder, rod(Vec3::new(-width / 2.0, y, 0.0), Vec3::new(width / 2.0, y, 0.0), d));
+                }
+            }
+            push(Primitive::Cube, box_at(Vec3::Y * (height - 0.025), Vec3::new(width, 0.05, 0.03)));
+        }
+    }
+}
 
 /// Most people one audience object may hold (two draw instances each).
 pub const MAX_AUDIENCE: usize = 2000;
@@ -264,34 +392,193 @@ pub fn parts_at(scene: &Scene, obj: &SceneObject, m: Mat4, out: &mut Vec<Part>) 
             // textured LED face just in front of it at z = +0.003 facing +Z.
             push(Primitive::Cube, m * box_at(Vec3::new(0.0, 0.0, -0.05), Vec3::new(*width, *height, 0.10)), BODY, Surface::Matte, 0.0);
         }
-        ObjectKind::Truss { length } => {
-            let (l, h) = (*length, 0.125); // chord centres at ±125 mm, 48 mm tube
-            let along_x = Mat4::from_rotation_z(std::f32::consts::FRAC_PI_2);
-            for (y, z) in [(h, h), (h, -h), (-h, h), (-h, -h)] {
-                let chord = Mat4::from_translation(Vec3::new(0.0, y, z)) * along_x * Mat4::from_scale(Vec3::new(0.048, l, 0.048));
-                push(Primitive::Cylinder, m * chord, ALU, Surface::Metal, 0.0);
+        ObjectKind::Truss { length, profile, arc_radius } => truss_parts(m, *length, *profile, *arc_radius, out),
+        ObjectKind::Tower { height, sleeve } => {
+            let h = height.max(0.6);
+            push(Primitive::Cube, m * box_at(Vec3::Y * 0.025, Vec3::new(1.2, 0.05, 1.2)), STEEL, Surface::Metal, 0.0);
+            // The mast is a box truss stood up (local X turned onto Y) between the plate and the top.
+            let mast = h - 0.4;
+            let up = Mat4::from_translation(Vec3::Y * (0.05 + mast / 2.0)) * Mat4::from_rotation_z(FRAC_PI_2);
+            truss_parts(m * up, mast - 0.05, TrussProfile::Box, 0.0, out);
+            let mut push = |primitive, matrix, color, surface| out.push(Part { primitive, matrix, color, surface, emission: 0.0 });
+            push(Primitive::Cube, m * box_at(Vec3::Y * (h - 0.175), Vec3::new(0.42, 0.35, 0.42)), ALU, Surface::Metal);
+            if *sleeve > 0.0 {
+                let y = sleeve.clamp(0.5, h - 0.6);
+                push(Primitive::Cube, m * box_at(Vec3::Y * y, Vec3::new(0.5, 0.55, 0.5)), STEEL, Surface::Metal);
             }
-            // Zig-zag diagonals on the four faces, ~one bay every 0.5 m.
-            let bays = (l / 0.5).round().max(1.0) as i32;
-            let bay = l / bays as f32;
-            let diag_len = (bay * bay + 4.0 * h * h).sqrt();
-            let angle = (bay / (2.0 * h)).atan();
-            for i in 0..bays {
-                let x = -l / 2.0 + (i as f32 + 0.5) * bay;
-                let s = if i % 2 == 0 { 1.0 } else { -1.0 };
-                let scale = Mat4::from_scale(Vec3::new(0.02, diag_len, 0.02));
-                for side in [-h, h] {
-                    // vertical faces (z = ±h): rotate around Z
-                    let v = Mat4::from_translation(Vec3::new(x, 0.0, side)) * Mat4::from_rotation_z(s * angle) * scale;
-                    // horizontal faces (y = ±h): lie along X/Z
-                    let hz = Mat4::from_translation(Vec3::new(x, side, 0.0))
-                        * Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2)
-                        * Mat4::from_rotation_z(s * angle)
-                        * scale;
-                    push(Primitive::Cylinder, m * v, ALU, Surface::Metal, 0.0);
-                    push(Primitive::Cylinder, m * hz, ALU, Surface::Metal, 0.0);
+        }
+        ObjectKind::Hoist { chain } => {
+            push(Primitive::Cube, m * box_at(Vec3::Y * 0.05, Vec3::new(0.05, 0.1, 0.05)), STEEL, Surface::Metal, 0.0);
+            push(Primitive::Cube, m * box_at(Vec3::Y * 0.31, Vec3::new(0.24, 0.42, 0.28)), BODY, Surface::Matte, 0.0);
+            push(Primitive::Cylinder, m * rod(Vec3::Y * 0.52, Vec3::Y * (0.52 + chain.max(0.05)), 0.014), STEEL, Surface::Metal, 0.0);
+        }
+        ObjectKind::Stand { height } => {
+            let collar = Vec3::Y * (height * 0.35).min(0.9);
+            for k in 0..3 {
+                let a = k as f32 * std::f32::consts::TAU / 3.0;
+                push(Primitive::Cylinder, m * rod(collar, Vec3::new(0.6 * a.cos(), 0.0, 0.6 * a.sin()), 0.03), BODY, Surface::Metal, 0.0);
+            }
+            push(Primitive::Cylinder, m * rod(Vec3::ZERO.with_y(0.2), Vec3::Y * *height, 0.05), BODY, Surface::Metal, 0.0);
+            push(
+                Primitive::Cylinder,
+                m * rod(Vec3::new(-0.6, *height, 0.0), Vec3::new(0.6, *height, 0.0), 0.04),
+                BODY,
+                Surface::Metal,
+                0.0,
+            );
+        }
+        ObjectKind::Platform { width, depth, height, skirt, casters } => {
+            let (nx, nz) = platform_modules(*width, *depth);
+            let (mw, md) = (width / nx as f32, depth / nz as f32);
+            let top = 0.08;
+            for i in 0..nx {
+                for k in 0..nz {
+                    let c = Vec3::new(-width / 2.0 + (i as f32 + 0.5) * mw, height - top / 2.0, -depth / 2.0 + (k as f32 + 0.5) * md);
+                    push(Primitive::Cube, m * box_at(c, Vec3::new(mw - 0.012, top, md - 0.012)), DECK, Surface::Matte, 0.0);
                 }
             }
+            let wheel: f32 = if *casters { 0.12 } else { 0.0 };
+            let under = height - top;
+            if *skirt {
+                let h = under - wheel.min(under * 0.5);
+                let c = Vec3::Y * (under - h / 2.0);
+                push(Primitive::Cube, m * box_at(c, Vec3::new(width - 0.01, h, depth - 0.01)), CLOTH, Surface::Matte, 0.0);
+            }
+            for i in 0..=nx {
+                for k in 0..=nz {
+                    let edge = i == 0 || i == nx || k == 0 || k == nz;
+                    if *skirt && !(*casters && edge && (i == 0 || i == nx) && (k == 0 || k == nz)) {
+                        continue; // a skirted deck shows only the casters at its corners
+                    }
+                    let x = (-width / 2.0 + i as f32 * mw).clamp(-width / 2.0 + 0.04, width / 2.0 - 0.04);
+                    let z = (-depth / 2.0 + k as f32 * md).clamp(-depth / 2.0 + 0.04, depth / 2.0 - 0.04);
+                    if !*skirt {
+                        push(
+                            Primitive::Cylinder,
+                            m * rod(Vec3::new(x, wheel, z), Vec3::new(x, under, z), 0.05),
+                            STEEL,
+                            Surface::Metal,
+                            0.0,
+                        );
+                    }
+                    if *casters {
+                        let w = Mat4::from_translation(Vec3::new(x, 0.05, z))
+                            * Mat4::from_rotation_z(FRAC_PI_2)
+                            * Mat4::from_scale(Vec3::new(0.1, 0.04, 0.1));
+                        push(Primitive::Cylinder, m * w, BODY, Surface::Matte, 0.0);
+                    }
+                }
+            }
+        }
+        ObjectKind::Ramp { width, length, height } => {
+            let slope = height.atan2(*length);
+            let hyp = (length * length + height * height).sqrt();
+            let deck = Mat4::from_translation(Vec3::new(0.0, height / 2.0 - 0.02, -length / 2.0))
+                * Mat4::from_rotation_x(slope)
+                * Mat4::from_scale(Vec3::new(*width, 0.05, hyp));
+            push(Primitive::Cube, m * deck, DECK, Surface::Matte, 0.0);
+            push(
+                Primitive::Cube,
+                m * box_at(Vec3::new(0.0, height / 2.0, -length + 0.05), Vec3::new(*width, *height, 0.1)),
+                STEEL,
+                Surface::Metal,
+                0.0,
+            );
+        }
+        ObjectKind::Railing { length, height } => {
+            let posts = (length / 1.5).ceil().max(1.0) as u32;
+            for i in 0..=posts {
+                let x = -length / 2.0 + length * i as f32 / posts as f32;
+                push(Primitive::Cylinder, m * rod(Vec3::new(x, 0.0, 0.0), Vec3::new(x, *height, 0.0), 0.04), ALU, Surface::Metal, 0.0);
+            }
+            for (y, d) in [(*height, 0.045), (height * 0.5, 0.03)] {
+                push(
+                    Primitive::Cylinder,
+                    m * rod(Vec3::new(-length / 2.0, y, 0.0), Vec3::new(length / 2.0, y, 0.0), d),
+                    ALU,
+                    Surface::Metal,
+                    0.0,
+                );
+            }
+        }
+        ObjectKind::Barrier { length } => {
+            let n = length.round().max(1.0) as u32;
+            let sec = length / n as f32;
+            for i in 0..n {
+                let x = -length / 2.0 + (i as f32 + 0.5) * sec;
+                push(Primitive::Cube, m * box_at(Vec3::new(x, 0.62, 0.0), Vec3::new(sec - 0.02, 1.2, 0.04)), STEEL, Surface::Metal, 0.0);
+                push(Primitive::Cube, m * box_at(Vec3::new(x, 0.01, 0.47), Vec3::new(sec - 0.02, 0.02, 0.9)), STEEL, Surface::Metal, 0.0);
+                push(Primitive::Cube, m * box_at(Vec3::new(x, 0.32, -0.3), Vec3::new(sec - 0.02, 0.03, 0.3)), STEEL, Surface::Metal, 0.0);
+                for s in [-0.35, 0.35] {
+                    let bx = x + s * sec;
+                    push(
+                        Primitive::Cylinder,
+                        m * rod(Vec3::new(bx, 1.1, -0.03), Vec3::new(bx, 0.0, -0.75), 0.04),
+                        STEEL,
+                        Surface::Metal,
+                        0.0,
+                    );
+                }
+            }
+        }
+        ObjectKind::Lectern => {
+            push(Primitive::Cube, m * box_at(Vec3::Y * 0.025, Vec3::new(0.55, 0.05, 0.45)), WOOD, Surface::Matte, 0.0);
+            push(Primitive::Cube, m * box_at(Vec3::Y * 0.56, Vec3::new(0.45, 1.02, 0.35)), WOOD, Surface::Matte, 0.0);
+            let top = Mat4::from_translation(Vec3::Y * 1.12) * Mat4::from_rotation_x(-0.26) * Mat4::from_scale(Vec3::new(0.62, 0.04, 0.48));
+            push(Primitive::Cube, m * top, WOOD, Surface::Matte, 0.0);
+        }
+        ObjectKind::Table { width, depth, height } => {
+            push(Primitive::Cube, m * box_at(Vec3::Y * (height - 0.02), Vec3::new(*width, 0.04, *depth)), DARK, Surface::Matte, 0.0);
+            for (sx, sz) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+                let (x, z) = (sx * (width / 2.0 - 0.05), sz * (depth / 2.0 - 0.05));
+                push(Primitive::Cylinder, m * rod(Vec3::new(x, 0.0, z), Vec3::new(x, height - 0.04, z), 0.04), STEEL, Surface::Metal, 0.0);
+            }
+        }
+        ObjectKind::Tent { width, depth, height } => {
+            for (sx, sz) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+                let (x, z) = (sx * width / 2.0, sz * depth / 2.0);
+                push(Primitive::Cylinder, m * rod(Vec3::new(x, 0.0, z), Vec3::new(x, *height, z), 0.06), ALU, Surface::Metal, 0.0);
+            }
+            // Ridge along X: two roof planes, each from an eave up to the ridge.
+            let rise = 0.25 * width.min(*depth);
+            let (half, slope) = (depth / 2.0, rise.atan2(depth / 2.0));
+            let hyp = (half * half + rise * rise).sqrt();
+            for s in [-1.0f32, 1.0] {
+                let plane = Mat4::from_translation(Vec3::new(0.0, height + rise / 2.0, s * half / 2.0))
+                    * Mat4::from_rotation_x(s * slope)
+                    * Mat4::from_scale(Vec3::new(width + 0.2, 0.02, hyp + 0.1));
+                push(Primitive::Cube, m * plane, CANVAS, Surface::Matte, 0.0);
+            }
+        }
+        ObjectKind::Drape { width, height, style, color } => drape_parts(m, *width, *height, *style, Vec3::from(*color), out),
+        ObjectKind::LineArray { boxes, splay_deg } => {
+            push(Primitive::Cube, m * box_at(Vec3::new(0.0, -0.04, -0.25), Vec3::new(1.1, 0.08, 0.6)), STEEL, Surface::Metal, 0.0);
+            // Each cabinet hangs from its front top edge (the pivot), tilted a little more than the last.
+            let mut pivot = m * Mat4::from_translation(Vec3::Y * -0.08);
+            let mut tilt = 0.0f32;
+            for _ in 0..*boxes {
+                let frame = pivot * Mat4::from_rotation_x(tilt.to_radians());
+                push(Primitive::Cube, frame * box_at(Vec3::new(0.0, -0.16, -0.25), Vec3::new(1.0, 0.31, 0.5)), BODY, Surface::Matte, 0.0);
+                push(Primitive::Cube, frame * box_at(Vec3::new(0.0, -0.16, 0.0), Vec3::new(0.96, 0.27, 0.01)), GRILLE, Surface::Matte, 0.0);
+                pivot = frame * Mat4::from_translation(Vec3::Y * -0.32) * Mat4::from_rotation_x(-tilt.to_radians());
+                tilt += splay_deg;
+            }
+        }
+        ObjectKind::Speaker { model } => {
+            let (size, tilt) = match model {
+                SpeakerModel::PointSource => (Vec3::new(0.45, 0.7, 0.4), 0.0),
+                SpeakerModel::Sub => (Vec3::new(1.1, 0.55, 0.75), 0.0),
+                SpeakerModel::Wedge => (Vec3::new(0.6, 0.35, 0.5), -35f32.to_radians()),
+            };
+            // A wedge lies on its back so its face looks up at the performer.
+            let frame =
+                m * Mat4::from_translation(Vec3::Y * (size.y / 2.0 + if tilt != 0.0 { 0.05 } else { 0.0 })) * Mat4::from_rotation_x(tilt);
+            push(Primitive::Cube, frame * Mat4::from_scale(size), BODY, Surface::Matte, 0.0);
+            let grille = box_at(Vec3::Z * (size.z / 2.0 + 0.004), Vec3::new(size.x * 0.92, size.y * 0.88, 0.01));
+            push(Primitive::Cube, frame * grille, GRILLE, Surface::Matte, 0.0);
+        }
+        ObjectKind::Column { height, diameter } => {
+            push(Primitive::Cylinder, m * rod(Vec3::ZERO, Vec3::Y * *height, *diameter), CONCRETE, Surface::Matte, 0.0);
         }
         ObjectKind::TrussCorner => {
             // The twelve edges of the box: the four chords along each axis, with the truss's tube.
@@ -565,5 +852,114 @@ mod tests {
         assert_eq!(id, ObjectId(1));
         assert!((t - 9.5).abs() < 1e-4);
         assert!(pick(&s, Vec3::new(3.0, 0.0, 10.0), -Vec3::Z).is_none());
+    }
+
+    /// World-space box of all parts (unit primitives span ±0.5 on each axis).
+    fn bounds(kind: ObjectKind) -> (Vec3, Vec3, usize) {
+        let obj = SceneObject::new("o", Transform::default(), kind);
+        let mut parts = Vec::new();
+        parts_at(&Scene::default(), &obj, Mat4::IDENTITY, &mut parts);
+        let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+        for p in &parts {
+            for i in 0..8 {
+                let c = Vec3::new([-0.5, 0.5][i & 1], [-0.5, 0.5][(i >> 1) & 1], [-0.5, 0.5][(i >> 2) & 1]);
+                let w = p.matrix.transform_point3(c);
+                assert!(w.is_finite());
+                (lo, hi) = (lo.min(w), hi.max(w));
+            }
+        }
+        (lo, hi, parts.len())
+    }
+
+    #[test]
+    fn set_pieces_have_their_stated_size() {
+        let near = |a: f32, b: f32, tol: f32| (a - b).abs() < tol;
+        // Floor pieces stand on the floor and reach their height.
+        for (kind, top) in [
+            (ObjectKind::Tower { height: 7.0, sleeve: 6.0 }, 7.0),
+            (ObjectKind::Stand { height: 3.0 }, 3.0),
+            (ObjectKind::Platform { width: 2.0, depth: 1.0, height: 0.4, skirt: false, casters: false }, 0.4),
+            (ObjectKind::Platform { width: 4.0, depth: 2.0, height: 0.6, skirt: true, casters: true }, 0.6),
+            (ObjectKind::Ramp { width: 1.2, length: 4.0, height: 0.6 }, 0.6),
+            (ObjectKind::Railing { length: 3.0, height: 1.1 }, 1.1),
+            (ObjectKind::Table { width: 2.0, depth: 0.8, height: 0.75 }, 0.75),
+            (ObjectKind::Column { height: 6.0, diameter: 0.5 }, 6.0),
+            (ObjectKind::Drape { width: 8.0, height: 6.0, style: DrapeStyle::Flat, color: [0.5; 3] }, 6.0),
+        ] {
+            let (lo, hi, _) = bounds(kind.clone());
+            // The tilted ramp deck tucks its front corner a few cm under the floor.
+            assert!(lo.y > -0.06 && near(hi.y, top, 0.08), "{}: y {lo} .. {hi}", kind.label());
+        }
+        let (lo, hi, _) = bounds(ObjectKind::Platform { width: 4.0, depth: 2.0, height: 0.4, skirt: true, casters: false });
+        assert!(near(hi.x - lo.x, 4.0, 0.02) && near(hi.z - lo.z, 2.0, 0.02));
+        let (lo, hi, _) = bounds(ObjectKind::Barrier { length: 10.0 });
+        assert!(near(hi.x - lo.x, 10.0, 0.05) && hi.z > 0.3, "plates on the audience (+Z) side");
+        // A line array hangs below its bumper and grows with the box count.
+        let (_, hi, n4) = bounds(ObjectKind::LineArray { boxes: 4, splay_deg: 3.0 });
+        let (lo12, _, n12) = bounds(ObjectKind::LineArray { boxes: 12, splay_deg: 3.0 });
+        assert!(hi.y < 0.3 && lo12.y < -3.0 && n12 > n4);
+        // Every style of drape and every speaker builds something finite.
+        for style in DrapeStyle::ALL {
+            assert!(bounds(ObjectKind::Drape { width: 3.0, height: 2.0, style, color: [0.5; 3] }).2 > 0);
+        }
+        for model in SpeakerModel::ALL {
+            assert!(bounds(ObjectKind::Speaker { model }).2 > 0);
+        }
+    }
+
+    #[test]
+    fn truss_profiles_and_arcs() {
+        for profile in TrussProfile::ALL {
+            let (lo, hi, _) = bounds(ObjectKind::Truss { length: 6.0, profile, arc_radius: 0.0 });
+            assert!((hi.x - lo.x - 6.0).abs() < 0.06, "{profile:?} spans its length");
+        }
+        // An arc bends around the origin: both ends on the circle, the middle at +Z.
+        let r = 4.0;
+        let len = r * std::f32::consts::FRAC_PI_2;
+        for x in [-len / 2.0, 0.0, len / 2.0] {
+            assert!((truss_point(r, Vec3::X * x).length() - r).abs() < 1e-4);
+        }
+        assert!(truss_point(r, Vec3::ZERO).abs_diff_eq(Vec3::Z * r, 1e-5));
+        // A full ring stays within its radius and is clamped to one turn.
+        assert_eq!(truss_length(100.0, 2.0), std::f32::consts::TAU * 2.0);
+        let (lo, hi, _) = bounds(ObjectKind::Truss { length: 100.0, profile: TrussProfile::Box, arc_radius: 2.0 });
+        assert!(lo.x > -2.3 && hi.x < 2.3 && lo.z > -2.3 && hi.z < 2.3, "{lo} .. {hi}");
+    }
+
+    #[test]
+    fn new_kinds_round_trip_and_old_trusses_still_load() {
+        let old: ObjectKind = serde_json::from_str(r#"{"type":"truss","length":6.0}"#).unwrap();
+        assert_eq!(old, ObjectKind::truss(6.0));
+        assert_eq!(serde_json::to_string(&old).unwrap(), r#"{"type":"truss","length":6.0}"#, "defaults are not written");
+        for kind in [
+            ObjectKind::Truss { length: 12.0, profile: TrussProfile::Triangle, arc_radius: 3.0 },
+            ObjectKind::Tower { height: 7.0, sleeve: 6.0 },
+            ObjectKind::Hoist { chain: 2.0 },
+            ObjectKind::Platform { width: 2.0, depth: 1.0, height: 0.4, skirt: true, casters: true },
+            ObjectKind::Lectern,
+            ObjectKind::Drape { width: 8.0, height: 6.0, style: DrapeStyle::Gauze, color: [0.1, 0.2, 0.3] },
+            ObjectKind::LineArray { boxes: 12, splay_deg: 3.0 },
+            ObjectKind::Speaker { model: SpeakerModel::Wedge },
+        ] {
+            let json = serde_json::to_string(&kind).unwrap();
+            assert_eq!(serde_json::from_str::<ObjectKind>(&json).unwrap(), kind, "{json}");
+        }
+        let tower: ObjectKind = serde_json::from_str(r#"{"type":"tower","height":6}"#).unwrap();
+        assert_eq!(tower, ObjectKind::Tower { height: 6.0, sleeve: 0.0 });
+    }
+
+    #[test]
+    fn commands_refuse_impossible_set_pieces() {
+        let mut doc = crate::Document::new(Scene::default());
+        let mut insert =
+            |kind| doc.execute(crate::Command::Insert { object: SceneObject::new("p", Transform::default(), kind), index: None });
+        assert!(insert(ObjectKind::Tower { height: 7.0, sleeve: 6.0 }).is_ok());
+        assert!(insert(ObjectKind::Tower { height: 100.0, sleeve: 0.0 }).is_err());
+        assert!(insert(ObjectKind::Tower { height: 5.0, sleeve: 6.0 }).is_err(), "sleeve above the top");
+        assert!(insert(ObjectKind::Truss { length: 6.0, profile: TrussProfile::Box, arc_radius: 0.1 }).is_err(), "radius too tight");
+        assert!(insert(ObjectKind::Platform { width: 200.0, depth: 200.0, height: 1.0, skirt: false, casters: false }).is_err());
+        assert!(insert(ObjectKind::LineArray { boxes: 0, splay_deg: 2.0 }).is_err());
+        assert!(insert(ObjectKind::LineArray { boxes: 8, splay_deg: 40.0 }).is_err());
+        assert!(insert(ObjectKind::Column { height: -1.0, diameter: 0.5 }).is_err());
     }
 }

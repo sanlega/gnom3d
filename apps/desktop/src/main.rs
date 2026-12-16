@@ -20,7 +20,10 @@ use gnom3d_core::dmx::{self, DmxAddress};
 use gnom3d_core::fixtures::{self, Attribute};
 use gnom3d_core::motion::MotionSim;
 use gnom3d_core::project::{self, ProjectFile};
-use gnom3d_core::{Fixture, FixtureState, ObjectId, ObjectKind, Scene, SceneObject, Transform, geometry, model, templates};
+use gnom3d_core::{
+    DrapeStyle, Fixture, FixtureState, ObjectId, ObjectKind, Scene, SceneObject, SpeakerModel, Transform, TrussProfile, geometry, model,
+    templates,
+};
 use gnom3d_mcp::{Config, Server, Session, http};
 use gnom3d_renderer::{FrameStats, Quality, RenderOptions, Renderer};
 use orbit::{Orbit, View};
@@ -1802,11 +1805,24 @@ impl App {
                     }
                 });
             }),
-            ObjectKind::Truss { length } => theme::section(ui, "Truss", true, |ui| {
+            ObjectKind::Truss { length, profile, arc_radius } => theme::section(ui, "Truss", true, |ui| {
                 theme::props(ui, "truss", |ui| {
                     theme::prop(ui, "Longitud", |ui| kind_changed |= self.len_edit(ui, length));
+                    theme::prop(ui, "Perfil", |ui| {
+                        kind_changed |= pick(ui, ("profile", id), profile, &TrussProfile::ALL, TrussProfile::label)
+                    });
+                    theme::prop(ui, "Radio de curva", |ui| {
+                        kind_changed |= self.len_edit(ui, arc_radius);
+                        if *arc_radius != 0.0 && *arc_radius < 0.5 {
+                            *arc_radius = 0.5;
+                        }
+                    });
                 });
-                theme::hint(ui, "Truss cuadrado genérico (clase ~290 mm). Medidas representativas, no de un producto concreto.");
+                theme::hint(
+                    ui,
+                    "Truss genérico (clase ~290 mm), medidas representativas. Radio 0 = recto; con radio se curva alrededor de su origen y \
+                     una longitud de 2π·radio cierra el círculo.",
+                );
             }),
             ObjectKind::TrussCorner => theme::section(ui, "Esquina de truss", true, |ui| {
                 theme::hint(
@@ -1930,6 +1946,91 @@ impl App {
                     theme::hint(ui, "Un canal: salida 0–255. GNOM3D solo escucha; nunca acciona la máquina real.");
                 });
             }
+            ObjectKind::Tower { height, sleeve } => theme::section(ui, "Torre ground support", true, |ui| {
+                theme::props(ui, "tower", |ui| {
+                    theme::prop(ui, "Altura", |ui| kind_changed |= self.len_edit(ui, height));
+                    theme::prop(ui, "Sleeve block", |ui| kind_changed |= self.len_edit(ui, sleeve));
+                });
+                theme::hint(ui, "Base, mástil de truss cuadrado y cabeza. Sleeve a 0 = sin sleeve. Genérica, sin cálculo de carga.");
+            }),
+            ObjectKind::Hoist { chain } => theme::section(ui, "Motor de cadena", true, |ui| {
+                theme::props(ui, "hoist", |ui| theme::prop(ui, "Cadena", |ui| kind_changed |= self.len_edit(ui, chain)));
+                theme::hint(ui, "El origen es el gancho; la cadena sube hasta su punto de anclaje. Solo visual: no mueve nada.");
+            }),
+            ObjectKind::Stand { height } => theme::section(ui, "Trípode", true, |ui| {
+                theme::props(ui, "stand", |ui| theme::prop(ui, "Altura", |ui| kind_changed |= self.len_edit(ui, height)));
+            }),
+            ObjectKind::Platform { width, depth, height, skirt, casters } => theme::section(ui, "Tarima", true, |ui| {
+                theme::props(ui, "platform", |ui| {
+                    for (label, v) in [("Ancho", width), ("Fondo", depth), ("Alto", height)] {
+                        theme::prop(ui, label, |ui| kind_changed |= self.len_edit(ui, v));
+                    }
+                    theme::prop(ui, "Acabado", |ui| {
+                        kind_changed |= ui.checkbox(skirt, "Faldón").changed();
+                        kind_changed |= ui.checkbox(casters, "Ruedas").changed();
+                    });
+                });
+                theme::hint(ui, "Módulos de 2 × 1 m; sin faldón se ven las patas.");
+            }),
+            ObjectKind::Ramp { width, length, height } => theme::section(ui, "Rampa", true, |ui| {
+                theme::props(ui, "ramp", |ui| {
+                    for (label, v) in [("Ancho", width), ("Largo", length), ("Sube", height)] {
+                        theme::prop(ui, label, |ui| kind_changed |= self.len_edit(ui, v));
+                    }
+                });
+                theme::hint(ui, "Sube hacia el -Z local, como las escaleras.");
+            }),
+            ObjectKind::Railing { length, height } => theme::section(ui, "Barandilla", true, |ui| {
+                theme::props(ui, "railing", |ui| {
+                    theme::prop(ui, "Longitud", |ui| kind_changed |= self.len_edit(ui, length));
+                    theme::prop(ui, "Altura", |ui| kind_changed |= self.len_edit(ui, height));
+                });
+            }),
+            ObjectKind::Barrier { length } => theme::section(ui, "Valla antiavalancha", true, |ui| {
+                theme::props(ui, "barrier", |ui| theme::prop(ui, "Longitud", |ui| kind_changed |= self.len_edit(ui, length)));
+                theme::hint(ui, "Tramos de 1 m; el público queda en su +Z local, sobre las placas.");
+            }),
+            ObjectKind::Lectern => theme::section(ui, "Atril", true, |ui| theme::hint(ui, "Mira hacia su +Z local.")),
+            ObjectKind::Table { width, depth, height } | ObjectKind::Tent { width, depth, height } => {
+                let title = if matches!(o.kind, ObjectKind::Tent { .. }) { "Carpa" } else { "Mesa" };
+                theme::section(ui, title, true, |ui| {
+                    theme::props(ui, "table", |ui| {
+                        for (label, v) in [("Ancho", width), ("Fondo", depth), ("Alto", height)] {
+                            theme::prop(ui, label, |ui| kind_changed |= self.len_edit(ui, v));
+                        }
+                    });
+                })
+            }
+            ObjectKind::Drape { width, height, style, color } => theme::section(ui, "Telón", true, |ui| {
+                theme::props(ui, "drape", |ui| {
+                    theme::prop(ui, "Ancho", |ui| kind_changed |= self.len_edit(ui, width));
+                    theme::prop(ui, "Alto", |ui| kind_changed |= self.len_edit(ui, height));
+                    theme::prop(ui, "Tipo", |ui| kind_changed |= pick(ui, ("drape", id), style, &DrapeStyle::ALL, DrapeStyle::label));
+                    theme::prop(ui, "Color", |ui| kind_changed |= ui.color_edit_button_rgb(color).changed());
+                });
+                theme::hint(ui, "Cuelga en el plano XY local desde el suelo hasta su alto, mirando a +Z.");
+            }),
+            ObjectKind::LineArray { boxes, splay_deg } => theme::section(ui, "Line array", true, |ui| {
+                theme::props(ui, "line-array", |ui| {
+                    theme::prop(ui, "Cajas", |ui| kind_changed |= ui.add(egui::DragValue::new(boxes).range(1..=32)).changed());
+                    theme::prop(ui, "Apertura", |ui| {
+                        kind_changed |= ui.add(egui::DragValue::new(splay_deg).range(0.0..=15.0).speed(0.1).suffix("° por caja")).changed()
+                    });
+                });
+                theme::hint(ui, "El origen es el bumper; las cajas cuelgan debajo mirando a +Z. Genérico, solo visual.");
+            }),
+            ObjectKind::Speaker { model } => theme::section(ui, "Altavoz", true, |ui| {
+                theme::props(ui, "speaker", |ui| {
+                    theme::prop(ui, "Tipo", |ui| kind_changed |= pick(ui, ("speaker", id), model, &SpeakerModel::ALL, SpeakerModel::label));
+                });
+                theme::hint(ui, "Mira hacia su +Z local. Genérico, solo visual.");
+            }),
+            ObjectKind::Column { height, diameter } => theme::section(ui, "Columna", true, |ui| {
+                theme::props(ui, "column", |ui| {
+                    theme::prop(ui, "Altura", |ui| kind_changed |= self.len_edit(ui, height));
+                    theme::prop(ui, "Diámetro", |ui| kind_changed |= self.len_edit(ui, diameter));
+                });
+            }),
             ObjectKind::Camera { fov_y_deg } => theme::section(ui, "Cámara", true, |ui| {
                 theme::props(ui, "camera", |ui| {
                     theme::prop(ui, "Campo vertical", |ui| {
@@ -3759,7 +3860,11 @@ fn truss_ends(t: Transform, length: f32) -> [Vec3; 2] {
 /// Points where truss pieces join: the two ends of a truss, the six face centres of a corner box.
 fn truss_joints(kind: &ObjectKind, t: Transform) -> Vec<Vec3> {
     match kind {
-        ObjectKind::Truss { length } => truss_ends(t, *length).to_vec(),
+        ObjectKind::Truss { length, arc_radius, .. } if *arc_radius > 0.0 => {
+            let l = geometry::truss_length(*length, *arc_radius);
+            [-l / 2.0, l / 2.0].map(|x| t.position + t.rotation() * geometry::truss_point(*arc_radius, Vec3::X * x)).to_vec()
+        }
+        ObjectKind::Truss { length, .. } => truss_ends(t, *length).to_vec(),
         ObjectKind::TrussCorner => {
             let half = gnom3d_core::scene::TRUSS_CORNER_SIZE / 2.0;
             [Vec3::X, Vec3::Y, Vec3::Z].into_iter().flat_map(|a| [a, -a]).map(|a| t.position + t.rotation() * a * half).collect()
@@ -3838,6 +3943,23 @@ fn view_name(v: View) -> &'static str {
     }
 }
 
+/// Drop-down over the values of a small enum; true when the choice changed.
+fn pick<T: Copy + PartialEq>(
+    ui: &mut egui::Ui,
+    salt: impl std::hash::Hash + std::fmt::Debug,
+    v: &mut T,
+    all: &[T],
+    label: fn(T) -> &'static str,
+) -> bool {
+    let mut changed = false;
+    egui::ComboBox::from_id_salt(salt).selected_text(label(*v)).show_ui(ui, |ui| {
+        for &x in all {
+            changed |= ui.selectable_value(v, x, label(x)).changed();
+        }
+    });
+    changed
+}
+
 /// Singular and plural display names for an object kind (`ObjectKind::label`).
 fn kind_names(label: &str) -> (&'static str, &'static str) {
     match label {
@@ -3853,6 +3975,20 @@ fn kind_names(label: &str) -> (&'static str, &'static str) {
         "audience" => ("Público", "Público"),
         "haze_volume" => ("Haze local", "Haze local"),
         "haze_machine" => ("Máquina de haze", "Máquinas de haze"),
+        "tower" => ("Torre", "Torres"),
+        "hoist" => ("Motor de cadena", "Motores de cadena"),
+        "stand" => ("Trípode", "Trípodes"),
+        "platform" => ("Tarima", "Tarimas"),
+        "ramp" => ("Rampa", "Rampas"),
+        "railing" => ("Barandilla", "Barandillas"),
+        "barrier" => ("Valla", "Vallas"),
+        "lectern" => ("Atril", "Atriles"),
+        "table" => ("Mesa", "Mesas"),
+        "tent" => ("Carpa", "Carpas"),
+        "drape" => ("Telón", "Telones"),
+        "line_array" => ("Line array", "Line arrays"),
+        "speaker" => ("Altavoz", "Altavoces"),
+        "column" => ("Columna", "Columnas"),
         _ => ("Objeto", "Objetos"),
     }
 }
@@ -3997,7 +4133,7 @@ mod tests {
     fn truss_ends_snap_together() {
         let mut doc = gnom3d_core::Document::default();
         let truss = |x: f32| Command::Insert {
-            object: SceneObject::new("t", Transform::at(Vec3::new(x, 6.0, 0.0)), ObjectKind::Truss { length: 2.0 }),
+            object: SceneObject::new("t", Transform::at(Vec3::new(x, 6.0, 0.0)), ObjectKind::truss(2.0)),
             index: None,
         };
         let ids = doc.execute(Command::Batch { commands: vec![truss(0.0), truss(5.0)] }).unwrap().affected;
@@ -4012,7 +4148,7 @@ mod tests {
     fn a_truss_end_snaps_to_a_corner_face() {
         let mut doc = gnom3d_core::Document::default();
         let corner = SceneObject::new("c", Transform::at(Vec3::new(0.0, 6.0, 0.0)), ObjectKind::TrussCorner);
-        let truss = SceneObject::new("t", Transform::at(Vec3::new(0.0, 6.0, 3.0)), ObjectKind::Truss { length: 2.0 });
+        let truss = SceneObject::new("t", Transform::at(Vec3::new(0.0, 6.0, 3.0)), ObjectKind::truss(2.0));
         let ids = doc
             .execute(Command::Batch {
                 commands: vec![Command::Insert { object: corner, index: None }, Command::Insert { object: truss, index: None }],

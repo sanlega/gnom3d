@@ -154,9 +154,15 @@ pub enum ObjectKind {
         depth: f32,
         height: f32,
     },
-    /// Generic square box truss (~290 mm class), running along local X, centred on the origin.
+    /// Generic truss (~290 mm class), running along local X, centred on the origin. With an
+    /// `arc_radius` it bends in the local XZ plane around the origin (the centre of the circle),
+    /// its middle at +Z; a `length` of 2π·radius or more closes it into a ring.
     Truss {
         length: f32,
+        #[serde(default, skip_serializing_if = "TrussProfile::is_box")]
+        profile: TrussProfile,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        arc_radius: f32,
     },
     /// Generic truss junction box (~290 mm cube, `TRUSS_CORNER_SIZE`) centred on the origin: corners,
     /// T and cross joints, where a truss end meets any of its six faces.
@@ -215,6 +221,86 @@ pub enum ObjectKind {
         size: Vec3,
         density: f32,
     },
+    /// Ground-support tower: base plate, a vertical box-truss mast of `height` and a top section;
+    /// a sleeve block rides the mast at `sleeve` (0 = none). Origin on the floor.
+    Tower {
+        height: f32,
+        #[serde(default)]
+        sleeve: f32,
+    },
+    /// Chain hoist. Origin at the hook (where it picks up the load); the body above it and the
+    /// chain running up `chain` metres to its anchor.
+    Hoist {
+        chain: f32,
+    },
+    /// Wind-up tripod stand with a T-bar at `height`. Origin on the floor.
+    Stand {
+        height: f32,
+    },
+    /// Modular deck (2 × 1 m modules) whose top is at `height`: on legs, or with a black skirt,
+    /// optionally on casters (drum risers). Origin at the centre of its floor footprint.
+    Platform {
+        width: f32,
+        depth: f32,
+        height: f32,
+        #[serde(default)]
+        skirt: bool,
+        #[serde(default)]
+        casters: bool,
+    },
+    /// Ramp rising towards local -Z from the floor to `height` over `length`. Origin at the front
+    /// bottom edge centre, like `Steps`.
+    Ramp {
+        width: f32,
+        length: f32,
+        height: f32,
+    },
+    /// Handrail along local X, centred on the origin, posts on the floor.
+    Railing {
+        length: f32,
+        height: f32,
+    },
+    /// Crowd barrier along local X in 1 m sections, the audience on its +Z side (standing on the
+    /// base plates). Origin at the centre of its foot line.
+    Barrier {
+        length: f32,
+    },
+    /// Speaker's lectern facing +Z. Origin on the floor.
+    Lectern,
+    /// Table (FOH desk, catering, props) with its top at `height`. Origin on the floor.
+    Table {
+        width: f32,
+        depth: f32,
+        height: f32,
+    },
+    /// Open canopy (FOH tent): four posts, eaves at `height`, a pitched roof. Origin on the floor.
+    Tent {
+        width: f32,
+        depth: f32,
+        height: f32,
+    },
+    /// Soft goods hanging in the local XY plane, facing +Z, from the floor up to `height`.
+    Drape {
+        width: f32,
+        height: f32,
+        style: DrapeStyle,
+        color: [f32; 3],
+    },
+    /// Flown line array of `boxes` cabinets under a bumper (the origin), facing +Z; each box
+    /// tilts `splay_deg` more than the one above.
+    LineArray {
+        boxes: u32,
+        splay_deg: f32,
+    },
+    /// Ground-stacked or floor speaker facing +Z. Origin on the floor.
+    Speaker {
+        model: SpeakerModel,
+    },
+    /// Round column (venue pillar). Origin on the floor.
+    Column {
+        height: f32,
+        diameter: f32,
+    },
     /// Haze machine on the floor, blowing along local +Z. `output` (0..1) is its level, or the
     /// value of its one DMX channel when patched and receiving. Visual only: GNOM3D never drives it.
     /// With `low_fog` it is a low (heavy) fog machine: a dense layer that stays near the floor and
@@ -229,6 +315,87 @@ pub enum ObjectKind {
         #[serde(skip)]
         fill: f32,
     },
+}
+
+/// Cross-section of a generic truss.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrussProfile {
+    /// Four chords (square box).
+    #[default]
+    Box,
+    /// Three chords, apex up.
+    Triangle,
+    /// Two chords side by side in one plane (flat ladder truss).
+    Ladder,
+    /// A single 48 mm tube (scaffold bar, boom, pipe).
+    Pipe,
+}
+
+impl TrussProfile {
+    pub const ALL: [TrussProfile; 4] = [TrussProfile::Box, TrussProfile::Triangle, TrussProfile::Ladder, TrussProfile::Pipe];
+    fn is_box(&self) -> bool {
+        *self == TrussProfile::Box
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            TrussProfile::Box => "cuadrado",
+            TrussProfile::Triangle => "triangular",
+            TrussProfile::Ladder => "plano (escalera)",
+            TrussProfile::Pipe => "tubo",
+        }
+    }
+}
+
+fn is_zero(v: &f32) -> bool {
+    *v == 0.0
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DrapeStyle {
+    /// Pleated curtain (blacks, legs, borders, house curtain).
+    Pleated,
+    /// Flat stretched cloth (cyclorama, backdrop).
+    Flat,
+    /// String curtain: separate vertical threads.
+    Threads,
+    /// Gauze / scrim: an open weave.
+    Gauze,
+}
+
+impl DrapeStyle {
+    pub const ALL: [DrapeStyle; 4] = [DrapeStyle::Pleated, DrapeStyle::Flat, DrapeStyle::Threads, DrapeStyle::Gauze];
+    pub fn label(self) -> &'static str {
+        match self {
+            DrapeStyle::Pleated => "telón plisado",
+            DrapeStyle::Flat => "tela lisa / ciclorama",
+            DrapeStyle::Threads => "cortina de hilo",
+            DrapeStyle::Gauze => "gasa",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpeakerModel {
+    /// Point-source cabinet (front fill, side fill).
+    PointSource,
+    /// Subwoofer.
+    Sub,
+    /// Floor monitor wedge.
+    Wedge,
+}
+
+impl SpeakerModel {
+    pub const ALL: [SpeakerModel; 3] = [SpeakerModel::PointSource, SpeakerModel::Sub, SpeakerModel::Wedge];
+    pub fn label(self) -> &'static str {
+        match self {
+            SpeakerModel::PointSource => "altavoz",
+            SpeakerModel::Sub => "subgrave",
+            SpeakerModel::Wedge => "monitor de suelo",
+        }
+    }
 }
 
 /// Side of a truss corner box: the outside of the generic ~290 mm truss.
@@ -255,7 +422,26 @@ impl ObjectKind {
             ObjectKind::Audience { .. } => "audience",
             ObjectKind::HazeVolume { .. } => "haze_volume",
             ObjectKind::HazeMachine { .. } => "haze_machine",
+            ObjectKind::Tower { .. } => "tower",
+            ObjectKind::Hoist { .. } => "hoist",
+            ObjectKind::Stand { .. } => "stand",
+            ObjectKind::Platform { .. } => "platform",
+            ObjectKind::Ramp { .. } => "ramp",
+            ObjectKind::Railing { .. } => "railing",
+            ObjectKind::Barrier { .. } => "barrier",
+            ObjectKind::Lectern => "lectern",
+            ObjectKind::Table { .. } => "table",
+            ObjectKind::Tent { .. } => "tent",
+            ObjectKind::Drape { .. } => "drape",
+            ObjectKind::LineArray { .. } => "line_array",
+            ObjectKind::Speaker { .. } => "speaker",
+            ObjectKind::Column { .. } => "column",
         }
+    }
+
+    /// A straight box truss of `length` metres.
+    pub fn truss(length: f32) -> Self {
+        ObjectKind::Truss { length, profile: TrussProfile::Box, arc_radius: 0.0 }
     }
 }
 

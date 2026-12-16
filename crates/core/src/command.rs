@@ -139,7 +139,87 @@ fn validate_kind(scene: &Scene, kind: &mut ObjectKind) -> Result<Vec<String>, Co
             pos(*depth, "depth")?;
             pos(*height, "height")?;
         }
-        ObjectKind::Truss { length } => pos(*length, "length")?,
+        ObjectKind::Truss { length, arc_radius, .. } => {
+            pos(*length, "length")?;
+            if *arc_radius != 0.0 {
+                pos(*arc_radius, "arc_radius")?;
+                if *arc_radius < 0.5 {
+                    return err("arc_radius must be 0 (straight) or at least 0.5 m");
+                }
+            }
+        }
+        ObjectKind::Tower { height, sleeve } => {
+            pos(*height, "height")?;
+            if !(1.0..=40.0).contains(height) {
+                return err("tower height must be within 1..40 m");
+            }
+            if !(sleeve.is_finite() && (0.0..=*height).contains(sleeve)) {
+                return err("tower sleeve must be within 0 (none) and the tower height");
+            }
+        }
+        ObjectKind::Hoist { chain } => {
+            if !(chain.is_finite() && (0.0..=100.0).contains(chain)) {
+                return err("hoist chain must be within 0..100 m");
+            }
+        }
+        ObjectKind::Stand { height } => {
+            if !(height.is_finite() && (0.5..=8.0).contains(height)) {
+                return err("stand height must be within 0.5..8 m");
+            }
+        }
+        ObjectKind::Platform { width, depth, height, .. } => {
+            pos(*width, "width")?;
+            pos(*depth, "depth")?;
+            pos(*height, "height")?;
+            if *height < 0.15 {
+                return err("platform height must be at least 0.15 m");
+            }
+            let (nx, nz) = crate::geometry::platform_modules(*width, *depth);
+            if nx * nz > crate::geometry::MAX_PLATFORM_MODULES {
+                return err(format!("platform too large: at most {} deck modules of 2 × 1 m", crate::geometry::MAX_PLATFORM_MODULES));
+            }
+        }
+        ObjectKind::Ramp { width, length, height } => {
+            pos(*width, "width")?;
+            pos(*length, "length")?;
+            pos(*height, "height")?;
+        }
+        ObjectKind::Railing { length, height } => {
+            pos(*length, "length")?;
+            pos(*height, "height")?;
+        }
+        ObjectKind::Barrier { length } => {
+            pos(*length, "length")?;
+            if *length > 1000.0 {
+                return err("barrier length must be at most 1000 m");
+            }
+        }
+        ObjectKind::Table { width, depth, height } | ObjectKind::Tent { width, depth, height } => {
+            pos(*width, "width")?;
+            pos(*depth, "depth")?;
+            pos(*height, "height")?;
+        }
+        ObjectKind::Drape { width, height, color, .. } => {
+            pos(*width, "width")?;
+            pos(*height, "height")?;
+            if !color.iter().all(|c| c.is_finite()) {
+                return err("drape color must be finite");
+            }
+            *color = color.map(|c| c.clamp(0.0, 1.0));
+        }
+        ObjectKind::LineArray { boxes, splay_deg } => {
+            if !(1..=32).contains(boxes) {
+                return err("line array boxes must be within 1..32");
+            }
+            if !(splay_deg.is_finite() && (0.0..=15.0).contains(splay_deg)) {
+                return err("line array splay must be within 0..15°");
+            }
+        }
+        ObjectKind::Column { height, diameter } => {
+            pos(*height, "height")?;
+            pos(*diameter, "diameter")?;
+        }
+        ObjectKind::Lectern | ObjectKind::Speaker { .. } => {}
         ObjectKind::TrussCorner => {}
         ObjectKind::Steps { width, count, step_depth, step_height } => {
             pos(*width, "width")?;
@@ -725,7 +805,7 @@ mod tests {
                 object: SceneObject::new(
                     "Truss",
                     Transform { position: Vec3::new(0.0, 7.0, -1.0), rotation_deg: Vec3::new(0.0, 90.0, 0.0) },
-                    ObjectKind::Truss { length: 10.0 },
+                    ObjectKind::truss(10.0),
                 ),
                 index: None,
             })
@@ -781,7 +861,7 @@ mod tests {
                 object: SceneObject::new(
                     "Truss",
                     Transform { position: Vec3::new(1.0, 7.0, 2.0), rotation_deg: Vec3::new(0.0, 45.0, 0.0) },
-                    ObjectKind::Truss { length: 8.0 },
+                    ObjectKind::truss(8.0),
                 ),
                 index: None,
             })
@@ -852,7 +932,7 @@ mod tests {
     #[test]
     fn layers_are_set_undone_and_bounded() {
         let mut d = Document::default();
-        let o = SceneObject::new("T", crate::Transform::default(), ObjectKind::Truss { length: 4.0 });
+        let o = SceneObject::new("T", crate::Transform::default(), ObjectKind::truss(4.0));
         let id = d.execute(Command::Insert { object: o, index: None }).unwrap().affected[0];
         d.execute(Command::SetLayer { id, layer: "Rig".into() }).unwrap();
         assert_eq!(d.scene.get(id).unwrap().layer, "Rig");

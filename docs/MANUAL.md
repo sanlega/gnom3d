@@ -105,10 +105,10 @@ Desde **Archivo** puedes empezar en blanco o partir de una escena ya montada y p
 
 - **Nuevo proyecto vacío**: escena sin objetos.
 - **Nuevo desde plantilla de concierto**: escenario de 12 × 8 × 1,2 m, filas de truss a 7,5 m con 24 cabezas móviles, 6 LED PAR de contra y 2 PAR 64 frontales.
-- **Nuevo desde plantilla de teatro**: escenario de 10 × 7 × 1 m, escaleras laterales, gradas de público, paredes, barra FOH y truss de wash (6 PAR 64 y 6 washes).
-- **Nuevo desde plantilla de club**: escenario de 6 × 4 × 0,6 m con cabina DJ en sala de 16 × 12 × 5 m, pórtico de ground support con 4 beams y 4 washes, y 4 barras LED en el borde del escenario.
-- **Nuevo desde plantilla de pabellón**: escenario de 16 × 10 × 1,5 m en sala de 40 × 30 × 12 m, ground support frontal y trasero, torres laterales con washes y truss FOH (36 focos).
-- **Nuevo desde plantilla de exterior**: escenario de 18 × 12 × 1,8 m, tres pórticos de ground support de 12 m, torres laterales, 8 uplights (54 focos) y haze más ligero (`0,012 /m`).
+- **Nuevo desde plantilla de teatro**: escenario de 10 × 7 × 1 m, escaleras laterales, gradas de público, paredes, barra FOH y truss de wash (6 PAR 64 y 6 washes), ciclorama, patas y bambalina negras, telón de boca rojo recogido y atril.
+- **Nuevo desde plantilla de club**: escenario de 6 × 4 × 0,6 m con cabina DJ en sala de 16 × 12 × 5 m, pórtico de ground support con 4 beams y 4 washes, 4 barras LED en el borde del escenario, cortina de hilo, PA con subgraves, monitor del DJ, columnas y barra.
+- **Nuevo desde plantilla de pabellón**: escenario de 16 × 10 × 1,5 m en sala de 40 × 30 × 12 m, ground support frontal y trasero (torres con sleeve y motores), torres laterales con washes, truss FOH volado con motores (36 focos), fondo negro, riser de batería, line arrays volados, subgraves, monitores, valla antiavalancha y carpa FOH con mesa.
+- **Nuevo desde plantilla de exterior**: escenario de 18 × 12 × 1,8 m, tres pórticos de ground support de 12 m, torres laterales, 8 uplights (54 focos), haze más ligero (`0,012 /m`), torres de PA con line arrays, subgraves, valla, rampa de carga, riser de batería y carpa FOH.
 
 Desde la CLI puedes generar cualquiera de estas plantillas en un fichero `.g3d`:
 
@@ -141,6 +141,17 @@ Además trae **focos reales**: 479 tipos de 98 marcas tomados de Open Fixture Li
 Cada foco se dibuja con el modelo de su familia (spot, beam, wash LED, barra móvil, PAR LED, PAR64, barra LED, panel, cegadora, estrobo o recorte) estirado a sus medidas. Sus LEDs se dibujan en la cara frontal en anillos, rejilla o línea según el foco, y cada celda toma el color de su píxel cuando llega DMX. Los canales **Ámbar**, **Lima** y **UV** tiñen el haz de forma aproximada.
 
 En el panel izquierdo, debajo de **Añadir desde la biblioteca**, también tienes botones directos para insertar **Escenario**, **Truss**, **Esquina de truss**, **Bloque**, **Pared**, **Escalera**, **Gradas**, **Pantalla LED**, **Público**, **Haze local**, **Máquina de haze**, **Máquina de humo bajo**, **Cámara** (crea una cámara fija desde el punto de vista actual) y **GLB…**.
+
+Además hay piezas genéricas de rigging, escenografía y sonido (medidas representativas, sin marca ni peso; son solo visuales y no calculan cargas). Todas se editan en el inspector:
+
+- **Truss triangular**, **Truss plano**, **Barra / tubo** y **Truss circular**: el truss tiene **Perfil** y **Radio de curva**. Con radio 0 es recto; con radio se curva alrededor de su origen (el centro del círculo) y con longitud 2π·radio cierra el círculo. El radio mínimo es 0,5 m.
+- **Torre ground support** (altura y altura del **Sleeve block**, 0 = sin sleeve), **Motor de cadena** (el origen es el gancho; la cadena sube) y **Trípode** con barra en T.
+- **Tarima** y **Riser de batería**: módulos de 2 × 1 m a la altura que quieras, con **Faldón** y **Ruedas**. **Rampa** (sube hacia su -Z local, como las escaleras), **Barandilla**, **Valla antiavalancha** (tramos de 1 m; el público queda en su +Z), **Atril**, **Mesa** y **Carpa FOH**.
+- **Telón negro**, **Ciclorama**, **Cortina de hilo** y **Gasa**: un telón cuelga desde su origen hacia arriba, mirando a +Z, con tipo y color editables. La gasa se dibuja como una malla abierta (el visualizador no tiene transparencias).
+- **Line array** (número de cajas y apertura por caja; el origen es el bumper), **Subgrave**, **Monitor de suelo** y **Altavoz**.
+- **Columna** del recinto.
+
+En los informes aparecen en las familias **Rigging**, **Escenografía** y **Sonido** (barandillas y vallas sumadas en metros), en los planos de planta y alzado, y en MVR como `<SceneObject>` con su caja.
 
 ### Añadir y colgar focos
 
@@ -426,7 +437,7 @@ La conversión de coordenadas entre GNOM3D (metros, `+Y` arriba, `+Z` hacia el p
 
 ### Qué incluye y cuáles son sus límites
 
-- **Al exportar:** escribe `GeneralSceneDescription.xml` (MVR 1.6, una `<Layer>` por cada capa del proyecto; los objetos sin capa van a la primera) con `<Fixture>` (posición, rotación, `GDTFSpec`, `GDTFMode`, dirección DMX primaria `break="0"`, `FixtureID`), `<Truss>` y `<SceneObject>` (escenarios, bloques, escalones y modelos).
+- **Al exportar:** escribe `GeneralSceneDescription.xml` (MVR 1.6, una `<Layer>` por cada capa del proyecto; los objetos sin capa van a la primera) con `<Fixture>` (posición, rotación, `GDTFSpec`, `GDTFMode`, dirección DMX primaria `break="0"`, `FixtureID`), `<Truss>` y `<SceneObject>` (escenarios, bloques, escalones, modelos, pantallas y las piezas de rigging, escenografía y sonido; el truss curvo o de otro perfil sale como `<Truss>` con su caja).
   - Para focos genéricos de GNOM3D escribe `<type_id>.gdtf` en `GDTFSpec`, pero **no fabrica ni incrusta archivos `.gdtf` sintéticos** en el archivo `.mvr`.
   - No se exportan las cámaras de escena, el estado en vivo de los focos (dimmer/pan/tilt/color) ni la geometría 3D de estructuras y modelos.
 - **Al importar:** lee capas, grupos (`<GroupObject>`) y jerarquías `<ChildList>` componiendo sus matrices; entiende direcciones DMX absolutas y en formato `universo.canal` (toma `break="0"` o la primera `<Address>`); e importa los `.gdtf` embebidos en el ZIP.

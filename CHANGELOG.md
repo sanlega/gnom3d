@@ -2,6 +2,15 @@
 
 ## Sin publicar
 
+- Escenografía, rigging y sonido genéricos (paramétricos, sin marcas ni pesos inventados): truss
+  triangular, plano y tubo, truss curvo y círculos (`arc_radius`); torre de ground support con sleeve
+  block, motor de cadena, trípode; tarima modular (faldón, ruedas), rampa, barandilla, valla
+  antiavalancha, atril, mesa, carpa; telones (plisado, liso/ciclorama, cortina de hilo, gasa); line
+  array, subgrave, monitor y altavoz; columna. En biblioteca, inspector, MCP, informes (familias
+  Rigging, Escenografía y Sonido), planos y MVR. Las plantillas de teatro, club, pabellón y exterior
+  los usan, y `tools/showcase/festival.py` monta un festival con todos (`shows/festival.g3d`).
+- MCP `project_get_info`: `counts` cuenta todos los tipos de objeto.
+
 - Rendimiento: el show de estadio (407 focos, 1101 haces, DMX en directo) pasa de 8–12 fps a 100–240
   fps en la app. Volumen a media resolución con reescalado bilateral, muestras adaptativas por tramo de
   haz, haze local evaluado solo donde lo cruza el rayo, sombras sin cuerpos de focos y con descarte por

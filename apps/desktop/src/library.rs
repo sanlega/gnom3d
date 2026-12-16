@@ -3,7 +3,10 @@
 use glam::Vec3;
 use gnom3d_core::camera::Camera;
 use gnom3d_core::fixtures::{self, Category, DataSource, FixtureType};
-use gnom3d_core::{Atmosphere, Fixture, FixtureState, ObjectId, ObjectKind, Scene, SceneObject, Transform, geometry};
+use gnom3d_core::{
+    Atmosphere, DrapeStyle, Fixture, FixtureState, ObjectId, ObjectKind, Scene, SceneObject, SpeakerModel, Transform, TrussProfile,
+    geometry,
+};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Item {
@@ -49,7 +52,7 @@ pub const STRUCTURES: &[Structure] = &[
         hint: "Tarima de 12 × 8 m, 1,2 m de alto",
         make: || (0.0, ObjectKind::Stage { width: 12.0, depth: 8.0, height: 1.2 }),
     },
-    Structure { name: "Truss", hint: "Truss cuadrado de 6 m, colgado a 6 m", make: || (6.0, ObjectKind::Truss { length: 6.0 }) },
+    Structure { name: "Truss", hint: "Truss cuadrado de 6 m, colgado a 6 m", make: || (6.0, ObjectKind::truss(6.0)) },
     Structure {
         name: "Esquina de truss",
         hint: "Bloque de unión de ~290 mm para esquinas, T y cruces, a 6 m",
@@ -104,6 +107,110 @@ pub const STRUCTURES: &[Structure] = &[
                 ObjectKind::LedScreen { width: 4.0, height: 2.25, pixels_x: 16, pixels_y: 9, patch: None, pixels: Vec::new(), media: None },
             )
         },
+    },
+    Structure {
+        name: "Truss triangular",
+        hint: "Truss de 3 cordones de 6 m, colgado a 6 m",
+        make: || (6.0, ObjectKind::Truss { length: 6.0, profile: TrussProfile::Triangle, arc_radius: 0.0 }),
+    },
+    Structure {
+        name: "Truss plano",
+        hint: "Truss de escalera (2 cordones) de 6 m, colgado a 6 m",
+        make: || (6.0, ObjectKind::Truss { length: 6.0, profile: TrussProfile::Ladder, arc_radius: 0.0 }),
+    },
+    Structure {
+        name: "Barra / tubo",
+        hint: "Tubo de 48 mm de 6 m (barra de teatro), a 6 m",
+        make: || (6.0, ObjectKind::Truss { length: 6.0, profile: TrussProfile::Pipe, arc_radius: 0.0 }),
+    },
+    Structure {
+        name: "Truss circular",
+        hint: "Círculo de truss cuadrado de Ø 4 m, a 6 m; el origen es el centro",
+        make: || (6.0, ObjectKind::Truss { length: std::f32::consts::TAU * 2.0, profile: TrussProfile::Box, arc_radius: 2.0 }),
+    },
+    Structure {
+        name: "Torre ground support",
+        hint: "Torre de 7 m con sleeve block a 6 m",
+        make: || (0.0, ObjectKind::Tower { height: 7.0, sleeve: 6.0 }),
+    },
+    Structure {
+        name: "Motor de cadena",
+        hint: "Polipasto con el gancho a 6 m y 2 m de cadena",
+        make: || (6.0, ObjectKind::Hoist { chain: 2.0 }),
+    },
+    Structure { name: "Trípode", hint: "Trípode con barra en T a 3 m", make: || (0.0, ObjectKind::Stand { height: 3.0 }) },
+    Structure {
+        name: "Tarima",
+        hint: "Tarima de 2 × 1 m a 40 cm, sobre patas",
+        make: || (0.0, ObjectKind::Platform { width: 2.0, depth: 1.0, height: 0.4, skirt: false, casters: false }),
+    },
+    Structure {
+        name: "Riser de batería",
+        hint: "Tarima de 2 × 2 m a 40 cm, con faldón y ruedas",
+        make: || (0.0, ObjectKind::Platform { width: 2.0, depth: 2.0, height: 0.4, skirt: true, casters: true }),
+    },
+    Structure {
+        name: "Rampa",
+        hint: "Rampa de 1,2 m de ancho que sube 60 cm en 4 m",
+        make: || (0.0, ObjectKind::Ramp { width: 1.2, length: 4.0, height: 0.6 }),
+    },
+    Structure {
+        name: "Barandilla",
+        hint: "Barandilla de 3 m, 1,1 m de alto",
+        make: || (0.0, ObjectKind::Railing { length: 3.0, height: 1.1 }),
+    },
+    Structure {
+        name: "Valla antiavalancha",
+        hint: "Valla de foso de 10 m; el público en su +Z",
+        make: || (0.0, ObjectKind::Barrier { length: 10.0 }),
+    },
+    Structure { name: "Atril", hint: "Atril de orador mirando a +Z", make: || (0.0, ObjectKind::Lectern) },
+    Structure {
+        name: "Mesa",
+        hint: "Mesa de 2 × 0,8 m (FOH, catering)",
+        make: || (0.0, ObjectKind::Table { width: 2.0, depth: 0.8, height: 0.75 }),
+    },
+    Structure {
+        name: "Carpa FOH",
+        hint: "Carpa de 4 × 4 m, aleros a 2,5 m",
+        make: || (0.0, ObjectKind::Tent { width: 4.0, depth: 4.0, height: 2.5 }),
+    },
+    Structure {
+        name: "Telón negro",
+        hint: "Telón plisado de 8 × 6 m",
+        make: || (0.0, ObjectKind::Drape { width: 8.0, height: 6.0, style: DrapeStyle::Pleated, color: [0.02, 0.02, 0.025] }),
+    },
+    Structure {
+        name: "Ciclorama",
+        hint: "Tela lisa blanca de 10 × 6 m para proyectar luz",
+        make: || (0.0, ObjectKind::Drape { width: 10.0, height: 6.0, style: DrapeStyle::Flat, color: [0.85, 0.85, 0.85] }),
+    },
+    Structure {
+        name: "Cortina de hilo",
+        hint: "Cortina de hilos plateados de 6 × 5 m",
+        make: || (0.0, ObjectKind::Drape { width: 6.0, height: 5.0, style: DrapeStyle::Threads, color: [0.75, 0.75, 0.8] }),
+    },
+    Structure {
+        name: "Gasa",
+        hint: "Gasa de 8 × 6 m (se ve a través)",
+        make: || (0.0, ObjectKind::Drape { width: 8.0, height: 6.0, style: DrapeStyle::Gauze, color: [0.6, 0.6, 0.62] }),
+    },
+    Structure {
+        name: "Line array",
+        hint: "12 cajas colgadas a 9 m, 3° entre cajas",
+        make: || (9.0, ObjectKind::LineArray { boxes: 12, splay_deg: 3.0 }),
+    },
+    Structure { name: "Subgrave", hint: "Subgrave en el suelo", make: || (0.0, ObjectKind::Speaker { model: SpeakerModel::Sub }) },
+    Structure { name: "Monitor de suelo", hint: "Cuña de escenario", make: || (0.0, ObjectKind::Speaker { model: SpeakerModel::Wedge }) },
+    Structure {
+        name: "Altavoz",
+        hint: "Altavoz de punto fuente",
+        make: || (0.0, ObjectKind::Speaker { model: SpeakerModel::PointSource }),
+    },
+    Structure {
+        name: "Columna",
+        hint: "Pilar del recinto de 6 m, Ø 50 cm",
+        make: || (0.0, ObjectKind::Column { height: 6.0, diameter: 0.5 }),
     },
 ];
 
@@ -316,7 +423,7 @@ pub fn frame(bounds: (Vec3, Vec3), azimuth_deg: f32, elevation_deg: f32, zoom: f
 /// slot (from stage left) with no fixture already within 30 cm. `None` when the truss is full.
 pub fn truss_slot(scene: &Scene, truss: ObjectId) -> Option<Transform> {
     let t = scene.get(truss)?;
-    let ObjectKind::Truss { length } = t.kind else { return None };
+    let ObjectKind::Truss { length, .. } = t.kind else { return None };
     let worlds = scene.world_transforms();
     let tw = worlds.get(&truss).copied().unwrap_or(t.transform);
     let axis = tw.rotation() * Vec3::X;
@@ -364,7 +471,7 @@ mod tests {
     #[test]
     fn fixtures_fill_truss_slots_in_order() {
         let mut doc = gnom3d_core::Document::default();
-        let truss = SceneObject::new("t", Transform::at(Vec3::new(0.0, 6.0, 0.0)), ObjectKind::Truss { length: 1.2 });
+        let truss = SceneObject::new("t", Transform::at(Vec3::new(0.0, 6.0, 0.0)), ObjectKind::truss(1.2));
         let id = doc.execute(gnom3d_core::Command::Insert { object: truss, index: None }).unwrap().affected[0];
         let mut xs = Vec::new();
         while let Some(at) = truss_slot(&doc.scene, id) {

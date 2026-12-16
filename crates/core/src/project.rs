@@ -107,10 +107,10 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("cycle.g3d");
         let mut s = Scene::default();
-        let mut a = crate::SceneObject::new("A", crate::Transform::default(), crate::ObjectKind::Truss { length: 4.0 });
+        let mut a = crate::SceneObject::new("A", crate::Transform::default(), crate::ObjectKind::truss(4.0));
         a.id = crate::ObjectId(1);
         a.parent = Some(crate::ObjectId(2));
-        let mut b = crate::SceneObject::new("B", crate::Transform::default(), crate::ObjectKind::Truss { length: 4.0 });
+        let mut b = crate::SceneObject::new("B", crate::Transform::default(), crate::ObjectKind::truss(4.0));
         b.id = crate::ObjectId(2);
         b.parent = Some(crate::ObjectId(1));
         s.objects = vec![a, b];
@@ -149,7 +149,7 @@ mod tests {
         // A 10 000-deep parent chain: refused quickly, and world transforms never recurse.
         let mut chain = Scene::default();
         for i in 1..=10_000u64 {
-            let mut o = crate::SceneObject::new("b", crate::Transform::default(), crate::ObjectKind::Truss { length: 1.0 });
+            let mut o = crate::SceneObject::new("b", crate::Transform::default(), crate::ObjectKind::truss(1.0));
             o.id = crate::ObjectId(i);
             o.parent = (i > 1).then(|| crate::ObjectId(i - 1));
             chain.objects.push(o);

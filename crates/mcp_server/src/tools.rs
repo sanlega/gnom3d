@@ -78,12 +78,12 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "scene_list_objects",
-        description: "Paginated object summaries. Filter by kind (stage, truss, truss_corner, block, fixture, model, steps, camera, led_screen, audience, haze_volume, haze_machine) and/or name substring.",
+        description: "Paginated object summaries. Filter by kind (stage, truss, truss_corner, block, fixture, model, steps, camera, led_screen, audience, haze_volume, haze_machine, tower, hoist, stand, platform, ramp, railing, barrier, lectern, table, tent, drape, line_array, speaker, column) and/or name substring.",
         read_only: true,
         destructive: false,
         schema: || {
             obj(
-                json!({ "kind": {"enum": ["stage", "truss", "truss_corner", "block", "fixture", "model", "steps", "camera", "led_screen", "audience", "haze_volume", "haze_machine"]}, "name_contains": {"type": "string"}, "offset": {"type": "integer", "minimum": 0}, "limit": {"type": "integer", "minimum": 1, "maximum": 500} }),
+                json!({ "kind": {"enum": ["stage", "truss", "truss_corner", "block", "fixture", "model", "steps", "camera", "led_screen", "audience", "haze_volume", "haze_machine", "tower", "hoist", "stand", "platform", "ramp", "railing", "barrier", "lectern", "table", "tent", "drape", "line_array", "speaker", "column"]}, "name_contains": {"type": "string"}, "offset": {"type": "integer", "minimum": 0}, "limit": {"type": "integer", "minimum": 1, "maximum": 500} }),
                 &[],
             )
         },
@@ -97,7 +97,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "scene_create_object",
-        description: "Insert any object. 'kind' is tagged by 'type': {type:'stage',width,depth,height} | {type:'truss',length} | {type:'truss_corner'} | {type:'block',size:[x,y,z],color:[r,g,b]} | {type:'fixture',type_id,mode,patch,state} | {type:'led_screen',width,height,pixels_x,pixels_y,patch} | {type:'audience',width,depth,spacing} | {type:'haze_volume',size:[x,y,z],density} | {type:'haze_machine',output,patch,low_fog}.",
+        description: "Insert any object. 'kind' is tagged by 'type': {type:'stage',width,depth,height} | {type:'truss',length,profile?:'box'|'triangle'|'ladder'|'pipe',arc_radius?} (arc_radius>0 bends it around its origin) | {type:'truss_corner'} | {type:'block',size:[x,y,z],color:[r,g,b]} | {type:'fixture',type_id,mode,patch,state} | {type:'led_screen',width,height,pixels_x,pixels_y,patch} | {type:'audience',width,depth,spacing} | {type:'haze_volume',size:[x,y,z],density} | {type:'haze_machine',output,patch,low_fog} | {type:'tower',height,sleeve} | {type:'hoist',chain} | {type:'stand',height} | {type:'platform',width,depth,height,skirt,casters} | {type:'ramp',width,length,height} | {type:'railing',length,height} | {type:'barrier',length} | {type:'lectern'} | {type:'table',width,depth,height} | {type:'tent',width,depth,height} | {type:'drape',width,height,style:'pleated'|'flat'|'threads'|'gauze',color:[r,g,b]} | {type:'line_array',boxes,splay_deg} | {type:'speaker',model:'point_source'|'sub'|'wedge'} | {type:'column',height,diameter}. Generic visual pieces: no weights or load calculation.",
         read_only: false,
         destructive: false,
         schema: || {
@@ -587,12 +587,32 @@ fn run(s: &mut Server, name: &str, a: &Value) -> ToolResult {
         }
         "project_get_info" => {
             let sc = &s.session.doc.scene;
-            let count = |k: &str| sc.objects.iter().filter(|o| o.kind.label() == k).count();
+            // Every kind present, plus the common ones at 0 so clients can rely on them.
+            let mut counts: std::collections::BTreeMap<&str, usize> = [
+                "stage",
+                "truss",
+                "truss_corner",
+                "steps",
+                "audience",
+                "haze_volume",
+                "haze_machine",
+                "block",
+                "fixture",
+                "model",
+                "camera",
+                "led_screen",
+            ]
+            .into_iter()
+            .map(|k| (k, 0))
+            .collect();
+            for o in &sc.objects {
+                *counts.entry(o.kind.label()).or_default() += 1;
+            }
             let (undo, redo) = s.session.doc.history_len();
             Ok(json!({
                 "name": s.session.name, "path": s.session.path, "unsaved_changes": s.session.is_dirty(),
                 "objects": sc.objects.len(),
-                "counts": { "stage": count("stage"), "truss": count("truss"), "truss_corner": count("truss_corner"), "steps": count("steps"), "audience": count("audience"), "haze_volume": count("haze_volume"), "haze_machine": count("haze_machine"), "block": count("block"), "fixture": count("fixture"), "model": count("model"), "camera": count("camera"), "led_screen": count("led_screen") },
+                "counts": counts,
                 "assets": sc.assets.len(),
                 "history": { "undo": undo, "redo": redo },
                 "atmosphere": sc.atmosphere,
@@ -767,7 +787,7 @@ fn run(s: &mut Server, name: &str, a: &Value) -> ToolResult {
         }
         "venue_create_truss" => {
             let t = Transform { position: req(a, "position")?, rotation_deg: opt(a, "rotation_deg")?.unwrap_or_default() };
-            exec(s, insert(opt(a, "name")?.unwrap_or("Truss".into()), t, ObjectKind::Truss { length: req(a, "length")? }))
+            exec(s, insert(opt(a, "name")?.unwrap_or("Truss".into()), t, ObjectKind::truss(req(a, "length")?)))
         }
         "venue_create_led_screen" => {
             let t =

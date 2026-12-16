@@ -432,10 +432,27 @@ pub fn drawing_svg(info: &DocInfo, scene: &Scene, view: PlotView) -> String {
     // nearer objects (larger z) go last so they cover what is behind.
     let mut order: Vec<&SceneObject> = scene.objects.iter().filter(|o| o.visible).collect();
     let rank = |o: &SceneObject| match o.kind {
-        ObjectKind::Block { .. } | ObjectKind::Steps { .. } | ObjectKind::Model { .. } => 0,
-        ObjectKind::Stage { .. } => 1,
-        ObjectKind::LedScreen { .. } | ObjectKind::HazeMachine { .. } => 2,
-        ObjectKind::Truss { .. } | ObjectKind::TrussCorner => 3,
+        ObjectKind::Block { .. }
+        | ObjectKind::Steps { .. }
+        | ObjectKind::Model { .. }
+        | ObjectKind::Column { .. }
+        | ObjectKind::Ramp { .. }
+        | ObjectKind::Tent { .. } => 0,
+        ObjectKind::Stage { .. } | ObjectKind::Platform { .. } => 1,
+        ObjectKind::LedScreen { .. }
+        | ObjectKind::HazeMachine { .. }
+        | ObjectKind::Drape { .. }
+        | ObjectKind::Railing { .. }
+        | ObjectKind::Barrier { .. }
+        | ObjectKind::Lectern
+        | ObjectKind::Table { .. }
+        | ObjectKind::Speaker { .. }
+        | ObjectKind::LineArray { .. } => 2,
+        ObjectKind::Truss { .. }
+        | ObjectKind::TrussCorner
+        | ObjectKind::Tower { .. }
+        | ObjectKind::Hoist { .. }
+        | ObjectKind::Stand { .. } => 3,
         ObjectKind::Fixture(_) => 4,
         ObjectKind::Camera { .. } => 5,
         ObjectKind::Audience { .. } | ObjectKind::HazeVolume { .. } => 6,
@@ -499,12 +516,23 @@ pub fn drawing_svg(info: &DocInfo, scene: &Scene, view: PlotView) -> String {
                     fixture_labels.push((c, f.patch.map_or_else(|| "—".to_owned(), |p| p.to_string())));
                 }
             }
-            ObjectKind::Truss { length } => {
-                let a = view.proj(m.transform_point3(Vec3::new(-length * 0.5, 0.0, 0.0)));
-                let b = view.proj(m.transform_point3(Vec3::new(length * 0.5, 0.0, 0.0)));
-                let (pa, pb) = (to_page(a), to_page(b));
+            ObjectKind::Truss { length, arc_radius, .. } => {
+                let l = geometry::truss_length(*length, *arc_radius);
+                let at = |x: f32| to_page(view.proj(m.transform_point3(geometry::truss_point(*arc_radius, Vec3::X * x))));
+                let (pa, pb) = (at(-l * 0.5), at(l * 0.5));
                 let thick = (0.29 * ppm).max(2.4);
-                if pa.distance(pb) < thick {
+                if *arc_radius > 0.0 {
+                    let n = ((l / arc_radius).to_degrees() / 5.0).ceil().max(2.0) as usize;
+                    let pts: Vec<String> =
+                        (0..=n).map(|i| at(-l * 0.5 + l * i as f32 / n as f32)).map(|p| format!("{:.2},{:.2}", p.x, p.y)).collect();
+                    let pts = pts.join(" ");
+                    let _ = writeln!(
+                        out,
+                        "<polyline points=\"{pts}\" fill=\"none\" stroke=\"#222\" stroke-width=\"{thick:.2}\"/>\
+<polyline points=\"{pts}\" fill=\"none\" stroke=\"#fff\" stroke-width=\"{:.2}\" stroke-dasharray=\"2 2\"/>",
+                        (thick * 0.3).max(0.5)
+                    );
+                } else if pa.distance(pb) < thick {
                     let _ = writeln!(
                         out,
                         "<rect x=\"{:.2}\" y=\"{:.2}\" width=\"{thick:.2}\" height=\"{thick:.2}\" fill=\"#222\"/>",
