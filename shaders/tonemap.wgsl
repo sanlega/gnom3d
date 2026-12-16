@@ -1,4 +1,5 @@
-// HDR → display: bloom from the HDR mip chain, exposure, tone mapper (ACES filmic fit by Narkowicz
+// HDR → display: bloom from the HDR mip chain, exposure, camera grade (white balance, vignette,
+// contrast, saturation), tone mapper (ACES filmic fit by Narkowicz
 // 2015, AgX, Khronos PBR Neutral), dither. Output target is sRGB-encoded.
 
 @group(1) @binding(0) var hdr_tex: texture_2d<f32>;
@@ -90,7 +91,17 @@ fn fs_tonemap(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         bloom /= wsum;
     }
     let exposure = select(g.params.y, textureLoad(exposure_tex, vec2<i32>(0), 0).r, g.post.y != 0u);
-    let x = (base + bloom * g.cam_pos.w) * exposure;
+    var x = (base + bloom * g.cam_pos.w) * exposure * g.grade.rgb;
+    // Lens vignette: darker towards the corners, measured on the frame's diagonal.
+    let r = length((uv - 0.5) * vec2<f32>(g.viewport.x * g.viewport.w, 1.0)) / length(vec2<f32>(0.5 * g.viewport.x * g.viewport.w, 0.5));
+    x *= 1.0 - g.grade2.y * smoothstep(0.25, 1.0, r);
+    // Contrast pivots on mid grey and scales the luminance only, so hues stay put; then saturation.
+    let l = dot(x, vec3<f32>(0.2126, 0.7152, 0.0722));
+    if l > 1e-6 {
+        x *= pow(l / 0.18, g.grade.w - 1.0);
+    }
+    let l2 = dot(x, vec3<f32>(0.2126, 0.7152, 0.0722));
+    x = max(mix(vec3<f32>(l2), x, g.grade2.x), vec3<f32>(0.0));
     var mapped = aces(x);
     if g.post.x == 1u {
         mapped = agx(x);

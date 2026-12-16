@@ -239,6 +239,69 @@ pub struct RenderOptions {
     pub path_spp: u32,
     /// `PathTraced`: the accumulation stops refining at this many samples per pixel.
     pub path_max_samples: u32,
+    /// `PathTraced`: edge-aware denoise of the accumulation (fades out as the samples add up).
+    pub path_denoise: bool,
+    /// Camera colour and lens settings applied before the tone curve.
+    pub look: Look,
+}
+
+/// What the camera does with the light after the lens: colour balance, grade and lens shading.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Look {
+    /// White balance of the camera in kelvin: a light of this colour temperature renders white
+    /// (6500 = daylight, neutral; 3200 = tungsten looks white, cool LEDs turn blue).
+    pub white_balance_k: f32,
+    /// Slope of the image around mid grey in log space (1 = as lit).
+    pub contrast: f32,
+    /// 0 = black and white, 1 = as lit.
+    pub saturation: f32,
+    /// Lens darkening towards the corners, 0..1.
+    pub vignette: f32,
+    /// Auto exposure: stops brighter (+) or darker (-) than the metered value.
+    pub ae_compensation_ev: f32,
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Self { white_balance_k: 6500.0, contrast: 1.0, saturation: 1.0, vignette: 0.0, ae_compensation_ev: 0.0 }
+    }
+}
+
+/// Linear sRGB colour of a blackbody at `k` kelvin, unit luminance (Helland's fit, linearised).
+fn blackbody(k: f32) -> glam::Vec3 {
+    let t = k.clamp(1000.0, 40000.0) / 100.0;
+    let r = if t <= 66.0 { 255.0 } else { 329.699 * (t - 60.0).powf(-0.133_205) };
+    let g = if t <= 66.0 { 99.470_8 * t.ln() - 161.119_57 } else { 288.122 * (t - 60.0).powf(-0.075_514_85) };
+    let b = if t >= 66.0 {
+        255.0
+    } else if t <= 19.0 {
+        0.0
+    } else {
+        138.517_73 * (t - 10.0).ln() - 305.044_8
+    };
+    let lin = |c: f32| {
+        let c = (c / 255.0).clamp(0.0, 1.0);
+        if c <= 0.040_45 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    };
+    let v = glam::Vec3::new(lin(r), lin(g), lin(b)).max(glam::Vec3::splat(1e-4));
+    v / v.dot(glam::Vec3::new(0.2126, 0.7152, 0.0722))
+}
+
+impl Look {
+    /// Per-channel gains that turn a `white_balance_k` light neutral, unit luminance.
+    pub fn white_balance_gains(&self) -> [f32; 3] {
+        let g = blackbody(6500.0) / blackbody(self.white_balance_k);
+        (g / g.dot(glam::Vec3::new(0.2126, 0.7152, 0.0722))).to_array()
+    }
+
+    /// `Globals::grade` and `grade2` (the last value is the auto exposure blend of this frame).
+    fn rows(&self, ae_blend: f32) -> [[f32; 4]; 2] {
+        let [r, g, b] = self.white_balance_gains();
+        [
+            [r, g, b, self.contrast.max(0.05)],
+            [self.saturation.max(0.0), self.vignette.clamp(0.0, 1.0), self.ae_compensation_ev.exp2(), ae_blend],
+        ]
+    }
 }
 
 impl Default for RenderOptions {
@@ -264,6 +327,8 @@ impl Default for RenderOptions {
             ssr: true,
             path_spp: 1,
             path_max_samples: 1024,
+            path_denoise: true,
+            look: Look::default(),
         }
     }
 }
@@ -314,6 +379,10 @@ struct Globals {
     taa: [f32; 4],
     /// x = tone mapper, y = auto exposure, z = dither, w = restart the exposure history.
     post: [u32; 4],
+    /// rgb = white balance gains, w = contrast.
+    grade: [f32; 4],
+    /// x = saturation, y = vignette, z = auto exposure compensation (linear), w = auto exposure blend.
+    grade2: [f32; 4],
 }
 
 /// Most lit LED screens that cast light on the scene (keep in sync with `scene.wgsl` loops).
@@ -668,6 +737,8 @@ pub struct Renderer {
     beam_lights: u32,
     pub adapter_info: Option<wgpu::AdapterInfo>,
     gpu_timer: Option<gpu_timer::GpuTimer>,
+    /// When the last frame was drawn, to ease the auto exposure by time.
+    ae_clock: Option<std::time::Instant>,
     lux_pipeline: wgpu::RenderPipeline,
     clay_pipeline: wgpu::RenderPipeline,
     beams_only_pipeline: wgpu::RenderPipeline,
@@ -1274,6 +1345,7 @@ impl Renderer {
             wire_pipelines,
             ss,
             gpu_timer,
+            ae_clock: None,
             device,
             queue,
             scene_pipeline,
@@ -2409,6 +2481,12 @@ impl Renderer {
         }
         // TAA averages the per-pixel jitter of the haze over frames, so each frame needs fewer samples.
         let volume_samples = if taa_on { (opts.quality.volume_samples() / 2).max(2) } else { opts.quality.volume_samples() };
+        // Auto exposure eases with time, not frames: about 63% of the way in 0.5 s at any frame rate.
+        let now = std::time::Instant::now();
+        let dt = self.ae_clock.map_or(1.0 / 30.0, |t| now.duration_since(t).as_secs_f32().min(0.5));
+        self.ae_clock = Some(now);
+        // Work shading is calibrated in display terms: no grade.
+        let grade = if work { Look::default() } else { opts.look }.rows(1.0 - (-dt / 0.5).exp());
         let globals = Globals {
             view_proj: jittered.to_cols_array_2d(),
             inv_view_proj: jittered.inverse().to_cols_array_2d(),
@@ -2434,6 +2512,8 @@ impl Renderer {
                 !work as u32,
                 !self.taa.exposure_valid as u32,
             ],
+            grade: grade[0],
+            grade2: grade[1],
         };
         self.queue.write_buffer(&self.globals_buf, 0, bytemuck::bytes_of(&globals));
 
@@ -2824,7 +2904,12 @@ impl Renderer {
             }
         }
         let stats = self.render(scene, camera, &RenderOptions { frame: opts.frame.wrapping_add(TAA_STILL_FRAMES - 1), ..opts.clone() });
-        let t = self.targets.as_ref().expect("rendered");
+        Ok((self.read_output()?, stats))
+    }
+
+    /// The last rendered frame as 8-bit sRGB, read back from the GPU (waits for it).
+    pub fn read_output(&self) -> Result<image::RgbaImage, String> {
+        let t = self.targets.as_ref().ok_or("nothing rendered yet")?;
         let (w, h) = t.size;
         let row = (w * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
         let buf = self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -2857,8 +2942,7 @@ impl Renderer {
         }
         drop(data);
         buf.unmap();
-        let img = image::RgbaImage::from_raw(w, h, pixels).ok_or("bad image size")?;
-        Ok((img, stats))
+        image::RgbaImage::from_raw(w, h, pixels).ok_or_else(|| "bad image size".to_string())
     }
 }
 
@@ -2878,6 +2962,18 @@ mod tests {
 
     fn mean_luma(img: &image::RgbaImage) -> f32 {
         img.pixels().map(|p| (p[0] as f32 + p[1] as f32 + p[2] as f32) / 3.0).sum::<f32>() / img.pixels().len() as f32
+    }
+
+    #[test]
+    fn white_balance_neutral_at_6500_and_cools_a_tungsten_balance() {
+        let g = |k| Look { white_balance_k: k, ..Default::default() }.white_balance_gains();
+        for c in g(6500.0) {
+            assert!((c - 1.0).abs() < 1e-3, "6500 K is neutral: {:?}", g(6500.0));
+        }
+        let [r, _, b] = g(3200.0);
+        assert!(b > 1.5 * r, "balancing for tungsten lifts blue over red: {:?}", g(3200.0));
+        let [r, _, b] = g(9000.0);
+        assert!(r > b, "balancing for a cold light warms the picture: {:?}", g(9000.0));
     }
 
     /// Needs a GPU (or a software adapter). Skips, loudly, when none is available.

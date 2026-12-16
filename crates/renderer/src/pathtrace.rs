@@ -26,6 +26,8 @@ struct PtParams {
     counts: [u32; 4],
     atmos: [f32; 4],
     misc: [f32; 4],
+    /// x = denoise the resolve.
+    denoise: [u32; 4],
 }
 
 #[repr(C)]
@@ -66,6 +68,8 @@ pub(crate) struct PathState {
     insts: wgpu::Buffer,
     screens: wgpu::Buffer,
     accum: wgpu::Buffer,
+    /// First-hit normal and distance per pixel, for the denoiser.
+    guide: wgpu::Buffer,
     blas: HashMap<String, Blas>,
     geometry: u64,
     screen_hash: u64,
@@ -213,6 +217,7 @@ impl PathState {
                 entry(3, cs, ro),
                 entry(4, cs_fs, rw),
                 entry(5, cs, ro),
+                entry(6, cs_fs, rw),
             ],
         });
         let layout = |groups: &[Option<&wgpu::BindGroupLayout>]| {
@@ -265,6 +270,7 @@ impl PathState {
             insts: storage(device, "path instances", 16, wgpu::BufferUsages::empty()),
             screens: storage(device, "path screens", 16, wgpu::BufferUsages::empty()),
             accum: storage(device, "path accumulation", 16, wgpu::BufferUsages::empty()),
+            guide: storage(device, "path guide", 16, wgpu::BufferUsages::empty()),
             blas: HashMap::new(),
             geometry: 0,
             screen_hash: 0,
@@ -331,6 +337,7 @@ impl Renderer {
             counts: [self.lights.len() as u32, self.beam_lights, screens.len() as u32, 0],
             atmos: [room_density, scene.atmosphere.anisotropy, 1.0, ambient],
             misc: [BACKGROUND[0], BACKGROUND[1], BACKGROUND[2], LED_SCREEN_LUMINANCE],
+            denoise: [0; 4],
         };
         // Whatever changes what a sample sees restarts the average: the scene, lights and screens
         // (hashed above and here), the view, and the haze and ambient settings.
@@ -338,11 +345,14 @@ impl Renderer {
         key = hash_bytes(hash_bytes(key, bytemuck::cast_slice(&self.profiles)), bytemuck::bytes_of(&screen_hash));
         if (w, h) != st.size {
             st.accum = storage(device, "path accumulation", w as u64 * h as u64 * 16, wgpu::BufferUsages::empty());
+            st.guide = storage(device, "path guide", w as u64 * h as u64 * 16, wgpu::BufferUsages::empty());
             st.size = (w, h);
         }
         if key != st.key {
             (st.key, st.samples) = (key, 0);
         }
+        // Denoising only changes the resolve: toggling it keeps the samples.
+        p.denoise = [opts.path_denoise as u32, opts.exposure.max(1e-6).to_bits(), 0, 0];
         let cap = opts.path_max_samples.max(1);
         let add = opts.path_spp.max(1).min(cap.saturating_sub(st.samples));
         p.counts[3] = st.samples + add;
@@ -367,6 +377,7 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 3, resource: st.insts.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 4, resource: st.accum.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 5, resource: st.screens.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 6, resource: st.guide.as_entire_binding() },
             ],
         });
 
@@ -377,6 +388,7 @@ impl Renderer {
         globals.params = [opts.ambient_lux, opts.exposure, 0.0, opts.frame as f32];
         // Same tone mapper and dither as the raster realistic view; no auto exposure.
         globals.post = [opts.tone_mapper as u32, 0, 1, 0];
+        [globals.grade, globals.grade2] = opts.look.rows(1.0);
         queue.write_buffer(&self.globals_buf, 0, bytemuck::bytes_of(&globals));
 
         let targets = self.targets.as_ref().expect("targets created by render");
@@ -592,6 +604,7 @@ mod tests {
             bloom: 0.0,
             path_spp: 16,
             path_max_samples: 64,
+            path_denoise: false,
             ..Default::default()
         };
         // The wall's face at x = 5.8, 3 m up, is 58° off the beam axis: past the 34° cut-off.
@@ -616,5 +629,59 @@ mod tests {
         // Moving the camera restarts the accumulation.
         let moved = Camera { eye: cam.eye + Vec3::X, ..cam };
         assert_eq!(r.render(&doc.scene, &moved, &opts).samples, 16);
+    }
+
+    #[test]
+    fn denoise_smooths_the_bounce_light_and_keeps_the_samples() {
+        let mut r = match crate::test_renderer() {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("SKIPPED: {e}");
+                return;
+            }
+        };
+        let cam = Camera { eye: Vec3::new(-2.0, 4.0, 16.0), target: Vec3::new(2.0, 2.5, 0.0), fov_y_deg: 50.0, ortho_height: None };
+        let size = (192, 108);
+        let opts = RenderOptions {
+            mode: RenderMode::PathTraced,
+            width: size.0,
+            height: size.1,
+            ambient_lux: 0.0,
+            grid: false,
+            bloom: 0.0,
+            path_spp: 4,
+            path_max_samples: 4,
+            exposure: 0.1,
+            ..Default::default()
+        };
+        let doc = spot_and_wall(1.0);
+        // Pixel-to-pixel roughness of the wall, lit only by bounce light (very noisy at 4 samples).
+        let rough = |img: &image::RgbaImage| {
+            let (x0, y0) = project(&cam, size, Vec3::new(5.79, 5.0, -3.0));
+            let mut d = 0.0;
+            for y in y0..y0 + 8 {
+                for x in x0..x0 + 6 {
+                    d += (luma(img, (x + 1, y)) - luma(img, (x, y))).abs();
+                }
+            }
+            d
+        };
+        let (raw, _) = r.capture(&doc.scene, &cam, &RenderOptions { path_denoise: false, ..opts.clone() }).unwrap();
+        let (clean, stats) = r.capture(&doc.scene, &cam, &opts).unwrap();
+        assert_eq!(stats.samples, 4, "toggling the denoiser must not restart the accumulation");
+        let mean = |img: &image::RgbaImage| {
+            let (x0, y0) = project(&cam, size, Vec3::new(5.79, 5.0, -3.0));
+            (y0..y0 + 8).flat_map(|y| (x0..x0 + 6).map(move |x| (x, y))).map(|p| luma(img, p)).sum::<f32>() / 48.0
+        };
+        // The filter moves no light around: same brightness as the unfiltered picture of as many
+        // samples (a fresh accumulation each: another scene in between restarts it).
+        let still = |denoise| RenderOptions { path_denoise: denoise, path_spp: 64, path_max_samples: 64, ..opts.clone() };
+        let (clean64, _) = r.capture(&doc.scene, &cam, &still(true)).unwrap();
+        r.render(&spot_and_wall(0.0).scene, &cam, &opts);
+        let (raw64, _) = r.capture(&doc.scene, &cam, &still(false)).unwrap();
+        let (m, t) = (mean(&clean64), mean(&raw64));
+        assert!((m - t).abs() < t * 0.05, "denoised wall {m} must keep the brightness of the raw one {t}");
+        let (a, b) = (rough(&raw), rough(&clean));
+        assert!(b < a * 0.5, "denoised wall must be much smoother: {b} vs raw {a}");
     }
 }

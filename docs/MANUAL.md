@@ -33,7 +33,13 @@ GNOM3D **no es una consola ni un controlador**. No tiene listas de cues ni líne
 - **Ningún componente de `gnom3d` ni de `gnom3d-mcp` transmite DMX a la red.** Los receptores de Art-Net y sACN solo escuchan.
 - El único programa que envía paquetes DMX es el emisor de pruebas `gnom3d-cli artnet-test`, que apunta a `127.0.0.1` (loopback local) por defecto.
 - El visor principal está siempre en **modo trabajo**: iluminación de estudio fija, haces dibujados como conos simples y lentes con su color, sin sombras, haze ni bloom. Se ve todo desde cualquier ángulo y apenas gasta GPU.
-- **Render realista** (botón de la barra, menú Ver o tecla **R**) abre una ventana aparte con la simulación completa (luz fotométrica, sombras, haze y bloom) desde la misma cámara. Allí se eligen la calidad y la **Luz de trabajo**, un foco cenital blanco que no forma parte del DMX ni brilla en el haze.
+- **Render realista** (botón de la barra, menú Ver o tecla **R**) abre una ventana aparte con la simulación completa (luz fotométrica, sombras, haze y bloom). Arriba se elige el modo (Realista, Fotorrealista, Lux, Arcilla, Haces, Alambre), la calidad y **Guardar imagen…** (PNG de lo que se ve). El panel de la derecha es la cámara:
+  - **Vista**: «Igual que el visor», «Cámara libre» o una cámara del show; **Objetivo** en mm (equivalente full frame). Sobre la imagen, arrastrar con el botón izquierdo gira, con el derecho o la rueda pulsada desplaza y la rueda acerca; mover la cámara la convierte en libre desde ese punto. «Traer vista del visor» la coloca donde está la del visor.
+  - **Exposición**: manual en pasos (EV) o **Auto**, que mide como una cámara (ponderada al centro, ignora el cielo negro y las lentes) y se adapta en ~0,5 s; en Auto el deslizador es la compensación.
+  - **Color**: estilos de cámara (Natural, Cine, Foto concierto, Televisión), **balance de blancos** en kelvin (a 3200 K el tungsteno se ve blanco y los LED fríos azules), contraste, saturación y la curva de **altas luces** (Neutra = color fiel de los LED; Fílmica = las luces fuertes van a blanco sin virar; Contraste = ACES).
+  - **Lente**: halo (bloom) y viñeta.
+  - **Fotorrealista**: la escena se congela al empezar (el show en marcha o un vídeo no reinician el cálculo) y se refina hasta 64, 256 o 1024 muestras, con barra de progreso. **Quitar ruido** limpia la imagen desde las primeras muestras sin cruzar bordes. «Capturar el show ahora» toma de nuevo el estado actual; editar el documento también.
+  - **Rendimiento**: resolución interna (50/75/100 %), límite de fps (15/30/60) y **Luz de trabajo** (foco cenital blanco que no es DMX ni brilla en el haze). Con la escena y la cámara quietas la ventana deja de dibujar.
 
 ### Convenciones
 

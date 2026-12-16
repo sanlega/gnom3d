@@ -4,7 +4,7 @@ use glam::Vec3;
 use gnom3d_core::camera::Camera;
 use gnom3d_core::project::{self, ProjectFile};
 use gnom3d_core::{ObjectKind, dmx, fixtures, templates};
-use gnom3d_renderer::{Quality, RenderMode, RenderOptions, Renderer, ToneMapper};
+use gnom3d_renderer::{Look, Quality, RenderMode, RenderOptions, Renderer, ToneMapper};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -18,6 +18,7 @@ USAGE:
                     [--eye x,y,z] [--target x,y,z] [--exposure E] [--spp N]
                     [--tonemap aces|agx|neutral] [--auto-exposure] [--no-taa]
                     [--no-ssao] [--no-ssgi] [--no-ssr]   (also on bench)
+                    [--no-denoise] [--white-balance K] [--contrast C] [--saturation S] [--vignette V] [--ae-comp EV]
   gnom3d-cli bench [--fixtures 100,500] [--frames N] [--width W] [--height H] [--quality Q] [--mode M]
   gnom3d-cli bench --show <file.g3d> [--camera NAME] [--frames N] [--width W] [--height H] [--quality Q] [--mode M] [--out PNG]
                     [--no-ssao] [--no-ssgi] [--no-ssr]
@@ -221,6 +222,14 @@ fn run(args: &[String]) -> Result<(), String> {
                 ssr: !has(args, "--no-ssr"),
                 path_max_samples: num(args, "--spp", 256)?,
                 path_spp: 8,
+                path_denoise: !has(args, "--no-denoise"),
+                look: Look {
+                    white_balance_k: num(args, "--white-balance", 6500.0)?,
+                    contrast: num(args, "--contrast", 1.0)?,
+                    saturation: num(args, "--saturation", 1.0)?,
+                    vignette: num(args, "--vignette", 0.0)?,
+                    ae_compensation_ev: num(args, "--ae-comp", 0.0)?,
+                },
                 ..Default::default()
             };
             let mut r = Renderer::headless()?;

@@ -2,6 +2,23 @@
 
 ## Sin publicar
 
+- Ventana de render realista rehecha (`apps/desktop/src/render_window.rs`): cámara propia (seguir el
+  visor, libre con ratón o una cámara del show), objetivo en mm, exposición manual o automática con
+  compensación, estilos de cámara, balance de blancos, contraste, saturación, curva de altas luces,
+  bloom, viñeta, resolución interna, límite de fps y «Guardar imagen…». Solo dibuja cuando algo cambia.
+- Fotorrealista: refina una copia congelada de la escena (antes el vídeo de las pantallas LED, el haze o
+  el DMX lo reiniciaban en cada frame y nunca pasaba de la primera muestra); por defecto 256 muestras;
+  filtro de ruido que respeta bordes (normal y distancia del primer impacto, varianza por píxel), que se
+  retira solo al converger (`RenderOptions::path_denoise`, `--no-denoise`).
+- Renderer: `RenderOptions::look` (`Look`: balance de blancos, contraste, saturación, viñeta,
+  compensación de la autoexposición) aplicado antes de la curva; CLI `--white-balance`, `--contrast`,
+  `--saturation`, `--vignette`, `--ae-comp`. Autoexposición por histograma ponderado al centro (descarta
+  el 40 % más oscuro y el 5 % más brillante) y adaptación por tiempo, no por frame.
+  `Renderer::read_output` lee el último frame sin volver a dibujarlo.
+- Escritorio, consumo: la app ya no se repinta a la frecuencia del monitor sin parar (mandaba el título
+  de la ventana en cada frame y eso pedía otro); con el show animado el visor dibuja a 60 fps como mucho
+  y con la escena quieta no vuelve a dibujar.
+
 - Renderer, CPU: `build()` es incremental (reutiliza las instancias de cada objeto mientras no cambie
   él, su matriz mundo, su selección ni su modelo; solo se reescriben las que cambian y el buffer de
   instancias solo se sube si algo cambió), la cámara solo dibuja las instancias dentro de su frustum

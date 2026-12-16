@@ -3,6 +3,7 @@
 mod library;
 mod orbit;
 mod profile;
+mod render_window;
 mod theme;
 
 use eframe::egui::{self, Color32, Key, KeyboardShortcut, Modifiers, RichText, Sense};
@@ -25,7 +26,7 @@ use gnom3d_core::{
     templates,
 };
 use gnom3d_mcp::{Config, Server, Session, http};
-use gnom3d_renderer::{FrameStats, LUX_STOPS, Quality, RenderMode, RenderOptions, Renderer, ToneMapper};
+use gnom3d_renderer::{FrameStats, LUX_STOPS, Quality, RenderMode, RenderOptions, Renderer};
 use orbit::{Orbit, View};
 use std::collections::{BTreeMap, HashMap};
 use std::net::Ipv4Addr;
@@ -36,8 +37,8 @@ use std::time::{Duration, Instant};
 use theme::{ACCENT, WARN};
 /// Default exposure (scale from HDR radiance to display). The toolbar shows offsets from it in EV.
 const DEFAULT_EXPOSURE: f32 = 0.02;
-/// Samples per pixel at which the path-traced render window stops refining.
-const PATH_MAX_SAMPLES: u32 = 1024;
+/// Frame rate cap of the viewport while the show animates (DMX, motion, haze, video).
+const MAX_SCENE_FPS: f32 = 60.0;
 const DEFAULT_MCP_ADDR: &str = "127.0.0.1:7431";
 
 fn main() -> eframe::Result {
@@ -332,8 +333,6 @@ struct App {
     quality: Quality,
     exposure: f32,
     work_light: bool,
-    tone_mapper: ToneMapper,
-    auto_exposure: bool,
     units: Units,
     explorer_filter: String,
     mode: Mode,
@@ -361,13 +360,11 @@ struct App {
     started: Instant,
     frame: u32,
     stats: FrameStats,
-    /// Realistic render window: open, its renderer (created on first open), egui texture, size in px.
-    render_open: bool,
-    render_mode: RenderMode,
-    render_renderer: Option<Renderer>,
-    render_tex: Option<(egui::TextureId, u64)>,
-    render_size: (u32, u32),
-    render_stats: FrameStats,
+    rview: render_window::RenderView,
+    /// What the viewport drew last (camera, options, document revision).
+    view_key: String,
+    view_drawn: Instant,
+    window_title: String,
     frame_ms: f32,
     prof: profile::Profiler,
     input: Input,
@@ -439,8 +436,6 @@ impl App {
             quality: Quality::Medium,
             exposure: DEFAULT_EXPOSURE,
             work_light: true,
-            tone_mapper: ToneMapper::default(),
-            auto_exposure: false,
             units: Units::M,
             explorer_filter: String::new(),
             mode: Mode::Design,
@@ -462,12 +457,10 @@ impl App {
             started: Instant::now(),
             frame: 0,
             stats: FrameStats::default(),
-            render_open: false,
-            render_renderer: None,
-            render_mode: RenderMode::Realistic,
-            render_tex: None,
-            render_size: (1280, 720),
-            render_stats: FrameStats::default(),
+            rview: Default::default(),
+            view_key: String::new(),
+            view_drawn: Instant::now(),
+            window_title: String::new(),
             frame_ms: 0.0,
             prof: profile::Profiler::new(),
             input: Input::new(),
@@ -872,106 +865,6 @@ impl App {
         };
     }
 
-    /// Separate OS window with the full simulation of what the viewport shows (same camera).
-    fn render_window(&mut self, ctx: &egui::Context) {
-        if !self.render_open {
-            return;
-        }
-        let id = egui::ViewportId::from_hash_of("gnom3d-realistic-render");
-        let builder = egui::ViewportBuilder::default().with_title("GNOM3D · Render realista").with_inner_size([1280.0, 760.0]);
-        ctx.show_viewport_immediate(id, builder, |ui, _class| {
-            if ui.input(|i| i.viewport().close_requested()) {
-                self.render_open = false;
-            }
-            egui::Panel::top("render-controls").show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label("Calidad");
-                    for q in Quality::ALL {
-                        if ui.selectable_label(self.quality == q, quality_name(q)).clicked() {
-                            self.quality = q;
-                        }
-                    }
-                    ui.separator();
-                    theme::segmented(
-                        ui,
-                        &mut self.render_mode,
-                        &[
-                            (RenderMode::Realistic, "Realista", "Simulación fotométrica completa"),
-                            (RenderMode::LuxMap, "Lux", "Iluminancia sobre las superficies, solo con la luz del show"),
-                            (RenderMode::Clay, "Arcilla", "Luz y sombras sobre material gris neutro, sin haze"),
-                            (RenderMode::Wireframe, "Alambre", "Aristas sobre relleno oscuro"),
-                            (RenderMode::BeamsOnly, "Haces", "Solo los haces y las lentes sobre negro"),
-                            (
-                                RenderMode::PathTraced,
-                                "Fotorrealista",
-                                "Path tracing progresivo: se refina mientras la cámara y la escena no cambian",
-                            ),
-                        ],
-                    );
-                    ui.separator();
-                    ui.label("Tonos");
-                    for t in ToneMapper::ALL {
-                        if ui.selectable_label(self.tone_mapper == t, t.label()).clicked() {
-                            self.tone_mapper = t;
-                        }
-                    }
-                    theme::toggle(ui, &mut self.auto_exposure, "Exposición auto")
-                        .on_hover_text("Mide la imagen y ajusta la exposición (hasta ±3 pasos sobre el valor manual).");
-                    ui.separator();
-                    theme::toggle(ui, &mut self.work_light, "Luz de trabajo")
-                        .on_hover_text("Luz blanca cenital para ver la escena sin show. No es DMX y no brilla en el haze.");
-                    ui.separator();
-                    let s = &self.render_stats;
-                    let detail = if self.render_mode == RenderMode::PathTraced {
-                        format!("{} / {PATH_MAX_SAMPLES} muestras", s.samples)
-                    } else {
-                        format!("CPU {:.1} ms", s.cpu_ms)
-                    };
-                    ui.label(
-                        RichText::new(format!("{}×{} · {} luces · {detail}", s.internal_width, s.internal_height, s.active_lights))
-                            .color(theme::MUTED),
-                    );
-                });
-            });
-            egui::CentralPanel::no_frame().show(ui, |ui| {
-                let rect = ui.available_rect_before_wrap();
-                let ppp = ui.ctx().pixels_per_point();
-                let size = (((rect.width() * ppp) as u32).max(16), ((rect.height() * ppp) as u32).max(16));
-                if size != self.render_size {
-                    self.render_size = size;
-                    ui.ctx().request_repaint();
-                }
-                let Some(r) = &self.render_renderer else {
-                    ui.ctx().request_repaint();
-                    return;
-                };
-                let Some(view) = r.output_view() else { return };
-                let generation = r.output_generation;
-                let rs = &self.render_state;
-                let tid = match self.render_tex {
-                    Some((tid, g)) if g == generation => tid,
-                    Some((tid, _)) => {
-                        rs.renderer.write().update_egui_texture_from_wgpu_texture(&rs.device, view, eframe::wgpu::FilterMode::Linear, tid);
-                        tid
-                    }
-                    None => rs.renderer.write().register_native_texture(&rs.device, view, eframe::wgpu::FilterMode::Linear),
-                };
-                self.render_tex = Some((tid, generation));
-                ui.painter().image(tid, rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
-                if self.render_mode == RenderMode::LuxMap {
-                    lux_legend(ui.painter(), rect);
-                }
-            });
-        });
-        if !self.render_open {
-            // Free the window's GPU targets; the texture id is released with the renderer.
-            if let Some((tid, _)) = self.render_tex.take() {
-                self.render_state.renderer.write().free_texture(&tid);
-            }
-            self.render_renderer = None;
-        }
-    }
-
     fn library_window(&mut self, ctx: &egui::Context) {
         if !self.library_open {
             return;
@@ -1342,8 +1235,6 @@ impl App {
             selected: self.selection.clone(),
             frame: self.frame,
             time_s: self.started.elapsed().as_secs_f32(),
-            tone_mapper: self.tone_mapper,
-            auto_exposure: self.auto_exposure,
             ..Default::default()
         }
     }
@@ -1389,7 +1280,7 @@ impl App {
                 self.library_open = !self.library_open;
             }
             if pressed(sc(Modifiers::NONE, Key::R)) {
-                self.render_open = !self.render_open;
+                self.rview.open = !self.rview.open;
             }
             if pressed(sc(Modifiers::NONE, Key::M)) {
                 self.tool = Tool::Measure;
@@ -1520,7 +1411,7 @@ impl App {
                     }
                 });
                 ui.separator();
-                ui.checkbox(&mut self.render_open, "Ventana de render realista   R");
+                ui.checkbox(&mut self.rview.open, "Ventana de render realista   R");
                 if ui.button("Biblioteca   L").clicked() {
                     self.library_open = true;
                 }
@@ -3482,11 +3373,11 @@ impl App {
                 }
                 ui.add_space(4.0);
                 if ui
-                    .selectable_label(self.render_open, "Render realista")
+                    .selectable_label(self.rview.open, "Render realista")
                     .on_hover_text("Abre una ventana con la simulación completa: luz fotométrica, sombras, haze y bloom. R")
                     .clicked()
                 {
-                    self.render_open = !self.render_open;
+                    self.rview.open = !self.rview.open;
                 }
                 ui.spacing_mut().slider_width = 80.0;
                 ui.label(RichText::new("Haze").color(theme::MUTED));
@@ -3796,39 +3687,36 @@ impl App {
             .collect();
         let opts = RenderOptions { mode: RenderMode::Work, width: w, height: h, grid: true, ..self.render_options() };
         self.prof.mark("motion");
+        let animated = view_scene.fixtures().any(|(_, f)| {
+            let s = &f.state;
+            s.dimmer > 0.0 && (s.strobe_hz > 0.0 || s.gobo_rpm != 0.0 || (s.prism && s.prism_rpm > 0.0))
+        });
+        let dynamic = moving || live || animated || hazing;
         let t0 = Instant::now();
-        self.stats = self.renderer.render(&view_scene, &cam, &opts);
-        self.prof.mark("render cpu");
-        let mut converging = false;
-        if self.render_open {
-            // The realistic window shows the same scene state and camera; its size is from last frame.
-            let (rw, rh) = self.render_size;
-            let mut ropts = RenderOptions { mode: self.render_mode, width: rw, height: rh, ..self.render_options() };
-            if self.render_mode == RenderMode::PathTraced {
-                // The selection tint is not drawn by the path tracer and would restart it on every click.
-                ropts = RenderOptions { selected: Vec::new(), path_spp: 2, path_max_samples: PATH_MAX_SAMPLES, ..ropts };
-            }
-            let rs = &self.render_state;
-            let r = self.render_renderer.get_or_insert_with(|| Renderer::new(rs.device.clone(), rs.queue.clone()));
-            self.render_stats = r.render(&view_scene, &cam, &ropts);
-            // Keep drawing while the TAA history or the path tracer settles on a still view.
-            converging = r.taa_converging() || (self.render_mode == RenderMode::PathTraced && self.render_stats.samples < PATH_MAX_SAMPLES);
-            self.prof.mark("render realistic");
+        // A still scene seen from the same place looks the same: skip the draw (egui repaints on
+        // every hover, and the render window repaints this window while it refines).
+        let key = format!("{cam:?}{:?}{}", RenderOptions { frame: 0, time_s: 0.0, ..opts.clone() }, self.mcp.session.doc.revision);
+        // A show that animates is drawn at most at MAX_SCENE_FPS: a 240 Hz display would otherwise
+        // run the GPU flat out for frames the eye and the DMX (44 Hz) cannot tell apart.
+        let since = self.view_drawn.elapsed();
+        let due = since >= Duration::from_secs_f32(1.0 / MAX_SCENE_FPS);
+        if (dynamic && due) || key != self.view_key {
+            self.stats = self.renderer.render(&view_scene, &cam, &opts);
+            self.view_key = key;
+            self.view_drawn = Instant::now();
         }
+        self.prof.mark("render cpu");
+        let realistic_next = self.render_realistic(&view_scene, &cam, dynamic);
+        self.prof.mark("render realistic");
         if self.prof.gpu_wait() {
             self.renderer.wait_idle();
             self.prof.mark("gpu wait");
         }
         self.frame_ms = self.frame_ms * 0.9 + t0.elapsed().as_secs_f32() * 1000.0 * 0.1;
         self.frame = self.frame.wrapping_add(1);
-        let animated = view_scene.fixtures().any(|(_, f)| {
-            let s = &f.state;
-            s.dimmer > 0.0 && (s.strobe_hz > 0.0 || s.gobo_rpm != 0.0 || (s.prism && s.prism_rpm > 0.0))
-        });
-        if moving || live || animated || hazing || converging {
-            // Repaint right away; vsync paces it to the display. A 16 ms delay is counted from the
-            // end of this frame, so with vsync it halved the rate to about 30 fps.
-            ui.ctx().request_repaint();
+        let scene_next = dynamic.then(|| Duration::from_secs_f32(1.0 / MAX_SCENE_FPS).saturating_sub(self.view_drawn.elapsed()));
+        if let Some(d) = [scene_next, realistic_next].into_iter().flatten().min() {
+            ui.ctx().request_repaint_after(d);
         } else if self.input.listening() || self.input.timecode.listening() {
             // Idle but listening: wake up often enough to notice a console or timecode starting.
             ui.ctx().request_repaint_after(Duration::from_millis(250));
@@ -4277,7 +4165,12 @@ impl eframe::App for App {
         if self.allow_close {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
-        ctx.send_viewport_cmd(egui::ViewportCommand::Title(self.title()));
+        // Only on change: every viewport command repaints, so sending it each frame never let the app idle.
+        let title = self.title();
+        if title != self.window_title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.window_title = title;
+        }
 
         egui::Panel::top("top").show(ui, |ui| self.top_bar(ui));
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
