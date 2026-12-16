@@ -14,8 +14,8 @@ USAGE:
   gnom3d-cli new <file.g3d> [--template empty|concert|theatre|club|arena|outdoor] [--fixtures N] [--name NAME]
   gnom3d-cli info <file.g3d>
   gnom3d-cli validate <file.g3d>
-  gnom3d-cli render <file.g3d> <out.png> [--width W] [--height H] [--quality Q] [--mode work|realistic|lux_map|clay|wireframe|beams_only]
-                    [--eye x,y,z] [--target x,y,z] [--exposure E]
+  gnom3d-cli render <file.g3d> <out.png> [--width W] [--height H] [--quality Q] [--mode work|realistic|lux_map|clay|wireframe|beams_only|path_traced]
+                    [--eye x,y,z] [--target x,y,z] [--exposure E] [--spp N]
                     [--tonemap aces|agx|neutral] [--auto-exposure] [--no-taa]
                     [--no-ssao] [--no-ssgi] [--no-ssr]   (also on bench)
   gnom3d-cli bench [--fixtures 100,500] [--frames N] [--width W] [--height H] [--quality Q] [--mode M]
@@ -219,6 +219,8 @@ fn run(args: &[String]) -> Result<(), String> {
                 ssao: !has(args, "--no-ssao"),
                 ssgi: !has(args, "--no-ssgi"),
                 ssr: !has(args, "--no-ssr"),
+                path_max_samples: num(args, "--spp", 256)?,
+                path_spp: 8,
                 ..Default::default()
             };
             let mut r = Renderer::headless()?;
@@ -226,6 +228,13 @@ fn run(args: &[String]) -> Result<(), String> {
             let mut scene = p.scene.clone();
             gnom3d_core::haze::settle(&mut scene);
             gnom3d_core::media::apply(&mut scene, 0.0); // stills show each clip's first frame
+            let start = Instant::now();
+            if opts.mode == RenderMode::PathTraced {
+                // Accumulate to the requested samples; waiting now and then keeps the GPU queue short.
+                while r.render(&scene, &cam, &opts).samples < opts.path_max_samples {
+                    r.wait_idle();
+                }
+            }
             let (img, stats) = r.capture(&scene, &cam, &opts)?;
             img.save(out).map_err(|e| e.to_string())?;
             println!(
@@ -235,6 +244,10 @@ fn run(args: &[String]) -> Result<(), String> {
                 stats.active_lights,
                 stats.draw_calls
             );
+            if opts.mode == RenderMode::PathTraced {
+                let s = start.elapsed().as_secs_f64();
+                println!("{} samples per pixel in {s:.1} s ({:.2} spp/s)", stats.samples, stats.samples as f64 / s);
+            }
             Ok(())
         }
         Some("bench") => bench(args),

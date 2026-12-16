@@ -26,8 +26,10 @@ use gnom3d_core::{ObjectId, Scene};
 use serde::{Deserialize, Serialize};
 use std::time::Instant;
 
+mod bvh;
 pub mod gpu_timer;
 mod mesh;
+mod pathtrace;
 mod screen_space;
 mod tiles;
 
@@ -176,6 +178,8 @@ pub enum RenderMode {
     Clay,
     Wireframe,
     BeamsOnly,
+    /// Progressive path tracer: every `render` call refines one picture until `path_max_samples`.
+    PathTraced,
 }
 
 /// Lux-map colour stops (lux, sRGB). The ramp is log-interpolated between them and fades to black
@@ -223,6 +227,10 @@ pub struct RenderOptions {
     pub ssao: bool,
     pub ssgi: bool,
     pub ssr: bool,
+    /// `PathTraced`: samples per pixel added by each `render` call.
+    pub path_spp: u32,
+    /// `PathTraced`: the accumulation stops refining at this many samples per pixel.
+    pub path_max_samples: u32,
 }
 
 impl Default for RenderOptions {
@@ -246,6 +254,8 @@ impl Default for RenderOptions {
             ssao: true,
             ssgi: true,
             ssr: true,
+            path_spp: 1,
+            path_max_samples: 1024,
         }
     }
 }
@@ -264,6 +274,8 @@ pub struct FrameStats {
     /// Lights a pixel walks on average (whole-screen ones plus its tile's), and the whole-screen ones.
     pub lights_per_pixel: f32,
     pub global_lights: u32,
+    /// `PathTraced`: samples per pixel accumulated so far.
+    pub samples: u32,
 }
 
 #[repr(C)]
@@ -481,6 +493,7 @@ pub struct Renderer {
     /// case Wireframe falls back to the work shading.
     wire_pipelines: Option<(wgpu::RenderPipeline, wgpu::RenderPipeline)>,
     ss: screen_space::ScreenSpace,
+    path: Option<pathtrace::PathState>,
 }
 
 impl Renderer {
@@ -1121,6 +1134,7 @@ impl Renderer {
             screen_lights: Vec::new(),
             beam_lights: 0,
             adapter_info: None,
+            path: None,
         }
     }
 
@@ -1744,6 +1758,11 @@ impl Renderer {
         let h = ((opts.height.max(1) as f32 * scale).round() as u32).clamp(1, 8192);
         self.ensure_targets(w, h);
         self.build(scene, opts);
+        if opts.mode == RenderMode::PathTraced {
+            let mut stats = self.render_path_traced(scene, camera, opts, (w, h));
+            stats.cpu_ms = t0.elapsed().as_secs_f32() * 1000.0;
+            return stats;
+        }
         // Lux, clay, wireframe and beams-only views measure or isolate direct light: no indirect terms.
         let on = opts.mode == RenderMode::Realistic && opts.quality.screen_space();
         let fx = screen_space::Effects { ao: on && opts.ssao, gi: on && opts.ssgi, ssr: on && opts.ssr };
