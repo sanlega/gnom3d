@@ -199,6 +199,51 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     return vec4<f32>(radiance * fog, 1.0);
 }
 
+// G-buffer written by the depth prepass (Realistic mode, see screen_space.wgsl): normal + material
+// kind in one target, albedo + roughness in the other. All zero where nothing lit is drawn (emitters).
+struct GbufOut {
+    @location(0) normal: vec4<f32>, // rgb = normal * 0.5 + 0.5, a = 1 dielectric, 0.5 metal
+    @location(1) surface: vec4<f32>, // rgb = albedo, a = roughness
+};
+
+@fragment
+fn fs_gbuf(in: VsOut) -> GbufOut {
+    let kind = u32(in.material.x + 0.5);
+    var out: GbufOut;
+    out.normal = vec4<f32>(0.0);
+    out.surface = vec4<f32>(0.0);
+    if kind == 2u {
+        return out;
+    }
+    // Instance.material z / w = roughness / metalness when set; else a glossy floor, shiny metal, matte rest.
+    var rough = 0.8;
+    var metal = 0.0;
+    var albedo = in.color.rgb;
+    if kind == 1u {
+        rough = 0.35;
+        metal = 1.0;
+    }
+    if kind == 3u {
+        rough = 0.3;
+        albedo = vec3<f32>(0.06);
+    }
+    // shortcut: parts carry no roughness yet, so dark horizontal matte surfaces (stage decks) read as
+    // glossy; drop this once Instance.material.z is filled from the part's material.
+    let n = normalize(in.normal);
+    if kind == 0u && n.y > 0.97 && max(albedo.r, max(albedo.g, albedo.b)) < 0.15 {
+        rough = 0.3;
+    }
+    if in.material.z > 0.0 {
+        rough = in.material.z;
+    }
+    if in.material.w > 0.0 {
+        metal = in.material.w;
+    }
+    out.normal = vec4<f32>(n * 0.5 + 0.5, 1.0 - 0.5 * metal);
+    out.surface = vec4<f32>(albedo, rough);
+    return out;
+}
+
 // Work mode: studio shading for editing, no show lights. A fixed key, a camera headlight and a
 // sky/ground fill keep every face readable from any angle. Output is divided by the exposure so the
 // look does not change when the exposure slider moves.

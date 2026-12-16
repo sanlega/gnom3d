@@ -1,7 +1,7 @@
 //! GPU time per render pass from timestamp queries, for profiling. Only exists when the device has
 //! `TIMESTAMP_QUERY`; reading it back blocks, so callers use it in benchmarks and profile mode only.
 
-pub const STAGES: [&str; 6] = ["shadows", "scene", "volume", "bloom", "tonemap", "taa"];
+pub const STAGES: [&str; 7] = ["shadows", "scene", "volume", "bloom", "tonemap", "taa", "screen_space"];
 
 pub struct GpuTimer {
     set: wgpu::QuerySet,

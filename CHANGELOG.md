@@ -15,6 +15,12 @@
   autoexposición opcional (`RenderOptions::auto_exposure`, apagada por defecto). Las capturas fijas
   acumulan 16 frames jitterizados. CLI: `--tonemap`, `--auto-exposure`, `--no-taa`; ventana de render
   realista: selector de tonos y «Exposición auto».
+- Modo Realista: iluminación global en espacio de pantalla (`screen_space.rs`, `screen_space.wgsl`).
+  GTAO sobre el término ambiente (los focos no se ocluyen), rebote difuso de un paso (el punto caliente
+  del suelo tiñe lo que tiene cerca) y reflejos en suelo, tarimas oscuras y metales. Media resolución y
+  filtro bilateral, ~0,4 ms de GPU a 1080p en el show de Tomorrowland; activado en Medium o más
+  (`RenderOptions::{ssao, ssgi, ssr}` para apagarlos). El prepase de profundidad escribe un G-buffer
+  pequeño (normal, albedo, rugosidad); el modo Trabajo no cambia.
 - Escenografía, rigging y sonido genéricos (paramétricos, sin marcas ni pesos inventados): truss
   triangular, plano y tubo, truss curvo y círculos (`arc_radius`); torre de ground support con sleeve
   block, motor de cadena, trípode; tarima modular (faldón, ruedas), rampa, barandilla, valla
