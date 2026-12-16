@@ -109,14 +109,34 @@ fn beam_basis(a: Vec3) -> (Vec3, Vec3) {
 
 /// What the frame is for. `Work` is the editing viewport: flat studio shading, beams as simple
 /// cones, no shadows, haze, bloom or per-pixel show lighting, so it costs almost nothing.
-/// `Realistic` is the full photometric simulation.
+/// `Realistic` is the full photometric simulation. The rest are analysis views of it: `LuxMap`
+/// false-colours the illuminance from the show lights (see `LUX_STOPS`), `Clay` shows the lighting
+/// on neutral grey matte without haze, `Wireframe` draws edges over a dark fill (work-style
+/// viewport) and `BeamsOnly` keeps just the volumetric beams and lenses over black.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RenderMode {
     Work,
     #[default]
     Realistic,
+    LuxMap,
+    Clay,
+    Wireframe,
+    BeamsOnly,
 }
+
+/// Lux-map colour stops (lux, sRGB). The ramp is log-interpolated between them and fades to black
+/// below the first. Keep in sync with `lux_colour` in scene.wgsl; the desktop legend draws these.
+pub const LUX_STOPS: [(f32, [u8; 3]); 8] = [
+    (10.0, [40, 20, 110]),
+    (50.0, [30, 80, 200]),
+    (100.0, [20, 170, 210]),
+    (300.0, [40, 190, 90]),
+    (500.0, [170, 210, 40]),
+    (1000.0, [250, 200, 30]),
+    (3000.0, [240, 110, 30]),
+    (10000.0, [230, 30, 50]),
+];
 
 #[derive(Clone, Debug)]
 pub struct RenderOptions {
@@ -345,6 +365,13 @@ pub struct Renderer {
     beam_lights: u32,
     pub adapter_info: Option<wgpu::AdapterInfo>,
     gpu_timer: Option<gpu_timer::GpuTimer>,
+    lux_pipeline: wgpu::RenderPipeline,
+    clay_pipeline: wgpu::RenderPipeline,
+    beams_only_pipeline: wgpu::RenderPipeline,
+    tonemap_raw_pipeline: wgpu::RenderPipeline,
+    /// Wireframe fill and edge pipelines; None when the device lacks `POLYGON_MODE_LINE`, in which
+    /// case Wireframe falls back to the work shading.
+    wire_pipelines: Option<(wgpu::RenderPipeline, wgpu::RenderPipeline)>,
 }
 
 impl Renderer {
@@ -359,7 +386,7 @@ impl Renderer {
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("gnom3d-headless"),
             // Pass timing for benchmarks, where the adapter has it.
-            required_features: adapter.features() & wgpu::Features::TIMESTAMP_QUERY,
+            required_features: adapter.features() & (wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::POLYGON_MODE_LINE),
             ..Default::default()
         }))
         .map_err(|e| format!("cannot open GPU device: {e}"))?;
@@ -647,6 +674,45 @@ impl Renderer {
         let scene_pipeline = scene_pipe("scene", Some("fs_main"), false);
         // Work mode shades so little that a prepass would cost more than the overdraw it saves.
         let work_pipeline = scene_pipe("work", Some("fs_work"), true);
+        let lux_pipeline = scene_pipe("lux map", Some("fs_lux"), false);
+        let clay_pipeline = scene_pipe("clay", Some("fs_clay"), false);
+        let beams_only_pipeline = scene_pipe("beams only", Some("fs_beams_only"), false);
+        // Edges need line fill mode (desktop requests it from eframe too); without it Wireframe is the work shading.
+        let wire_pipelines = device.features().contains(wgpu::Features::POLYGON_MODE_LINE).then(|| {
+            let edges = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("wire edges"),
+                layout: Some(&scene_layout),
+                vertex: wgpu::VertexState {
+                    module: &scene_sm,
+                    entry_point: Some("vs_main"),
+                    compilation_options: Default::default(),
+                    buffers: &vertex_layouts,
+                },
+                primitive: wgpu::PrimitiveState {
+                    cull_mode: Some(wgpu::Face::Back),
+                    polygon_mode: wgpu::PolygonMode::Line,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(false),
+                    depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                    stencil: Default::default(),
+                    // Pull the edges toward the eye so they win the tie with their own fill.
+                    bias: wgpu::DepthBiasState { constant: -2, slope_scale: -1.0, clamp: 0.0 },
+                }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &scene_sm,
+                    entry_point: Some("fs_wire"),
+                    compilation_options: Default::default(),
+                    targets: &hdr_target,
+                }),
+                multiview_mask: None,
+                cache: None,
+            });
+            (scene_pipe("wire fill", Some("fs_wire_fill"), true), edges)
+        });
         // Work-mode beams: the cylinder mesh bent into a cone per light, added over the scene.
         let beam_cone_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("beam cones"),
@@ -799,6 +865,7 @@ impl Renderer {
         let upsample_pipeline =
             fullscreen("volume upsample", &upsample_pipeline_layout, &volume_sm, "fs_upsample", HDR_FORMAT, Some(additive));
         let tonemap_pipeline = fullscreen("tonemap", &tonemap_layout, &tonemap_sm, "fs_tonemap", OUTPUT_FORMAT, None);
+        let tonemap_raw_pipeline = fullscreen("lux passthrough", &tonemap_layout, &tonemap_sm, "fs_passthrough", OUTPUT_FORMAT, None);
         let downsample_pipeline = fullscreen("downsample", &downsample_layout, &downsample_sm, "fs_down", HDR_FORMAT, None);
         let linear_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("linear clamp"),
@@ -850,6 +917,11 @@ impl Renderer {
         let gpu_timer = gpu_timer::GpuTimer::new(&device, &queue);
 
         Self {
+            lux_pipeline,
+            clay_pipeline,
+            beams_only_pipeline,
+            tonemap_raw_pipeline,
+            wire_pipelines,
             gpu_timer,
             device,
             queue,
@@ -1461,7 +1533,7 @@ impl Renderer {
             }
             self.gobo_keys = keys;
         }
-        if let Some(p) = opts.work_light {
+        if let Some(p) = opts.work_light.filter(|_| opts.mode != RenderMode::LuxMap) {
             // ~940 lux on the floor 8 m below: bright enough to work, below show levels.
             let (half, cd) = (45f32.to_radians(), 60_000.0);
             let c = glam::Vec3::from(photometry::cct_to_rgb(4000.0)) * cd;
@@ -1492,7 +1564,11 @@ impl Renderer {
             self.lights_buf = Self::storage(&self.device, self.lights_cap);
             self.rebuild_group0();
         }
-        let work = opts.mode == RenderMode::Work;
+        // Work-style viewport (no shadows, haze, bloom or light loop) vs the photometric passes, and
+        // which of haze and bloom each photometric mode keeps.
+        let work = matches!(opts.mode, RenderMode::Work | RenderMode::Wireframe);
+        let haze_on = matches!(opts.mode, RenderMode::Realistic | RenderMode::BeamsOnly);
+        let bloom_on = matches!(opts.mode, RenderMode::Realistic | RenderMode::Clay | RenderMode::BeamsOnly);
         self.shadow_count = if work { 0 } else { (self.beam_lights as usize).min(MAX_SHADOWED_LIGHTS) as u32 };
         let size = opts.quality.shadow_size();
         if self.shadows.size != size || self.shadows.layers < self.shadow_count {
@@ -1555,9 +1631,9 @@ impl Renderer {
         let globals = Globals {
             view_proj: vp.to_cols_array_2d(),
             inv_view_proj: vp.inverse().to_cols_array_2d(),
-            cam_pos: camera.eye.extend(if work { 0.0 } else { opts.bloom.clamp(0.0, 1.0) }).to_array(),
+            cam_pos: camera.eye.extend(if bloom_on { opts.bloom.clamp(0.0, 1.0) } else { 0.0 }).to_array(),
             viewport: [w as f32, h as f32, 1.0 / w as f32, 1.0 / h as f32],
-            atmos: [if work { 0.0 } else { room_density }, scene.atmosphere.anisotropy, 1.0, self.shadow_count as f32],
+            atmos: [if haze_on { room_density } else { 0.0 }, scene.atmosphere.anisotropy, 1.0, self.shadow_count as f32],
             params: [opts.ambient_lux, opts.exposure, opts.quality.volume_samples() as f32, opts.frame as f32],
             counts: [self.lights.len() as u32, opts.grid as u32, self.beam_lights, camera.ortho_height.is_some() as u32],
             haze,
@@ -1671,6 +1747,8 @@ impl Renderer {
                             // Neutral studio backdrop, in display terms like the work shading.
                             let k = 1.0 / opts.exposure.max(1e-6) as f64;
                             wgpu::Color { r: 0.11 * k, g: 0.115 * k, b: 0.13 * k, a: 1.0 }
+                        } else if matches!(opts.mode, RenderMode::LuxMap | RenderMode::BeamsOnly) {
+                            wgpu::Color::BLACK
                         } else {
                             wgpu::Color { r: 0.06, g: 0.065, b: 0.08, a: 1.0 }
                         }),
@@ -1689,7 +1767,15 @@ impl Renderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(if work { &self.work_pipeline } else { &self.scene_pipeline });
+            let wire = self.wire_pipelines.as_ref().filter(|_| opts.mode == RenderMode::Wireframe);
+            pass.set_pipeline(match (opts.mode, wire) {
+                (_, Some((fill, _))) => fill,
+                (RenderMode::Realistic, _) => &self.scene_pipeline,
+                (RenderMode::LuxMap, _) => &self.lux_pipeline,
+                (RenderMode::Clay, _) => &self.clay_pipeline,
+                (RenderMode::BeamsOnly, _) => &self.beams_only_pipeline,
+                _ => &self.work_pipeline,
+            });
             pass.set_bind_group(0, &self.group0, &[]);
             pass.set_vertex_buffer(1, self.instance_buf.slice(..));
             for (m, range) in draws.iter().cloned() {
@@ -1699,7 +1785,18 @@ impl Renderer {
                 pass.draw_indexed(0..m.index_count, 0, range);
                 stats.draw_calls += 1;
             }
-            if !self.screen_draws.is_empty() {
+            if let Some((_, edges)) = wire {
+                pass.set_pipeline(edges);
+                for (m, range) in draws.iter().cloned() {
+                    pass.set_vertex_buffer(0, m.vertices.slice(..));
+                    pass.set_index_buffer(m.indices.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..m.index_count, 0, range);
+                    stats.draw_calls += 1;
+                }
+            }
+            // shortcut: LED screens are not lit surfaces, so the analysis modes leave them out; draw them with their own lux if that matters.
+            let screens = matches!(opts.mode, RenderMode::Work | RenderMode::Realistic | RenderMode::Wireframe);
+            if screens && !self.screen_draws.is_empty() {
                 pass.set_pipeline(&self.screen_pipeline);
                 pass.set_bind_group(0, &self.group0, &[]);
                 for id in &self.screen_draws {
@@ -1722,7 +1819,7 @@ impl Renderer {
                 stats.draw_calls += 1;
             }
         }
-        if !work && (room_density > 0.0 || haze_count > 0) && self.beam_lights > 0 {
+        if haze_on && (room_density > 0.0 || haze_count > 0) && self.beam_lights > 0 {
             written[2] = true;
             {
                 let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1762,7 +1859,7 @@ impl Renderer {
             pass.draw(0..3, 0..1);
             stats.draw_calls += 2;
         }
-        let n_bloom = if work { 0 } else { targets.bloom_chain.len() };
+        let n_bloom = if bloom_on { targets.bloom_chain.len() } else { 0 };
         written[3] = n_bloom > 0;
         for (bi, (target, source)) in targets.bloom_chain.iter().take(n_bloom).enumerate() {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1798,7 +1895,7 @@ impl Renderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&self.tonemap_pipeline);
+            pass.set_pipeline(if opts.mode == RenderMode::LuxMap { &self.tonemap_raw_pipeline } else { &self.tonemap_pipeline });
             pass.set_bind_group(0, &self.group0, &[]);
             pass.set_bind_group(1, &targets.hdr_group, &[]);
             pass.draw(0..3, 0..1);
@@ -2031,6 +2128,89 @@ mod tests {
         let shaded = centre(&mut r, &doc.scene);
         // The view ray still crosses the unshadowed outer parts of the cone in front of and behind the block shadow.
         assert!(open > 30.0 && shaded < open * 0.5, "the block must cut the beam below it: {open} -> {shaded}");
+    }
+
+    /// One spot hung 8 m above the origin pointing down (a 30 degree zoom lights a ~4 m circle on the floor).
+    fn spot_over_floor(haze: f32) -> gnom3d_core::Document {
+        use gnom3d_core::{Command, Document, Fixture, FixtureState, ObjectKind, SceneObject, Transform};
+        let mut doc = Document::default();
+        let state = FixtureState { dimmer: 1.0, zoom_deg: 30.0, ..Default::default() };
+        let spot = ObjectKind::Fixture(Fixture { type_id: "generic.spot".into(), mode: 0, patch: None, state });
+        let hung = Transform { position: glam::Vec3::new(0.0, 8.0, 0.0), rotation_deg: glam::Vec3::new(180.0, 0.0, 0.0) };
+        doc.execute(Command::Insert { object: SceneObject::new("spot", hung, spot), index: None }).unwrap();
+        doc.scene.atmosphere.density = haze;
+        doc
+    }
+
+    fn sum_rgb(img: &image::RgbaImage, x: u32, y: u32) -> f32 {
+        img.get_pixel(x, y).0[..3].iter().map(|&c| c as f32).sum()
+    }
+
+    #[test]
+    fn lux_map_is_hotter_inside_the_beam_and_ignores_exposure() {
+        let mut r = match Renderer::headless() {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("SKIPPED: {e}");
+                return;
+            }
+        };
+        let doc = spot_over_floor(0.0);
+        // Seen from above and in front: the floor point under the spot is the image centre.
+        let cam = Camera { eye: glam::Vec3::new(0.0, 30.0, 20.0), target: glam::Vec3::ZERO, fov_y_deg: 45.0, ortho_height: Some(12.0) };
+        let opts = RenderOptions { mode: RenderMode::LuxMap, width: 64, height: 64, ..Default::default() };
+        let img = r.capture(&doc.scene, &cam, &opts).unwrap().0;
+        let (inside, outside) = (sum_rgb(&img, 32, 32), sum_rgb(&img, 3, 3));
+        assert!(outside < 5.0, "no ambient or work light: outside the beam is black, got {outside}");
+        assert!(inside > 100.0, "the spot must light the floor on the map: {inside}");
+        let (img2, _) = r.capture(&doc.scene, &cam, &RenderOptions { exposure: opts.exposure * 8.0, ..opts.clone() }).unwrap();
+        assert_eq!(img.get_pixel(32, 32), img2.get_pixel(32, 32), "lux colours do not depend on exposure");
+    }
+
+    #[test]
+    fn beams_only_is_black_without_haze_and_shows_beams_in_it() {
+        let mut r = match Renderer::headless() {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("SKIPPED: {e}");
+                return;
+            }
+        };
+        let mut doc = spot_over_floor(0.0);
+        // Front orthographic view of the lower 6 m: the lit floor and the beam, but not the fixture.
+        let target = glam::Vec3::new(0.0, 1.5, 0.0);
+        let cam = Camera { eye: target + glam::Vec3::Z * 50.0, target, fov_y_deg: 45.0, ortho_height: Some(6.0) };
+        let opts =
+            RenderOptions { mode: RenderMode::BeamsOnly, width: 64, height: 64, ambient_lux: 0.0, grid: false, ..Default::default() };
+        let clear = r.capture(&doc.scene, &cam, &opts).unwrap().0;
+        assert!(clear.pixels().all(|p| p.0[..3].iter().all(|&c| c < 3)), "no haze, no lenses in view: black");
+        doc.scene.atmosphere.density = 0.03;
+        let hazy = r.capture(&doc.scene, &cam, &opts).unwrap().0;
+        assert!(sum_rgb(&hazy, 32, 32) > 30.0, "the beam must show in haze: {}", sum_rgb(&hazy, 32, 32));
+    }
+
+    #[test]
+    fn clay_lights_neutral_grey_and_wireframe_draws_edges() {
+        let mut r = match Renderer::headless() {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("SKIPPED: {e}");
+                return;
+            }
+        };
+        let mut doc = spot_over_floor(0.03);
+        let cam = Camera { eye: glam::Vec3::new(0.0, 30.0, 20.0), target: glam::Vec3::ZERO, fov_y_deg: 45.0, ortho_height: Some(12.0) };
+        let opts = RenderOptions { mode: RenderMode::Clay, width: 64, height: 64, ambient_lux: 0.0, grid: false, ..Default::default() };
+        let clay = r.capture(&doc.scene, &cam, &opts).unwrap().0;
+        let p = clay.get_pixel(32, 32).0;
+        assert!(p[0] > 20 && p[0].abs_diff(p[2]) < 40, "lit grey floor under the spot: {p:?}");
+        assert!(sum_rgb(&clay, 3, 3) < sum_rgb(&clay, 32, 32), "darker outside the beam");
+        // Wireframe: edges over a dark fill, not the bright work shading.
+        doc.scene.atmosphere.density = 0.0;
+        let wire = RenderOptions { mode: RenderMode::Wireframe, ..opts.clone() };
+        let work = RenderOptions { mode: RenderMode::Work, ..opts };
+        let (w, k) = (r.capture(&doc.scene, &cam, &wire).unwrap().0, r.capture(&doc.scene, &cam, &work).unwrap().0);
+        assert!(mean_luma(&w) < mean_luma(&k), "wireframe is darker than the work shading: {} vs {}", mean_luma(&w), mean_luma(&k));
     }
 
     #[test]

@@ -14,7 +14,7 @@ USAGE:
   gnom3d-cli new <file.g3d> [--template empty|concert|theatre|club|arena|outdoor] [--fixtures N] [--name NAME]
   gnom3d-cli info <file.g3d>
   gnom3d-cli validate <file.g3d>
-  gnom3d-cli render <file.g3d> <out.png> [--width W] [--height H] [--quality Q] [--mode work|realistic]
+  gnom3d-cli render <file.g3d> <out.png> [--width W] [--height H] [--quality Q] [--mode work|realistic|lux_map|clay|wireframe|beams_only]
                     [--eye x,y,z] [--target x,y,z] [--exposure E]
   gnom3d-cli bench [--fixtures 100,500] [--frames N] [--width W] [--height H] [--quality Q] [--mode M]
   gnom3d-cli bench --show <file.g3d> [--camera NAME] [--frames N] [--width W] [--height H] [--quality Q] [--mode M] [--out PNG]

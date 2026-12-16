@@ -33,3 +33,9 @@ fn fs_tonemap(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let mapped = (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14);
     return vec4<f32>(clamp(mapped, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
 }
+
+// Lux map: the HDR target already holds display colours; no exposure, bloom or filmic curve.
+@fragment
+fn fs_passthrough(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
+    return vec4<f32>(clamp(textureLoad(hdr_tex, vec2<i32>(frag.xy), 0).rgb, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+}

@@ -272,3 +272,96 @@ fn fs_beam(in: BeamOut) -> @location(0) vec4<f32> {
     let fade = (1.0 - in.t) * (1.0 - in.t) * smoothstep(0.0, 0.6, in.edge);
     return vec4<f32>(in.color * fade * 0.06 / g.params.y, 1.0);
 }
+
+// ---- Extra render modes (fs_lux, fs_clay, fs_beams_only, fs_wire_fill, fs_wire) ----
+
+// Irradiance-style sum over the show lights at `world` with unit normal `n`: Σ I·cosθ/d² × gobo ×
+// shadow, per colour channel (rgb = colour × candela, so its luminance is lux).
+fn show_illuminance(world: vec3<f32>, n: vec3<f32>, frag: vec2<f32>) -> vec3<f32> {
+    var e = vec3<f32>(0.0);
+    let tr = tile_range(frag);
+    for (var j = 0u; j < g.misc.w + tr.y; j++) {
+        let i = tile_light(tr, j);
+        let light = lights[i];
+        let to_light = light.pos.xyz - world;
+        let d2 = max(dot(to_light, to_light), 1e-4);
+        let l = to_light * inverseSqrt(d2);
+        if dot(-l, light.dir.xyz) < light.dir.w {
+            continue;
+        }
+        let ndl = dot(n, l);
+        if ndl <= 0.0 {
+            continue;
+        }
+        let lit = shadow(i, world + n * 0.03);
+        if lit <= 0.0 {
+            continue;
+        }
+        e += light.color.rgb * profile(light, dot(-l, light.dir.xyz)) * gobo_mask(light, -l) * ndl / d2 * lit;
+    }
+    return e;
+}
+
+fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
+    return select(pow((c + 0.055) / 1.055, vec3<f32>(2.4)), c / 12.92, c <= vec3<f32>(0.04045));
+}
+
+// False-colour ramp for lux, log-interpolated between fixed stops. Keep in sync with LUX_STOPS in
+// the renderer (the desktop legend draws the same stops). Below 10 lx it fades to black.
+fn lux_colour(lux: f32) -> vec3<f32> {
+    var stops = array<f32, 8>(10.0, 50.0, 100.0, 300.0, 500.0, 1000.0, 3000.0, 10000.0);
+    var cols = array<vec3<f32>, 8>(
+        vec3<f32>(40.0, 20.0, 110.0), vec3<f32>(30.0, 80.0, 200.0), vec3<f32>(20.0, 170.0, 210.0),
+        vec3<f32>(40.0, 190.0, 90.0), vec3<f32>(170.0, 210.0, 40.0), vec3<f32>(250.0, 200.0, 30.0),
+        vec3<f32>(240.0, 110.0, 30.0), vec3<f32>(230.0, 30.0, 50.0),
+    );
+    var c = cols[0] * clamp(lux / 10.0, 0.0, 1.0);
+    for (var k = 1u; k < 8u; k++) {
+        if lux >= stops[k] {
+            c = cols[k];
+        } else if lux >= stops[k - 1u] {
+            c = mix(cols[k - 1u], cols[k], log2(lux / stops[k - 1u]) / log2(stops[k] / stops[k - 1u]));
+            break;
+        }
+    }
+    return srgb_to_linear(c / 255.0);
+}
+
+// Lux map: illuminance on each surface from the show lights only, shadows included. The colour is
+// the final display value (the tonemap is bypassed), so it does not move with exposure.
+@fragment
+fn fs_lux(in: VsOut) -> @location(0) vec4<f32> {
+    let e = show_illuminance(in.world, normalize(in.normal), in.clip.xy);
+    return vec4<f32>(lux_colour(dot(e, vec3<f32>(0.2126, 0.7152, 0.0722))), 1.0);
+}
+
+// Clay: show lighting and shadows on a neutral grey matte for every surface, no haze.
+@fragment
+fn fs_clay(in: VsOut) -> @location(0) vec4<f32> {
+    let n = normalize(in.normal);
+    let e = show_illuminance(in.world, n, in.clip.xy) + vec3<f32>(g.params.x * (0.6 + 0.4 * n.y));
+    return vec4<f32>(vec3<f32>(0.5) / PI * e, 1.0);
+}
+
+// Beams only: lenses and emitters are drawn; every other surface was in the depth prepass (so it
+// still hides and ends beams) but leaves black.
+@fragment
+fn fs_beams_only(in: VsOut) -> @location(0) vec4<f32> {
+    if u32(in.material.x + 0.5) != 2u {
+        discard;
+    }
+    return vec4<f32>(in.color.rgb * in.color.a, 1.0);
+}
+
+// Wireframe: a dark fill hides the lines behind it, then `fs_wire` draws the edges over it. Both
+// are in work-mode units (divided by exposure).
+@fragment
+fn fs_wire_fill(in: VsOut) -> @location(0) vec4<f32> {
+    let facing = max(dot(normalize(in.normal), normalize(g.cam_pos.xyz - in.world)), 0.0);
+    return vec4<f32>(vec3<f32>(0.035 + 0.05 * facing) / g.params.y, 1.0);
+}
+
+@fragment
+fn fs_wire(in: VsOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(vec3<f32>(0.55, 0.8, 1.0) * 0.8 / g.params.y, 1.0);
+}
