@@ -14,7 +14,10 @@
   Estructuras); «Guardar cámara desde esta vista» pasa al menú Ver.
 - Showcase `tools/showcase/tomorrowland.py`: aproximación del MainStage de Tomorrowland 2026
   (140 × 43 m, 232 altavoces, los 307 Ayrton documentados con sustitutos de la librería), con
-  fuentes citadas y lo estimado marcado.
+  fuentes citadas y lo estimado marcado. Sus arcos LED se trocean en varias pantallas (~4 px/m) y
+  muestran un único panorama continuo.
+- Pantallas LED: la carcasa queda 6 cm detrás de la cara emisiva; con 3 mm se rayaban (z-fighting)
+  vistas a más de ~50 m.
 
 - Rendimiento: el show de estadio (407 focos, 1101 haces, DMX en directo) pasa de 8–12 fps a 100–240
   fps en la app. Volumen a media resolución con reescalado bilateral, muestras adaptativas por tramo de

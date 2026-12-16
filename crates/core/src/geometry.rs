@@ -393,9 +393,10 @@ pub fn parts_at(scene: &Scene, obj: &SceneObject, m: Mat4, out: &mut Vec<Part>) 
             push(Primitive::Cylinder, m * lens, Vec3::new(0.1, 0.5, 0.9), Surface::Metal, 0.0);
         }
         ObjectKind::LedScreen { width, height, .. } => {
-            // Thin dark matte cabinet sitting behind z = 0; the renderer draws the emissive
-            // textured LED face just in front of it at z = +0.003 facing +Z.
-            push(Primitive::Cube, m * box_at(Vec3::new(0.0, 0.0, -0.05), Vec3::new(*width, *height, 0.10)), BODY, Surface::Matte, 0.0);
+            // Thin dark matte cabinet recessed 6 cm behind the emissive face the renderer draws at
+            // z = +0.003: closer, the two z-fight (striped screens) once the camera is past ~50 m.
+            // shortcut: a fixed gap holds to ~250 m with near 0.05 / Depth32Float; reversed-Z if views go farther.
+            push(Primitive::Cube, m * box_at(Vec3::new(0.0, 0.0, -0.11), Vec3::new(*width, *height, 0.10)), BODY, Surface::Matte, 0.0);
         }
         ObjectKind::Truss { length, profile, arc_radius } => truss_parts(m, *length, *profile, *arc_radius, out),
         ObjectKind::Tower { height, sleeve } => {
