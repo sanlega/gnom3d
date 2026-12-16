@@ -15,6 +15,9 @@ struct Globals {
     // sync with gnom3d_core::MAX_HAZE_VOLUMES.
     haze: array<vec4<f32>, 32>,
     misc: vec4<u32>, // haze volume count, light tiles across, tile size (px), whole-screen lights
+    prev_view_proj: mat4x4<f32>, // previous frame's view-projection without jitter (TAA reprojection)
+    taa: vec4<f32>,  // xy = sub-pixel jitter in NDC (already inside view_proj), z = history weight of the current frame (0 = no history)
+    post: vec4<u32>, // tone mapper, auto exposure on, dither on, exposure history reset
 };
 
 struct Light {
