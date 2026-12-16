@@ -69,9 +69,9 @@ struct Screen<'a> {
     pixels: Option<&'a [u8]>,
 }
 
-/// Hardware acceleration structures: a BLAS per mesh (with its vertex buffer) and the TLAS.
+/// Hardware acceleration structures: a BLAS per mesh and the TLAS.
 struct HwScene {
-    blas: HashMap<String, (wgpu::Blas, wgpu::Buffer)>,
+    blas: HashMap<String, wgpu::Blas>,
     tlas: Option<wgpu::Tlas>,
 }
 
@@ -98,7 +98,10 @@ pub(crate) struct PathState {
     /// First-hit normal and distance per pixel, for the denoiser.
     guide: wgpu::Buffer,
     blas: HashMap<String, Blas>,
-    geometry: u64,
+    /// Hash of what the triangles and instances were built from (None: nothing built yet).
+    geometry: Option<u64>,
+    /// Bind groups of the tracing pass and of each denoiser pass, until a buffer they bind changes.
+    groups: Option<(wgpu::BindGroup, wgpu::BindGroup, Vec<wgpu::BindGroup>)>,
     screen_hash: u64,
     /// Everything but the camera that restarts the accumulation.
     key: u64,
@@ -145,7 +148,9 @@ fn fit(device: &wgpu::Device, queue: &wgpu::Queue, buf: &mut wgpu::Buffer, data:
     }
 }
 
-fn blas_of(m: &mesh::MeshData) -> Blas {
+/// The triangles of `m` in the order the traversal wants. Hardware builds its own BVH: then the
+/// only node is the bounds, used to place the instances.
+fn blas_of(m: &mesh::MeshData, hardware: bool) -> Blas {
     let v = |i: u32| m.vertices[i as usize];
     let p = |i: u32| Vec3::from_slice(&v(i)[..3]);
     let boxes: Vec<Aabb> = m
@@ -158,7 +163,15 @@ fn blas_of(m: &mesh::MeshData) -> Blas {
             Aabb { lo: a.min(b).min(c), hi: a.max(b).max(c) }
         })
         .collect();
-    let (nodes, order) = bvh::build(&boxes, BLAS_LEAF);
+    let (nodes, order) = if hardware {
+        let b = boxes.iter().fold(Aabb::EMPTY, |mut b, t| {
+            b.grow(t);
+            b
+        });
+        (vec![bvh::Node { lo: b.lo.to_array(), a: 0, hi: b.hi.to_array(), n: boxes.len() as u32 }], (0..boxes.len() as u32).collect())
+    } else {
+        bvh::build(&boxes, BLAS_LEAF)
+    };
     let mut tris = Vec::with_capacity(order.len() * 6);
     for &t in &order {
         let t = &m.indices[t as usize * 3..][..3];
@@ -205,7 +218,7 @@ fn screen_words(screens: &[Screen]) -> Vec<u32> {
 }
 
 impl PathState {
-    fn new(device: &wgpu::Device, hardware: bool) -> Self {
+    fn new(device: &wgpu::Device, queue: &wgpu::Queue, hardware: bool) -> Self {
         let hardware = hardware && device.features().contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
         let (enable, traversal) = if hardware {
             ("enable wgpu_ray_query;\n", include_str!("../../../shaders/pathtrace_hw.wgsl"))
@@ -285,6 +298,14 @@ impl PathState {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        // Hole size, source and destination of each pass never change.
+        let mut passes = vec![0u8; (ATROUS_STRIDE * ATROUS_PASSES as u64) as usize];
+        for k in 0..ATROUS_PASSES {
+            let src = if k == 0 { 0 } else { 2 - (k % 2) };
+            let at = (ATROUS_STRIDE * k as u64) as usize;
+            passes[at..at + 16].copy_from_slice(bytemuck::cast_slice(&[1u32 << k, src, 1 + (k % 2), 0]));
+        }
+        queue.write_buffer(&atrous_params, 0, &passes);
 
         let layout = |groups: &[Option<&wgpu::BindGroupLayout>]| {
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: groups, immediate_size: 0 })
@@ -351,7 +372,8 @@ impl PathState {
             accum: storage(device, "path accumulation", 16, wgpu::BufferUsages::empty()),
             guide: storage(device, "path guide", 16, wgpu::BufferUsages::empty()),
             blas: HashMap::new(),
-            geometry: 0,
+            geometry: None,
+            groups: None,
             screen_hash: 0,
             key: 0,
             samples: 0,
@@ -372,10 +394,28 @@ impl Renderer {
         self.path.as_ref().is_some_and(|p| p.hw.is_some())
     }
 
+    /// Frees the per-pixel histories and the acceleration structures when another mode is shown
+    /// (hundreds of MB at 1080p); the compiled pipelines stay, so coming back starts at once.
+    pub(crate) fn release_path_buffers(&mut self) {
+        let Some(st) = self.path.as_mut() else { return };
+        if st.geometry.is_none() && st.size == (0, 0) {
+            return;
+        }
+        let small = |label| storage(&self.device, label, 16, wgpu::BufferUsages::empty());
+        (st.accum, st.guide, st.filt) = (small("path accumulation"), small("path guide"), small("path denoise"));
+        (st.tris, st.insts, st.nodes) = (small("path triangles"), small("path instances"), small("path nodes"));
+        if let Some(hw) = st.hw.as_mut() {
+            hw.blas.clear();
+            hw.tlas = None;
+        }
+        st.blas.clear();
+        (st.size, st.geometry, st.groups, st.key, st.samples) = ((0, 0), None, None, 0, 0);
+    }
+
     /// Adds `opts.path_spp` samples per pixel to the accumulation (nothing once it holds
     /// `opts.path_max_samples`) and tone maps it into the output. Called by `render` after `build`.
     pub(crate) fn render_path_traced(&mut self, scene: &Scene, camera: &Camera, opts: &RenderOptions, (w, h): (u32, u32)) -> FrameStats {
-        let mut st = self.path.take().unwrap_or_else(|| PathState::new(&self.device, self.path_hardware));
+        let mut st = self.path.take().unwrap_or_else(|| PathState::new(&self.device, &self.queue, self.path_hardware));
         let (device, queue) = (&self.device, &self.queue);
 
         // LED screens: the same faces `build` draws, read from the scene so the pixels can be hashed.
@@ -404,17 +444,17 @@ impl Renderer {
         }
         let screen_hash = screens.iter().fold(faces, |h, s| hash_bytes(h, s.pixels.unwrap_or(&[])));
 
-        let rebuilt = geometry != st.geometry;
+        let rebuilt = st.geometry != Some(geometry);
         if rebuilt {
             st.triangles = self.path_geometry(&mut st, scene, &screens);
-            st.geometry = geometry;
+            st.geometry = Some(geometry);
+            st.groups = None;
         }
         if rebuilt || screen_hash != st.screen_hash {
             fit(device, queue, &mut st.screens, bytemuck::cast_slice(&screen_words(&screens)));
             st.screen_hash = screen_hash;
+            st.groups = None;
         }
-        fit(device, queue, &mut st.lights, bytemuck::cast_slice(&self.lights));
-        fit(device, queue, &mut st.profiles, bytemuck::cast_slice(&self.profiles));
 
         let vp = camera.view_proj(w as f32 / h as f32);
         let room_density = scene.atmosphere.density + gnom3d_core::haze::room_density(scene);
@@ -433,9 +473,12 @@ impl Renderer {
         };
         // Whatever changes what a sample sees restarts the average: the scene, lights and screens
         // (hashed above and here), the haze and ambient settings, the size. The camera does not:
-        // the histories follow it by reprojection.
+        // the histories follow it by reprojection, except across a perspective/orthographic switch.
         let mut key = hash_bytes(
-            hash_bytes(geometry, bytemuck::cast_slice(&[p.atmos, p.misc, [w as f32, h as f32, p.counts[0] as f32, p.counts[2] as f32]])),
+            hash_bytes(
+                geometry,
+                bytemuck::cast_slice(&[p.atmos, p.misc, [w as f32, h as f32, p.counts[0] as f32, p.counts[2] as f32], [p.eye[3]; 4]]),
+            ),
             bytemuck::cast_slice(&self.lights),
         );
         key = hash_bytes(hash_bytes(key, bytemuck::cast_slice(&self.profiles)), bytemuck::bytes_of(&screen_hash));
@@ -444,11 +487,15 @@ impl Renderer {
             st.guide = storage(device, "path guide", w as u64 * h as u64 * 32, wgpu::BufferUsages::empty());
             st.filt = storage(device, "path denoise", w as u64 * h as u64 * 32, wgpu::BufferUsages::empty());
             st.size = (w, h);
+            st.groups = None;
         }
         let reset = key != st.key;
         let moved = reset || vp != st.prev_vp;
         if reset {
             st.key = key;
+            fit(device, queue, &mut st.lights, bytemuck::cast_slice(&self.lights));
+            fit(device, queue, &mut st.profiles, bytemuck::cast_slice(&self.profiles));
+            st.groups = None;
         }
         if moved {
             st.samples = 0;
@@ -458,53 +505,57 @@ impl Renderer {
         let cap = opts.path_max_samples.max(1);
         let add = opts.path_spp.max(1).min(cap.saturating_sub(st.samples));
 
-        let group0 = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("path lights"),
-            layout: &st.layout0,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 1, resource: st.lights.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 5, resource: st.profiles.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&self.gobo_view) },
-                wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::Sampler(&self.linear_sampler) },
-            ],
-        });
-        let group1 = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("path scene"),
-            layout: &st.layout1,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: st.params.as_entire_binding() },
-                match st.hw.as_ref().and_then(|h| h.tlas.as_ref()) {
-                    Some(tlas) => wgpu::BindGroupEntry { binding: 7, resource: tlas.as_binding() },
-                    None => wgpu::BindGroupEntry { binding: 1, resource: st.nodes.as_entire_binding() },
-                },
-                wgpu::BindGroupEntry { binding: 2, resource: st.tris.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 3, resource: st.insts.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 4, resource: st.accum.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 5, resource: st.screens.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 6, resource: st.guide.as_entire_binding() },
-            ],
-        });
+        if st.groups.is_none() {
+            let group0 = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("path lights"),
+                layout: &st.layout0,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 1, resource: st.lights.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 5, resource: st.profiles.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&self.gobo_view) },
+                    wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::Sampler(&self.linear_sampler) },
+                ],
+            });
+            let group1 = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("path scene"),
+                layout: &st.layout1,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: st.params.as_entire_binding() },
+                    match st.hw.as_ref().and_then(|h| h.tlas.as_ref()) {
+                        Some(tlas) => wgpu::BindGroupEntry { binding: 7, resource: tlas.as_binding() },
+                        None => wgpu::BindGroupEntry { binding: 1, resource: st.nodes.as_entire_binding() },
+                    },
+                    wgpu::BindGroupEntry { binding: 2, resource: st.tris.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 3, resource: st.insts.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 4, resource: st.accum.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 5, resource: st.screens.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 6, resource: st.guide.as_entire_binding() },
+                ],
+            });
 
-        // One group per denoiser pass, each seeing its own parameters.
-        let groups2: Vec<wgpu::BindGroup> = (0..ATROUS_PASSES as u64)
-            .map(|k| {
-                device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("path denoise pass"),
-                    layout: &st.layout2,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                                buffer: &st.atrous_params,
-                                offset: ATROUS_STRIDE * k,
-                                size: std::num::NonZeroU64::new(16),
-                            }),
-                        },
-                        wgpu::BindGroupEntry { binding: 1, resource: st.filt.as_entire_binding() },
-                    ],
+            // One group per denoiser pass, each seeing its own parameters.
+            let groups2: Vec<wgpu::BindGroup> = (0..ATROUS_PASSES as u64)
+                .map(|k| {
+                    device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("path denoise pass"),
+                        layout: &st.layout2,
+                        entries: &[
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                                    buffer: &st.atrous_params,
+                                    offset: ATROUS_STRIDE * k,
+                                    size: std::num::NonZeroU64::new(16),
+                                }),
+                            },
+                            wgpu::BindGroupEntry { binding: 1, resource: st.filt.as_entire_binding() },
+                        ],
+                    })
                 })
-            })
-            .collect();
+                .collect();
+            st.groups = Some((group0, group1, groups2));
+        }
+        let (group0, group1, groups2) = st.groups.as_ref().expect("built above");
 
         // Bloom and the tone map read `Globals`: the view, bloom strength, exposure and tone mapper matter.
         let mut globals: Globals = Zeroable::zeroed();
@@ -527,7 +578,8 @@ impl Renderer {
             st.frame = st.frame.wrapping_add(1);
             let longest = if moved && k == 0 { MOVING_HISTORY } else { cap };
             p.size[2..].copy_from_slice(&[st.frame, 0]);
-            p.hist = [st.cur, (reset && k == 0) as u32, longest, !(moved && k == 0) as u32];
+            // hist.w = 1: the camera has not moved since the last sample (jittered, own history).
+            p.hist = [st.cur, (reset && k == 0) as u32, longest, (k > 0 || !moved || reset) as u32];
             queue.write_buffer(&st.params, 0, bytemuck::bytes_of(&p));
             p.prev_view_proj = vp.to_cols_array_2d();
             p.prev_eye = camera.eye.extend(0.0).to_array();
@@ -535,8 +587,8 @@ impl Renderer {
             {
                 let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("path trace"), timestamp_writes: None });
                 pass.set_pipeline(&st.pipeline);
-                pass.set_bind_group(0, &group0, &[]);
-                pass.set_bind_group(1, &group1, &[]);
+                pass.set_bind_group(0, group0, &[]);
+                pass.set_bind_group(1, group1, &[]);
                 pass.dispatch_workgroups(w.div_ceil(8), h.div_ceil(8), 1);
             }
             queue.submit([enc.finish()]);
@@ -548,19 +600,11 @@ impl Renderer {
         p.denoise[2] = last;
         queue.write_buffer(&st.params, 0, bytemuck::bytes_of(&p));
         if opts.path_denoise {
-            let mut passes = vec![0u8; (ATROUS_STRIDE * ATROUS_PASSES as u64) as usize];
-            for k in 0..ATROUS_PASSES {
-                let src = if k == 0 { 0 } else { 2 - (k % 2) };
-                let dst = 1 + (k % 2);
-                let at = (ATROUS_STRIDE * k as u64) as usize;
-                passes[at..at + 16].copy_from_slice(bytemuck::cast_slice(&[1u32 << k, src, dst, 0]));
-            }
-            queue.write_buffer(&st.atrous_params, 0, &passes);
             let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("path denoise") });
             {
                 let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("path denoise"), timestamp_writes: None });
                 pass.set_pipeline(&st.atrous_pipeline);
-                pass.set_bind_group(1, &group1, &[]);
+                pass.set_bind_group(1, group1, &[]);
                 for k in 0..ATROUS_PASSES {
                     pass.set_bind_group(2, &groups2[k as usize], &[]);
                     pass.dispatch_workgroups(w.div_ceil(8), h.div_ceil(8), 1);
@@ -593,7 +637,7 @@ impl Renderer {
             }
             pass.draw(0..3, 0..1);
         };
-        fullscreen(&mut enc, "path resolve", &targets.hdr_view, &st.resolve_pipeline, &[(1, &group1), (2, &groups2[0])]);
+        fullscreen(&mut enc, "path resolve", &targets.hdr_view, &st.resolve_pipeline, &[(1, group1), (2, &groups2[0])]);
         for (target, source) in &targets.bloom_chain {
             fullscreen(&mut enc, "bloom downsample", target, &self.downsample_pipeline, &[(0, &self.group0), (1, source)]);
         }
@@ -639,7 +683,7 @@ impl Renderer {
                 keys.push(k);
             }
             if !st.blas.contains_key(k) {
-                st.blas.insert(k.to_string(), blas_of(&mesh_for(k, scene)));
+                st.blas.insert(k.to_string(), blas_of(&mesh_for(k, scene), st.hw.is_some()));
             }
         }
 
@@ -738,6 +782,8 @@ impl Renderer {
             flags: wgpu::AccelerationStructureGeometryFlags::OPAQUE,
         };
         let mut new_keys = Vec::new();
+        // Read by the build only: dropped once it is submitted (wgpu keeps them alive until then).
+        let mut vbufs = Vec::new();
         for k in keys {
             if hw.blas.contains_key(*k) || st.blas[*k].count == 0 {
                 continue;
@@ -757,28 +803,27 @@ impl Renderer {
                 },
                 wgpu::BlasGeometrySizeDescriptors::Triangles { descriptors: vec![size(st.blas[*k].count)] },
             );
-            hw.blas.insert(k.to_string(), (blas, vbuf));
+            hw.blas.insert(k.to_string(), blas);
+            vbufs.push(vbuf);
             new_keys.push(*k);
         }
         let sizes: Vec<_> = new_keys.iter().map(|k| size(st.blas[*k].count)).collect();
         let entries: Vec<wgpu::BlasBuildEntry> = new_keys
             .iter()
             .zip(&sizes)
-            .map(|(k, s)| {
-                let (blas, vbuf) = &hw.blas[*k];
-                wgpu::BlasBuildEntry {
-                    blas,
-                    geometry: wgpu::BlasGeometries::TriangleGeometries(vec![wgpu::BlasTriangleGeometry {
-                        size: s,
-                        vertex_buffer: vbuf,
-                        first_vertex: 0,
-                        vertex_stride: 12,
-                        index_buffer: None,
-                        first_index: None,
-                        transform_buffer: None,
-                        transform_buffer_offset: None,
-                    }]),
-                }
+            .zip(&vbufs)
+            .map(|((k, s), vbuf)| wgpu::BlasBuildEntry {
+                blas: &hw.blas[*k],
+                geometry: wgpu::BlasGeometries::TriangleGeometries(vec![wgpu::BlasTriangleGeometry {
+                    size: s,
+                    vertex_buffer: vbuf,
+                    first_vertex: 0,
+                    vertex_stride: 12,
+                    index_buffer: None,
+                    first_index: None,
+                    transform_buffer: None,
+                    transform_buffer_offset: None,
+                }]),
             })
             .collect();
         let mut tlas = device.create_tlas(&wgpu::CreateTlasDescriptor {
@@ -793,7 +838,7 @@ impl Renderer {
             let [r0, r1, r2] = [r(0), r(1), r(2)];
             let transform = [r0[0], r0[1], r0[2], r0[3], r1[0], r1[1], r1[2], r1[3], r2[0], r2[1], r2[2], r2[3]];
             let mask = if inst.info[3] != 0 { 0x3 } else { 0x2 };
-            tlas[i] = Some(wgpu::TlasInstance::new(&hw.blas[keys[key]].0, transform, i as u32, mask));
+            tlas[i] = Some(wgpu::TlasInstance::new(&hw.blas[keys[key]], transform, i as u32, mask));
         }
         let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("path acceleration structures") });
         enc.build_acceleration_structures(entries.iter(), [&tlas]);

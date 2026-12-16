@@ -552,7 +552,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     if !(c.x >= 0.0 && c.y >= 0.0 && c.z >= 0.0 && c.x < FAR && c.y < FAR && c.z < FAR) {
         c = vec3<f32>(0.0);
     }
-    let l = min(luma(c), 1e4); // a lens squared stays far from f32 overflow
+    let cc = min(c, vec3<f32>(1e4)); // a lens squared stays far from f32 overflow
 
     // Where this first hit was in the previous frame, and whether that pixel saw the same surface.
     let cur = pt.hist.x;
@@ -604,20 +604,25 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
             }
         }
     }
+    // Sky pixels carry the haze beams with no depth to reproject them by: a short history while
+    // moving, or orbiting leaves trails behind the beams.
+    if pt.hist.w == 0u && kind(g.w) == 1 {
+        len = min(len, 3.0);
+    }
     len = min(len + 1.0, f32(pt.hist.z));
     let a = 1.0 / len;
     let i = cur * npix + idx;
     accum[i * 2u] = vec4<f32>(mix(h0.xyz, c, a), len);
-    accum[i * 2u + 1u] = vec4<f32>(mix(m0.x, l, a), mix(m0.y, l * l, a), 0.0, 0.0);
+    accum[i * 2u + 1u] = vec4<f32>(mix(m0.x, dot(cc, cc), a), 0.0, 0.0, 0.0);
     guide[i] = g;
 }
 
-// History mean and the variance of that mean's luminance at pixel `i` of this frame.
+// History mean and the variance of that mean (summed over r, g, b) at pixel `i` of this frame.
 fn pixel(i: u32) -> vec4<f32> {
     let j = pt.hist.x * pt.size.x * pt.size.y + i;
     let h = accum[j * 2u];
     let m = accum[j * 2u + 1u];
-    return vec4<f32>(h.xyz, max(m.y - m.x * m.x, 0.0) / max(h.w, 1.0));
+    return vec4<f32>(h.xyz, max(m.x - dot(h.xyz, h.xyz), 0.0) / max(h.w, 1.0));
 }
 
 fn samples_at(i: u32) -> f32 {
@@ -641,8 +646,9 @@ fn squash(c: vec3<f32>) -> vec3<f32> {
 // (kind, normal, depth) and by how far its colour is from this pixel's, measured against the
 // pixel's own remaining noise: where the history is long the noise is small and the filter only
 // touches what is still grain. Colours are averaged as they are (an average of light keeps its
-// energy), with the variance carried through each pass. Light-emitting faces (lit LEDs) are filtered only among themselves,
-// by colour alone; the resolve keeps the brightest ones (lenses) exactly as traced.
+// energy), with the variance carried through each pass. Light-emitting faces (lit LEDs) are
+// filtered only among themselves on their own plane; the resolve keeps the brightest ones
+// (lenses) exactly as traced.
 struct Atrous {
     step: u32, // hole size in pixels
     src: u32,  // 0 = this frame's history, 1/2 = filt buffer half
@@ -652,7 +658,20 @@ struct Atrous {
 @group(2) @binding(0) var<uniform> at: Atrous;
 @group(2) @binding(1) var<storage, read_write> filt: array<vec4<f32>>;
 
-// Colour and the variance of its luminance at pixel `i`, from `src`.
+// How alike two first hits are: same kind, and for surfaces and lit faces the same plane (normal
+// and depth, the depth tolerance growing with the distance `dist` in pixels between them).
+fn alike(g0: vec4<f32>, gq: vec4<f32>, dist: f32) -> f32 {
+    if kind(gq.w) != kind(g0.w) {
+        return 0.0;
+    }
+    if kind(g0.w) == 1 {
+        return 1.0;
+    }
+    let t0 = hit_t(g0.w);
+    return pow(max(dot(g0.xyz, gq.xyz), 0.0), 64.0) * exp(-abs(t0 - hit_t(gq.w)) / (0.01 * t0 * dist + 0.02));
+}
+
+// Colour and the variance of its colour at pixel `i`, from `src`.
 fn filt_in(src: u32, i: u32) -> vec4<f32> {
     if src == 0u {
         return pixel(i);
@@ -674,35 +693,41 @@ fn cs_atrous(@builtin(global_invocation_id) gid: vec3<u32>) {
     // The pixel's noise, from the variance blurred over 3×3 (one pixel's estimate is itself noisy).
     // Under 8 samples that estimate is unreliable (one sample has none at all): the first pass also
     // takes the spread of the 3×3 luminances, fading out as the history grows.
+    // Only neighbours on the same surface count, so a lit face does not raise the noise or the
+    // reference of the dark face next to it.
     var v = 0.0;
-    var m1 = 0.0;
+    var vw = 0.0;
+    var m1 = vec3<f32>(0.0);
     var m2 = 0.0;
     var cnt = 0.0;
     for (var y = -1; y <= 1; y++) {
         for (var x = -1; x <= 1; x++) {
             let q = clamp(p + vec2<i32>(x, y), vec2<i32>(0), size - 1);
             let i = u32(q.y) * pt.size.x + u32(q.x);
+            let a = alike(g0, guide_at(i), 1.0);
             let cq = filt_in(at.src, i);
-            v += cq.w * select(0.0625, 0.125, x == 0 || y == 0) * select(1.0, 2.0, x == 0 && y == 0);
-            if kind(guide_at(i).w) == kind(g0.w) {
-                let l = luma(cq.xyz);
-                m1 += l;
-                m2 += l * l;
-                cnt += 1.0;
-            }
+            let k = a * select(0.0625, 0.125, x == 0 || y == 0) * select(1.0, 2.0, x == 0 && y == 0);
+            v += cq.w * k;
+            vw += k;
+            m1 += cq.xyz * a;
+            m2 += dot(cq.xyz, cq.xyz) * a;
+            cnt += a;
         }
     }
+    // The centre is always alike itself.
+    v /= vw;
+    let mean = m1 / cnt;
     let n = samples_at(idx);
     if at.src == 0u && n < 8.0 {
-        let spread = max(m2 / cnt - (m1 / cnt) * (m1 / cnt), 0.0);
+        let spread = max(m2 / cnt - dot(mean, mean), 0.0);
         v = max(v, spread * (8.0 - n) / 8.0);
     }
-    let sigma_l = 3.0 * sqrt(v) + 1e-4;
-    // Neighbours are compared with the 3×3 mean, not this pixel's own noisy value: otherwise a
-    // dark pixel would keep only dark neighbours and the sparse bright samples of bounce light
-    // would be averaged away, darkening the picture.
-    let ref_l = m1 / cnt;
-    let t0 = hit_t(g0.w);
+    let sigma = 3.0 * sqrt(v) + 1e-4;
+    // Neighbours are compared with the local mean colour, not this pixel's own noisy value:
+    // otherwise a dark pixel would keep only dark neighbours and the sparse bright samples of
+    // bounce light would be averaged away, darkening the picture. Comparing colours (not only
+    // brightness) keeps a red beam from bleeding into a green one as bright.
+    let ref_c = mean;
     let h = array<f32, 3>(0.375, 0.25, 0.0625);
     var sum = vec4<f32>(0.0);
     var wsum = 0.0;
@@ -713,18 +738,13 @@ fn cs_atrous(@builtin(global_invocation_id) gid: vec3<u32>) {
                 continue;
             }
             let i = u32(q.y) * pt.size.x + u32(q.x);
-            let gq = guide_at(i);
-            if kind(gq.w) != kind(g0.w) {
+            let dist = length(vec2<f32>(vec2<i32>(x, y))) * f32(at.step);
+            var w = h[abs(x)] * h[abs(y)] * alike(g0, guide_at(i), max(dist, 1.0));
+            if w <= 0.0 {
                 continue;
             }
             let cq = filt_in(at.src, i);
-            var w = h[abs(x)] * h[abs(y)];
-            if kind(g0.w) == 0 {
-                let dist = length(vec2<f32>(vec2<i32>(x, y))) * f32(at.step);
-                w *= pow(max(dot(g0.xyz, gq.xyz), 0.0), 64.0);
-                w *= exp(-abs(t0 - hit_t(gq.w)) / (0.01 * t0 * dist + 0.02));
-            }
-            w *= exp(-abs(luma(cq.xyz) - ref_l) / sigma_l);
+            w *= exp(-length(cq.xyz - ref_c) / sigma);
             sum += vec4<f32>(cq.xyz * w, cq.w * w * w);
             wsum += w;
         }
@@ -747,7 +767,7 @@ fn fs_resolve(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let f = filt[(pt.denoise.z - 1u) * pt.size.x * pt.size.y + idx].xyz;
     // Lenses keep their exact HDR value (the bloom spreads it); past ~90 % of white a filtered
     // value would only blur their shape.
-    if kind(guide_at(idx).w) == 2 && luma(squash(f)) > 0.9 {
+    if kind(guide_at(idx).w) == 2 && luma(squash(raw)) > 0.9 {
         return vec4<f32>(raw, 1.0);
     }
     return vec4<f32>(f, 1.0);

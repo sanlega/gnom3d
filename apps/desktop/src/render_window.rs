@@ -204,8 +204,8 @@ impl App {
         RenderOptions {
             mode: rv.mode,
             quality: rv.quality,
-            width: ((w as f32 * s) as u32).max(16),
-            height: ((h as f32 * s) as u32).max(16),
+            width: ((w as f32 * s).round() as u32).max(16),
+            height: ((h as f32 * s).round() as u32).max(16),
             // In Auto the hidden manual setting must not move the meter's range.
             exposure: if rv.auto_exposure && rv.mode != RenderMode::PathTraced {
                 DEFAULT_EXPOSURE
@@ -596,11 +596,14 @@ impl App {
                         ui.selectable_value(&mut self.rview.scale, v, name);
                     }
                 });
-                theme::prop(ui, "Límite fps", |ui| {
-                    for (v, name) in [(15, "15"), (30, "30"), (60, "60"), (0, "Sin límite")] {
-                        ui.selectable_value(&mut self.rview.fps, v, name);
-                    }
-                });
+                // Photoreal refines as fast as the GPU allows and then stops: the cap does not apply.
+                if self.rview.mode != RenderMode::PathTraced {
+                    theme::prop(ui, "Límite fps", |ui| {
+                        for (v, name) in [(15, "15"), (30, "30"), (60, "60"), (0, "Sin límite")] {
+                            ui.selectable_value(&mut self.rview.fps, v, name);
+                        }
+                    });
+                }
                 theme::prop(ui, "Luz de trabajo", |ui| {
                     theme::toggle(ui, &mut self.rview.work_light, "Encendida").on_hover_text(
                         "Luz blanca cenital solo en esta ventana, para ver la escena sin show. No es DMX y no brilla en el haze.",

@@ -9,6 +9,13 @@
   reproyecta la historia de cada píxel en vez de reiniciar, y el filtro de ruido pasa a ser un
   à-trous de 5 pasadas guiado por varianza (normal, profundidad y tipo de superficie): limpio desde
   ~4 muestras sin oscurecer la imagen.
+- Filtro de ruido por color (no solo brillo: un haz rojo ya no sangra en uno verde igual de
+  brillante), con la varianza y la referencia tomadas solo de la misma superficie; pantallas LED
+  filtradas en su propio plano y lentes intactas. Al girar, el cielo guarda poca historia (sin estelas
+  de haces). Salir del fotorrealista libera sus buffers y estructuras de la GPU; el modo HW ya no
+  construye BVH en CPU ni guarda copias de vértices, y reutiliza los bind groups.
+  `GNOM3D_SOFTWARE_RT=1` tampoco pide ray queries al abrir el dispositivo. Una sombra diferida de un
+  foco que acaba de moverse o hacer zoom obliga a dibujar otro fotograma hasta quedar al día.
 - Correcciones de la revisión: sombras diferidas y jitter de TAA por fotograma dibujado (ya no se
   quedan viejas tras editar), la EV manual no afecta a Auto, rugosidad de tarimas igual en ambos
   pases, «Quitar ruido» repinta al cambiarlo y la resolución interna ya no se aplica dos veces.

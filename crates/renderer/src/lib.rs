@@ -749,14 +749,21 @@ pub struct Renderer {
     /// Path trace with the GPU's ray tracing hardware when the device has ray queries (tests turn
     /// it off to check the software traversal against it).
     pub(crate) path_hardware: bool,
+    /// The last frame reused a shadow map drawn for an older view of its light.
+    stale_shadows: bool,
 }
 
 /// Device features, limits and opt-ins the renderer uses where the adapter has them: line fill
 /// for Wireframe, timestamps for benchmarks, ray queries for hardware path tracing.
 pub fn device_wishes(adapter: &wgpu::Adapter) -> (wgpu::Features, wgpu::Limits, wgpu::ExperimentalFeatures) {
     let wanted = wgpu::Features::POLYGON_MODE_LINE | wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::EXPERIMENTAL_RAY_QUERY;
-    let features = adapter.features() & wanted;
-    let mut limits = wgpu::Limits { max_texture_dimension_2d: 8192, ..wgpu::Limits::default() };
+    let mut features = adapter.features() & wanted;
+    // The software fallback must also work where the driver fails to open a device with ray queries.
+    if std::env::var_os("GNOM3D_SOFTWARE_RT").is_some() {
+        features.remove(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
+    }
+    let max_tex = adapter.limits().max_texture_dimension_2d.min(8192);
+    let mut limits = wgpu::Limits { max_texture_dimension_2d: max_tex, ..wgpu::Limits::default() };
     let mut experimental = wgpu::ExperimentalFeatures::disabled();
     if features.contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY) {
         limits = limits.using_acceleration_structure_values(adapter.limits());
@@ -1439,6 +1446,7 @@ impl Renderer {
             path: None,
             // GNOM3D_SOFTWARE_RT=1 forces the software traversal (a driver with broken ray queries).
             path_hardware: std::env::var_os("GNOM3D_SOFTWARE_RT").is_none(),
+            stale_shadows: false,
         }
     }
 
@@ -2377,6 +2385,7 @@ impl Renderer {
             stats.cpu_ms = t0.elapsed().as_secs_f32() * 1000.0;
             return stats;
         }
+        self.release_path_buffers();
         // Lux, clay, wireframe and beams-only views measure or isolate direct light: no indirect terms.
         let on = opts.mode == RenderMode::Realistic && opts.quality.screen_space();
         let fx = screen_space::Effects { ao: on && opts.ssao, gi: on && opts.ssgi, ssr: on && opts.ssr };
@@ -2407,6 +2416,7 @@ impl Renderer {
         let mut shadow_info = vec![ShadowInfo::default(); self.lights.len()];
         let mut jobs: Vec<(usize, usize)> = Vec::new(); // (light, tile)
         let mut deferred = 0; // maps kept from an earlier frame (DEFERRED_TIER)
+        let mut stale_shadows = false;
         let turn = self.drawn_frames;
         self.drawn_frames = self.drawn_frames.wrapping_add(1);
         // Moved geometry or renumbered lights: every map must be drawn again now.
@@ -2424,6 +2434,7 @@ impl Renderer {
             for (i, t) in tiles.iter().enumerate() {
                 let Some(t) = *t else { continue };
                 let slot = &mut self.shadows.slots[t];
+                let (mat, texel, near, far) = Self::light_view_proj(&self.lights[i], slot.size);
                 if slot.tier >= DEFERRED_TIER
                     && !fresh
                     && !(t as u32 + turn).is_multiple_of(DEFERRED_TURNS)
@@ -2431,9 +2442,11 @@ impl Renderer {
                 {
                     shadow_info[i] = info;
                     deferred += 1;
+                    // A light that panned, tilted or zoomed keeps its old map for a turn or two:
+                    // the caller draws again until every map is current.
+                    stale_shadows |= info.view_proj != mat.to_cols_array_2d();
                     continue;
                 }
-                let (mat, texel, near, far) = Self::light_view_proj(&self.lights[i], slot.size);
                 shadow_info[i] = ShadowInfo {
                     view_proj: mat.to_cols_array_2d(),
                     rect: [
@@ -2601,6 +2614,7 @@ impl Renderer {
         }
         // The camera only draws instances whose bounding sphere touches its frustum; the instance
         // buffer stays whole because shadow casters outside the view still shadow it.
+        self.stale_shadows = stale_shadows;
         let draws = self.visible_draws(&vp, builtin_end);
         let shadow_group = self.shadow_group();
         let casters = casters(self, builtin_end);
@@ -2923,8 +2937,9 @@ impl Renderer {
 
     /// True while the last frame still changes noticeably if drawn again with the same view, as the
     /// TAA history converges: a caller that only redraws on change should keep drawing.
+    /// Also true while a deferred shadow map is older than its light's current aim or zoom.
     pub fn taa_converging(&self) -> bool {
-        self.taa.active && self.taa.settle < TAA_SETTLE_FRAMES
+        (self.taa.active && self.taa.settle < TAA_SETTLE_FRAMES) || self.stale_shadows
     }
 
     /// GPU milliseconds per pass of the last frame (`gpu_timer::STAGES`), when the device can time
