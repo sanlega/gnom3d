@@ -12,6 +12,9 @@
 - MCP `project_get_info`: `counts` cuenta todos los tipos de objeto.
 - Panel izquierdo más limpio: sin la nube de botones de estructuras (están en la Biblioteca, filtro
   Estructuras); «Guardar cámara desde esta vista» pasa al menú Ver.
+- Showcase `tools/showcase/tomorrowland.py`: aproximación del MainStage de Tomorrowland 2026
+  (140 × 43 m, 232 altavoces, los 307 Ayrton documentados con sustitutos de la librería), con
+  fuentes citadas y lo estimado marcado.
 
 - Rendimiento: el show de estadio (407 focos, 1101 haces, DMX en directo) pasa de 8–12 fps a 100–240
   fps en la app. Volumen a media resolución con reescalado bilateral, muestras adaptativas por tramo de
