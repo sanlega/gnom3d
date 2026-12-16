@@ -15,6 +15,10 @@ struct Globals {
     // sync with gnom3d_core::MAX_HAZE_VOLUMES.
     haze: array<vec4<f32>, 32>,
     misc: vec4<u32>, // haze volume count, light tiles across, tile size (px), whole-screen lights
+    // LED screens as area lights: x = count; per screen 4 rows: centre + half width, right axis +
+    // half height, normal, radiance (cd/m²). Keep the size in sync with MAX_SCREEN_LIGHTS.
+    screen_count: vec4<u32>,
+    screens: array<vec4<f32>, 64>,
 };
 
 struct Light {

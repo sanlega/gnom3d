@@ -2,6 +2,7 @@
 
 ## Sin publicar
 
+- Render realista: sombreado PBR (GGX, Smith, Fresnel de Schlick, difuso con conservación de energía) con rugosidad/metalicidad por superficie, ambiente de cielo/suelo con especular aproximado (split-sum) y pantallas LED que iluminan la escena como luces de área (color medio de sus píxeles, sin sombras).
 - Escenografía, rigging y sonido genéricos (paramétricos, sin marcas ni pesos inventados): truss
   triangular, plano y tubo, truss curvo y círculos (`arc_radius`); torre de ground support con sleeve
   block, motor de cadena, trípode; tarima modular (faldón, ruedas), rampa, barandilla, valla

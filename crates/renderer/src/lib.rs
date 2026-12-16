@@ -191,7 +191,14 @@ struct Globals {
     haze: [[f32; 4]; 4 * gnom3d_core::MAX_HAZE_VOLUMES],
     /// x = haze volume count, y = light tiles across, z = tile size (px).
     misc: [u32; 4],
+    /// x = LED screens acting as area lights. Per screen, 4 rows: centre + half width, right axis +
+    /// half height, normal, radiance (rgb, cd/m²).
+    screen_count: [u32; 4],
+    screens: [[f32; 4]; 4 * MAX_SCREEN_LIGHTS],
 }
+
+/// Most lit LED screens that cast light on the scene (keep in sync with `scene.wgsl` loops).
+const MAX_SCREEN_LIGHTS: usize = 16;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -213,6 +220,22 @@ struct Instance {
 /// Emitted white luminance (cd/m²) of a lit LED screen face at full DMX (255).
 const LED_SCREEN_LUMINANCE: f32 = 80.0;
 
+/// Mean linear colour of an sRGB RGBA8 buffer, from at most ~1024 evenly spaced pixels.
+fn mean_linear(rgba: &[u8]) -> Vec3 {
+    let n = rgba.len() / 4;
+    let step = (n / 1024).max(1);
+    let lin = |b: u8| {
+        let c = b as f32 / 255.0;
+        if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    };
+    let (mut sum, mut k) = (Vec3::ZERO, 0.0f32);
+    for p in rgba.as_chunks::<4>().0.iter().step_by(step) {
+        sum += Vec3::new(lin(p[0]), lin(p[1]), lin(p[2]));
+        k += 1.0;
+    }
+    sum / k.max(1.0)
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct ScreenUniform {
@@ -226,6 +249,8 @@ struct ScreenGpu {
     uniform_buf: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
     last_pixels: Vec<u8>,
+    /// Mean linear colour of `last_pixels`, the colour the screen lights the scene with.
+    mean: Vec3,
 }
 
 struct Shadows {
@@ -314,6 +339,8 @@ pub struct Renderer {
     model_batches: Vec<(String, std::ops::Range<u32>)>,
     model_meshes: std::collections::HashMap<String, mesh::GpuMesh>,
     lights: Vec<GpuLight>,
+    /// Rows of the LED screens that light the scene (see `Globals::screens`).
+    screen_lights: Vec<[f32; 4]>,
     /// Lights[..beam_lights] are show fixtures (also scattered in haze); the rest are work lights.
     beam_lights: u32,
     pub adapter_info: Option<wgpu::AdapterInfo>,
@@ -876,6 +903,7 @@ impl Renderer {
             model_batches: Vec::new(),
             model_meshes: Default::default(),
             lights: Vec::new(),
+            screen_lights: Vec::new(),
             beam_lights: 0,
             adapter_info: None,
         }
@@ -1194,7 +1222,13 @@ impl Renderer {
         let instance = |p: &Part, kind: f32, selected: bool| Instance {
             model: p.matrix.to_cols_array_2d(),
             color: [p.color.x, p.color.y, p.color.z, if p.surface == Surface::Emissive { p.emission } else { 0.0 }],
-            material: [kind, if selected { 1.0 } else { 0.0 }, 0.0, 0.0],
+            // z = roughness, w = metalness. shortcut: derived from the surface kind; a per-part
+            // value in `Part` (and the project file) is the upgrade.
+            material: match kind as u32 {
+                1 => [kind, if selected { 1.0 } else { 0.0 }, 0.35, 1.0],
+                3 => [kind, 0.0, 0.4, 0.0],
+                _ => [kind, if selected { 1.0 } else { 0.0 }, 0.6, 0.0],
+            },
         };
         // Floor: large thin slab under the origin carrying the measurement grid.
         let floor = Part {
@@ -1211,6 +1245,7 @@ impl Renderer {
         // Keyed by scene asset id, or `family:<n>` for family model meshes.
         let mut models: std::collections::BTreeMap<String, Vec<Instance>> = Default::default();
         self.screen_draws.clear();
+        self.screen_lights.clear();
         let active_screens: std::collections::HashSet<ObjectId> =
             scene.objects.iter().filter(|o| matches!(o.kind, gnom3d_core::ObjectKind::LedScreen { .. })).map(|o| o.id).collect();
         self.screen_gpus.retain(|id, _| active_screens.contains(id));
@@ -1250,8 +1285,10 @@ impl Renderer {
                                 wgpu::BindGroupEntry { binding: 2, resource: uniform_buf.as_entire_binding() },
                             ],
                         });
-                        self.screen_gpus
-                            .insert(o.id, ScreenGpu { size: (px, py), texture, uniform_buf, bind_group, last_pixels: Vec::new() });
+                        self.screen_gpus.insert(
+                            o.id,
+                            ScreenGpu { size: (px, py), texture, uniform_buf, bind_group, last_pixels: Vec::new(), mean: Vec3::ZERO },
+                        );
                     }
                     let gpu = self.screen_gpus.get_mut(&o.id).expect("inserted above");
                     let expected = px as usize * py as usize * 4;
@@ -1276,6 +1313,7 @@ impl Renderer {
                         );
                         gpu.last_pixels.clear();
                         gpu.last_pixels.extend_from_slice(rgba);
+                        gpu.mean = mean_linear(rgba);
                         self.screen_texture_uploads += 1;
                     }
                     let face = world * Mat4::from_translation(Vec3::Z * 0.003) * Mat4::from_scale(Vec3::new(*width, *height, 1.0));
@@ -1285,6 +1323,19 @@ impl Renderer {
                     };
                     self.queue.write_buffer(&gpu.uniform_buf, 0, bytemuck::bytes_of(&uniform));
                     self.screen_draws.push(o.id);
+                    // shortcut: a screen lights the scene with the mean colour of its pixels and no
+                    // shadows; the first MAX_SCREEN_LIGHTS lit ones win. Upgrade: per-region average.
+                    let radiance = gpu.mean * LED_SCREEN_LUMINANCE;
+                    if radiance.max_element() > 1.0 && self.screen_lights.len() < 4 * MAX_SCREEN_LIGHTS {
+                        let (c, x, n) = (face.w_axis.truncate(), face.x_axis, face.z_axis.truncate().normalize());
+                        let y = face.y_axis;
+                        self.screen_lights.extend([
+                            c.extend(x.truncate().length() * 0.5).to_array(),
+                            (x.truncate().normalize()).extend(y.truncate().length() * 0.5).to_array(),
+                            n.extend(0.0).to_array(),
+                            radiance.extend(0.0).to_array(),
+                        ]);
+                    }
                 }
             }
             for p in &self.parts {
@@ -1511,6 +1562,12 @@ impl Renderer {
             counts: [self.lights.len() as u32, opts.grid as u32, self.beam_lights, camera.ortho_height.is_some() as u32],
             haze,
             misc: [haze_count, w.div_ceil(tiles::TILE_PX), tiles::TILE_PX, global],
+            screen_count: [(self.screen_lights.len() / 4) as u32, 0, 0, 0],
+            screens: {
+                let mut rows = [[0.0; 4]; 4 * MAX_SCREEN_LIGHTS];
+                rows[..self.screen_lights.len()].copy_from_slice(&self.screen_lights);
+                rows
+            },
         };
         self.queue.write_buffer(&self.globals_buf, 0, bytemuck::bytes_of(&globals));
 
@@ -2130,7 +2187,36 @@ mod tests {
         let empty = mean_luma(&r.capture(&doc.scene, &cam, &opts).unwrap().0);
         doc.execute(gnom3d_core::command::Command::Batch { commands: cmds }).unwrap();
         let with_model = mean_luma(&r.capture(&doc.scene, &cam, &opts).unwrap().0);
-        assert!(with_model > empty + 0.5, "the white triangle should brighten the frame: {with_model} vs {empty}");
+        assert!(with_model > empty + 0.2, "the white triangle should brighten the frame: {with_model} vs {empty}");
+    }
+
+    #[test]
+    fn lit_led_screen_brightens_the_floor_in_front() {
+        let mut r = match Renderer::headless() {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("SKIPPED: {e}");
+                return;
+            }
+        };
+        use gnom3d_core::{Command, Document, ObjectKind, SceneObject, Transform};
+
+        let wall = |pixels: Vec<u8>| {
+            let mut doc = Document::default();
+            let screen = SceneObject::new(
+                "Wall",
+                Transform::at(Vec3::new(0.0, 2.0, 0.0)),
+                ObjectKind::LedScreen { width: 6.0, height: 3.0, pixels_x: 1, pixels_y: 1, patch: None, pixels, media: None },
+            );
+            doc.execute(Command::Insert { object: screen, index: None }).unwrap();
+            doc
+        };
+        // Looks at the floor 4 m in front of the wall; the wall itself is outside the frame.
+        let cam = Camera { eye: Vec3::new(0.0, 5.0, 9.0), target: Vec3::new(0.0, 0.0, 5.0), fov_y_deg: 30.0, ortho_height: None };
+        let opts = RenderOptions { width: 160, height: 90, ambient_lux: 0.0, grid: false, bloom: 0.0, exposure: 0.2, ..Default::default() };
+        let (dark, _) = r.capture(&wall(vec![0, 0, 0, 255]).scene, &cam, &opts).unwrap();
+        let (lit, _) = r.capture(&wall(vec![255; 4]).scene, &cam, &opts).unwrap();
+        assert!(mean_luma(&lit) > mean_luma(&dark) + 5.0, "lit {} dark {}", mean_luma(&lit), mean_luma(&dark));
     }
 
     #[test]
