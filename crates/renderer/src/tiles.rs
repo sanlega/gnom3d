@@ -65,6 +65,12 @@ pub fn bin(lights: &[GpuLight], view_proj: Mat4, width: u32, height: u32, max_en
     Binned { ranges, list, global }
 }
 
+/// Number of screen tiles the light's cone covers (0 if off screen).
+pub fn covered_tiles(l: &GpuLight, view_proj: Mat4, width: u32, height: u32) -> u32 {
+    let (tx, ty) = (width.div_ceil(TILE_PX), height.div_ceil(TILE_PX));
+    tile_rect(l, view_proj, width, height, tx, ty).map_or(0, |r| (r[2] - r[0] + 1) * (r[3] - r[1] + 1))
+}
+
 /// Inclusive tile rectangle `[x0, y0, x1, y1]` covered by the light's cone, `None` if off screen.
 fn tile_rect(l: &GpuLight, view_proj: Mat4, width: u32, height: u32, tx: u32, ty: u32) -> Option<[u32; 4]> {
     let full = Some([0, 0, tx - 1, ty - 1]);

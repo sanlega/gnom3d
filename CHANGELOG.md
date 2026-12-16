@@ -26,6 +26,13 @@
   dispersión simple y acumulación que se reinicia al cambiar cámara, escena u opciones. CLI:
   `gnom3d-cli render … --mode path_traced --spp N` (256 por defecto); escritorio: botón «Fotorrealista» en la
   ventana de render (tope de 1024 muestras). Límites en `FEATURES.md`.
+- Sombras del modo realista: atlas de sombras con presupuesto por calidad (Medium: 112 mapas en 46 MB,
+  tiles de 1024 a 128 px) para las luces más importantes (intensidad × cobertura en pantalla ÷
+  distancia, con histéresis) en lugar de las primeras 48 de la escena; un mapa solo se redibuja si
+  cambió su luz o los casters de su frustum; filtro PCSS (penumbra por el radio de la lente, 8 taps
+  rotados) con sesgo adaptado a la pendiente en lugar del offset fijo de 3 cm; los cuerpos de foco
+  proyectan sombra como su caja envolvente (salvo para la luz que sale de ellos); el descarte de
+  casters usa una rejilla en planta.
 - Escenografía, rigging y sonido genéricos (paramétricos, sin marcas ni pesos inventados): truss
   triangular, plano y tubo, truss curvo y círculos (`arc_radius`); torre de ground support con sleeve
   block, motor de cadena, trípode; tarima modular (faldón, ruedas), rampa, barandilla, valla
