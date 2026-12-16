@@ -2382,7 +2382,9 @@ impl Renderer {
         self.ensure_targets(w, h);
         self.build(scene, opts);
         if opts.mode == RenderMode::PathTraced {
-            self.stale_shadows = false; // no shadow maps here
+            // No shadow maps or TAA here: nothing for a caller to wait on.
+            self.stale_shadows = false;
+            self.taa.active = false;
             let mut stats = self.render_path_traced(scene, camera, opts, (w, h));
             stats.cpu_ms = t0.elapsed().as_secs_f32() * 1000.0;
             return stats;
@@ -2424,8 +2426,9 @@ impl Renderer {
         // Moved geometry or renumbered lights: every map must be drawn again now.
         let fresh = self.instances_dirty || self.lights.len() != self.last_light_count;
         self.last_light_count = self.lights.len();
-        if work && fresh {
-            // The change is consumed here without drawing maps: none may be reused later.
+        if fresh {
+            // The change is consumed this frame, but a light without a tile now (off screen,
+            // blacked out, or in work mode) would find its old map later: none may be reused.
             for slot in &mut self.shadows.slots {
                 slot.drawn = None;
             }
