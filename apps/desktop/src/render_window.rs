@@ -198,13 +198,20 @@ impl App {
     fn realistic_options(&self) -> RenderOptions {
         let rv = &self.rview;
         let (w, h) = rv.size;
-        let s = rv.scale.clamp(0.25, 1.0);
+        // The Resolución control is the internal resolution: undo the quality's own scale, which
+        // the renderer applies on top (Ultra would otherwise trace 2.25× the pixels).
+        let s = rv.scale.clamp(0.25, 1.0) / rv.quality.render_scale();
         RenderOptions {
             mode: rv.mode,
             quality: rv.quality,
             width: ((w as f32 * s) as u32).max(16),
             height: ((h as f32 * s) as u32).max(16),
-            exposure: DEFAULT_EXPOSURE * rv.ev.exp2(),
+            // In Auto the hidden manual setting must not move the meter's range.
+            exposure: if rv.auto_exposure && rv.mode != RenderMode::PathTraced {
+                DEFAULT_EXPOSURE
+            } else {
+                DEFAULT_EXPOSURE * rv.ev.exp2()
+            },
             auto_exposure: rv.auto_exposure,
             ae_compensation_ev: rv.ae_comp,
             tone_mapper: rv.tone,
@@ -212,6 +219,7 @@ impl App {
             bloom: rv.bloom * 0.2,
             work_light: rv.work_light.then(|| self.work_light_position()),
             ambient_lux: rv.house_lux,
+            path_denoise: rv.denoise,
             grid: false,
             selected: Vec::new(),
             ..self.render_options()
@@ -362,7 +370,13 @@ impl App {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let s = &self.rview.stats;
                 let detail = if self.rview.mode == RenderMode::PathTraced {
-                    format!("{} / {} muestras", s.samples, self.rview.max_samples)
+                    let rt = self.rview.renderer.as_ref().is_some_and(|r| r.path_hardware_active());
+                    format!(
+                        "{} / {} muestras · {}",
+                        s.samples.min(self.rview.max_samples),
+                        self.rview.max_samples,
+                        if rt { "RT por hardware" } else { "RT por software" }
+                    )
                 } else {
                     format!("CPU {:.1} ms", s.cpu_ms)
                 };

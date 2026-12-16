@@ -43,12 +43,19 @@ const DEFAULT_MCP_ADDR: &str = "127.0.0.1:7431";
 
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    // The renderer's Wireframe mode needs line fill mode, which eframe does not request by itself.
+    // The renderer asks for what eframe does not request by itself: line fill for Wireframe and,
+    // where the GPU has them, ray queries for hardware path tracing.
     let mut setup = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
     let base = setup.device_descriptor.clone();
-    setup.device_descriptor = std::sync::Arc::new(move |adapter| eframe::wgpu::DeviceDescriptor {
-        required_features: adapter.features() & eframe::wgpu::Features::POLYGON_MODE_LINE,
-        ..base(adapter)
+    setup.device_descriptor = std::sync::Arc::new(move |adapter| {
+        let (wanted, limits, experimental_features) = gnom3d_renderer::device_wishes(adapter);
+        let base = base(adapter);
+        eframe::wgpu::DeviceDescriptor {
+            required_features: base.required_features | (wanted & !eframe::wgpu::Features::TIMESTAMP_QUERY),
+            required_limits: limits,
+            experimental_features,
+            ..base
+        }
     });
     let options = eframe::NativeOptions {
         wgpu_options: egui_wgpu::WgpuConfiguration { wgpu_setup: setup.into(), ..Default::default() },

@@ -2,6 +2,17 @@
 
 ## Sin publicar
 
+- Fotorrealista profesional: trazado de rayos por hardware (ray query de wgpu sobre Vulkan, BLAS por
+  malla cacheada y TLAS por cambio de geometría; `GNOM3D_SOFTWARE_RT=1` vuelve al BVH por software).
+  Muestreo de luces por RIS sobre todos los focos y de haces por RIS con dos sombras: de 7 a ~65
+  muestras/s a 1080p y ~100 a 1087×785 en la ventana (256 muestras en unos 2,5 s). Mover la cámara
+  reproyecta la historia de cada píxel en vez de reiniciar, y el filtro de ruido pasa a ser un
+  à-trous de 5 pasadas guiado por varianza (normal, profundidad y tipo de superficie): limpio desde
+  ~4 muestras sin oscurecer la imagen.
+- Correcciones de la revisión: sombras diferidas y jitter de TAA por fotograma dibujado (ya no se
+  quedan viejas tras editar), la EV manual no afecta a Auto, rugosidad de tarimas igual en ambos
+  pases, «Quitar ruido» repinta al cambiarlo y la resolución interna ya no se aplica dos veces.
+
 - Ventana de render, segunda pasada: la cámara libre hereda objetivo y encuadre al tocarla (también
   desde planta/alzado), «Igual que el visor» usa el objetivo del visor, el paneo sigue al objetivo y
   arrastrar con cualquier botón gira (rueda o Mayús desplaza). Cambiar un ajuste se ve al momento

@@ -2,9 +2,15 @@
 // `gobo_mask` give the same photometric spot lights as the raster passes (only bindings 1, 5, 6 and
 // 7 of its group 0 are used here).
 //
-// Scene: two-level BVH (instance TLAS over per-mesh BLAS) built on the CPU. Each pixel runs
-// `samples` paths per dispatch and adds them to `accum`; `fs_resolve` divides by the sample count
-// into the HDR target, which the normal bloom + tone map turn into the picture.
+// Scene: `trace` comes from pathtrace_hw.wgsl (hardware ray queries over a TLAS of per-mesh
+// BLAS, on GPUs with ray tracing cores) or pathtrace_sw.wgsl (the same two-level layout as a
+// BVH walked in software). Each dispatch traces
+// one path per pixel and folds it into that pixel's history, found again in the previous frame by
+// reprojecting the first hit (so a moving camera keeps what it already traced and only disoccluded
+// pixels start over); while the camera is still the history is a plain running mean that
+// converges like progressive rendering. `fs_resolve` filters the history with an edge-aware
+// filter driven by each pixel's remaining variance into the HDR target, which the normal bloom +
+// tone map turn into the picture.
 //
 // Lighting: next-event estimation with resampled candidates over spot lights and LED screens,
 // Lambert for matte and floor, GGX for metals, Russian roulette, ambient as a uniform sky, and
@@ -13,45 +19,48 @@
 struct Params {
     inv_view_proj: mat4x4<f32>,
     eye: vec4<f32>,    // xyz, w = 1 for an orthographic camera
-    size: vec4<u32>,   // width, height, index of the first sample of this dispatch, samples in it
-    counts: vec4<u32>, // lights, beam (haze) lights, LED screens, samples accumulated after this dispatch
+    size: vec4<u32>,   // width, height, random seed of this dispatch, 0
+    counts: vec4<u32>, // lights, beam (haze) lights, LED screens, 0
     atmos: vec4<f32>,  // extinction (1/m), Henyey-Greenstein g, scattering albedo, ambient sky radiance
     misc: vec4<f32>,   // background radiance rgb, LED screen white luminance
-    denoise: vec4<u32>, // x = denoise the resolve
-};
-
-struct Node {
-    lo: vec3<f32>,
-    a: u32,
-    hi: vec3<f32>,
-    n: u32,
+    denoise: vec4<u32>, // x = denoise the resolve, y = exposure (f32 bits), z = filt half to show
+    prev_view_proj: mat4x4<f32>,
+    prev_eye: vec4<f32>,
+    // x = history written by this dispatch (0/1; the other one is the previous frame), y = 1: drop
+    // every history, z = longest history (samples) a pixel may average, w = 1: the camera has not
+    // moved since the previous frame (each pixel continues its own history, whatever it hit).
+    hist: vec4<u32>,
 };
 
 struct Inst {
     w2o: mat4x4<f32>,
     o2w: mat4x4<f32>,
     color: vec4<f32>, // rgb albedo or emission colour, a = emitted cd/m²
-    info: vec4<u32>,  // BLAS root node, kind (0 matte, 1 metal, 2 emissive, 3 floor, 4 screen), screen index, casts shadows
+    // BLAS root node (software) or first triangle of its mesh in `tris` (hardware), kind (0 matte,
+    // 1 metal, 2 emissive, 3 floor, 4 screen), screen index, casts shadows.
+    info: vec4<u32>,
 };
 
 @group(1) @binding(0) var<uniform> pt: Params;
-@group(1) @binding(1) var<storage, read> nodes: array<Node>;
 // Six vec4 per triangle: three positions, then three normals.
 @group(1) @binding(2) var<storage, read> tris: array<vec4<f32>>;
 @group(1) @binding(3) var<storage, read> insts: array<Inst>;
+// Two histories (this frame and the previous one), two vec4 per pixel: rgb mean + samples, then
+// luminance mean and mean square (the pixel's variance, for the denoiser).
 @group(1) @binding(4) var<storage, read_write> accum: array<vec4<f32>>;
 // Per screen 20 words (model matrix as f32 bits, pixels x, pixels y, offset of its RGBA8 pixels), then the pixels.
 @group(1) @binding(5) var<storage, read> screens: array<u32>;
-// Per pixel, from the first sample: normal and distance of the first surface hit (w = -1: sky,
-// w = -2: a light-emitting face, a lens or a lit LED). The denoiser only mixes pixels of one kind.
-// Guides the denoiser so it never blurs across an edge.
+// Per pixel and history: normal and distance of the first hit: w = t on a surface, -1 for sky,
+// -(2 + t) on a light-emitting face (a lens or a lit LED). Guides the reprojection and the
+// denoiser, which only mixes pixels of one kind and never blurs across an edge.
 @group(1) @binding(6) var<storage, read_write> guide: array<vec4<f32>>;
 
 const NONE: u32 = 0xffffffffu;
 const FAR: f32 = 1e30;
 const MAX_DEPTH: u32 = 5u;
-const RIS_CANDIDATES: u32 = 24u;
-const HAZE_LIGHTS: u32 = 128u;
+const HAZE_PICKS: u32 = 2u;
+// Spot lights weighed per bounce after the first (see `direct`).
+const BOUNCE_LIGHTS: u32 = 32u;
 // Indirect light per sample is clamped here (radiance): kills fireflies at the price of a little bias.
 const INDIRECT_CLAMP: f32 = 3000.0;
 const METAL_ROUGHNESS: f32 = 0.35;
@@ -74,41 +83,6 @@ fn unproject(ndc: vec3<f32>) -> vec3<f32> {
     return p.xyz / p.w;
 }
 
-fn slab(lo: vec3<f32>, hi: vec3<f32>, o: vec3<f32>, inv: vec3<f32>, tmax: f32) -> f32 {
-    let t0 = (lo - o) * inv;
-    let t1 = (hi - o) * inv;
-    let tn = min(t0, t1);
-    let tf = max(t0, t1);
-    let near = max(max(tn.x, tn.y), max(tn.z, 0.0));
-    let far = min(min(tf.x, tf.y), min(tf.z, tmax));
-    return select(FAR, near, near <= far);
-}
-
-fn safe_inv(d: vec3<f32>) -> vec3<f32> {
-    return 1.0 / select(d, vec3<f32>(1e-9), abs(d) < vec3<f32>(1e-9));
-}
-
-// Two-sided Möller-Trumbore. Returns (t, u, v), t < 0 on a miss.
-fn tri_hit(o: vec3<f32>, d: vec3<f32>, tri: u32) -> vec3<f32> {
-    let p0 = tris[tri * 6u].xyz;
-    let e1 = tris[tri * 6u + 1u].xyz - p0;
-    let e2 = tris[tri * 6u + 2u].xyz - p0;
-    let pv = cross(d, e2);
-    let det = dot(e1, pv);
-    if abs(det) < 1e-20 {
-        return vec3<f32>(-1.0);
-    }
-    let inv = 1.0 / det;
-    let tv = o - p0;
-    let u = dot(tv, pv) * inv;
-    let qv = cross(tv, e1);
-    let v = dot(d, qv) * inv;
-    if u < 0.0 || v < 0.0 || u + v > 1.0 {
-        return vec3<f32>(-1.0);
-    }
-    return vec3<f32>(dot(e2, qv) * inv, u, v);
-}
-
 struct Hit {
     t: f32,
     inst: u32,
@@ -116,123 +90,6 @@ struct Hit {
     u: f32,
     v: f32,
 };
-
-// Closest (or, with `any_hit`, any) triangle of one mesh below `hit.t`, ray in the mesh's space.
-fn blas_trace(root: u32, o: vec3<f32>, d: vec3<f32>, hit: ptr<function, Hit>, any_hit: bool) -> bool {
-    let inv = safe_inv(d);
-    var stack: array<u32, 64>;
-    var sp = 0u;
-    var cur = root;
-    if slab(nodes[root].lo, nodes[root].hi, o, inv, (*hit).t) >= 1e29 {
-        return false;
-    }
-    var found = false;
-    loop {
-        let nd = nodes[cur];
-        var next = NONE;
-        if nd.n == 0u {
-            let l = nodes[nd.a];
-            let r = nodes[nd.a + 1u];
-            let tl = slab(l.lo, l.hi, o, inv, (*hit).t);
-            let tr = slab(r.lo, r.hi, o, inv, (*hit).t);
-            if tl <= tr && tl < 1e29 {
-                next = nd.a;
-                if tr < 1e29 && sp < 63u {
-                    stack[sp] = nd.a + 1u;
-                    sp++;
-                }
-            } else if tr < 1e29 {
-                next = nd.a + 1u;
-                if tl < 1e29 && sp < 63u {
-                    stack[sp] = nd.a;
-                    sp++;
-                }
-            }
-        } else {
-            for (var k = 0u; k < nd.n; k++) {
-                let h = tri_hit(o, d, nd.a + k);
-                if h.x > 0.0 && h.x < (*hit).t {
-                    (*hit).t = h.x;
-                    (*hit).tri = nd.a + k;
-                    (*hit).u = h.y;
-                    (*hit).v = h.z;
-                    found = true;
-                    if any_hit {
-                        return true;
-                    }
-                }
-            }
-        }
-        if next == NONE {
-            if sp == 0u {
-                break;
-            }
-            sp--;
-            next = stack[sp];
-        }
-        cur = next;
-    }
-    return found;
-}
-
-fn trace(o: vec3<f32>, d: vec3<f32>, tmax: f32, any_hit: bool) -> Hit {
-    var hit = Hit(tmax, NONE, 0u, 0.0, 0.0);
-    let inv = safe_inv(d);
-    var stack: array<u32, 64>;
-    var sp = 0u;
-    var cur = 0u;
-    if slab(nodes[0].lo, nodes[0].hi, o, inv, hit.t) >= 1e29 {
-        return hit;
-    }
-    loop {
-        let nd = nodes[cur];
-        var next = NONE;
-        if nd.n == 0u {
-            let l = nodes[nd.a];
-            let r = nodes[nd.a + 1u];
-            let tl = slab(l.lo, l.hi, o, inv, hit.t);
-            let tr = slab(r.lo, r.hi, o, inv, hit.t);
-            if tl <= tr && tl < 1e29 {
-                next = nd.a;
-                if tr < 1e29 && sp < 63u {
-                    stack[sp] = nd.a + 1u;
-                    sp++;
-                }
-            } else if tr < 1e29 {
-                next = nd.a + 1u;
-                if tl < 1e29 && sp < 63u {
-                    stack[sp] = nd.a;
-                    sp++;
-                }
-            }
-        } else {
-            for (var k = 0u; k < nd.n; k++) {
-                let i = nd.a + k;
-                let inst = insts[i];
-                if any_hit && inst.info.w == 0u {
-                    continue;
-                }
-                let ol = (inst.w2o * vec4<f32>(o, 1.0)).xyz;
-                let dl = (inst.w2o * vec4<f32>(d, 0.0)).xyz;
-                if blas_trace(inst.info.x, ol, dl, &hit, any_hit) {
-                    hit.inst = i;
-                    if any_hit {
-                        return hit;
-                    }
-                }
-            }
-        }
-        if next == NONE {
-            if sp == 0u {
-                break;
-            }
-            sp--;
-            next = stack[sp];
-        }
-        cur = next;
-    }
-    return hit;
-}
 
 fn occluded(o: vec3<f32>, d: vec3<f32>, tmax: f32) -> bool {
     if tmax <= 0.0 {
@@ -389,45 +246,76 @@ fn sample_emitter(e: u32, p: vec3<f32>, u: vec2<f32>) -> Emit {
     return Emit(li, wi, dist, 0.02);
 }
 
-// Direct light at `s` seen from `v`: candidate emitters are drawn uniformly, one is picked in
-// proportion to its unshadowed contribution (resampled importance sampling) and gets the one shadow ray.
-fn direct(s: Surf, v: vec3<f32>, rng: ptr<function, u32>) -> vec3<f32> {
-    let total = pt.counts.x + pt.counts.z;
+// Direct light at `s` seen from `v`. Every spot light is weighed by a cheap estimate of what it
+// gives here (intensity, cone, distance, cosine; no shadow, gobo or BSDF), plus one random point
+// per LED screen; one emitter is picked in proportion (resampled importance sampling over all of
+// them) and only it gets a shadow ray. A show of hundreds of lights where a handful reach a point
+// then costs one shadow ray instead of a lottery of mostly dark candidates. Bounce light, which
+// is dim and averaged anyway, weighs only `budget` spot lights: an evenly spread random subset,
+// each standing for n / budget of them.
+fn direct(s: Surf, v: vec3<f32>, rng: ptr<function, u32>, budget: u32) -> vec3<f32> {
+    let nl_ = pt.counts.x;
+    let total = nl_ + pt.counts.z;
     if total == 0u {
         return vec3<f32>(0.0);
     }
-    let m = min(RIS_CANDIDATES, total);
     var sum_w = 0.0;
+    var sel = NONE;
     var sel_w = 0.0;
-    var sel: Emit;
-    var sel_f = vec3<f32>(0.0);
-    for (var c = 0u; c < m; c++) {
-        let e = min(u32(rand(rng) * f32(total)), total - 1u);
-        let em = sample_emitter(e, s.p, vec2<f32>(rand(rng), rand(rng)));
-        let nl = dot(s.n, em.wi);
-        if nl <= 0.0 || dot(em.li, vec3<f32>(1.0)) <= 0.0 {
+    var sel_u = vec2<f32>(0.0);
+    let visits = min(nl_, budget);
+    let scale = f32(nl_) / f32(max(visits, 1u));
+    let start = u32(rand(rng) * f32(nl_));
+    for (var j = 0u; j < visits; j++) {
+        // Stride through the lights from a random start: every light equally likely.
+        let e = (start + u32(f32(j) * scale)) % nl_;
+        let light = lights[e];
+        let tl = light.pos.xyz - s.p;
+        let d2 = max(dot(tl, tl), 1e-4);
+        let wi = tl * inverseSqrt(d2);
+        let cos_a = dot(-wi, light.dir.xyz);
+        let nl = dot(s.n, wi);
+        if cos_a < light.dir.w || nl <= 0.0 {
             continue;
         }
-        let f = em.li * bsdf(s, v, em.wi) * nl;
-        let w = f.x + f.y + f.z;
+        let w = luma(light.color.rgb) * profile(light, cos_a) * nl / d2 * scale;
         if !(w > 0.0 && w < FAR) {
             continue;
         }
         sum_w += w;
         if rand(rng) * sum_w < w {
-            sel = em;
-            sel_f = f;
-            sel_w = w;
+            sel = e;
+            sel_w = w / scale; // the target itself: the resampling weight also held 1 / P(visited)
         }
     }
-    if sel_w <= 0.0 {
+    for (var k = 0u; k < pt.counts.z; k++) {
+        let u = vec2<f32>(rand(rng), rand(rng));
+        let em = sample_emitter(nl_ + k, s.p, u);
+        let nl = dot(s.n, em.wi);
+        let w = luma(em.li) * max(nl, 0.0);
+        if !(w > 0.0 && w < FAR) {
+            continue;
+        }
+        sum_w += w;
+        if rand(rng) * sum_w < w {
+            sel = nl_ + k;
+            sel_w = w;
+            sel_u = u;
+        }
+    }
+    if sel == NONE {
+        return vec3<f32>(0.0);
+    }
+    let em = sample_emitter(sel, s.p, sel_u);
+    let nl = dot(s.n, em.wi);
+    if nl <= 0.0 {
         return vec3<f32>(0.0);
     }
     let eps = 0.003 + 1e-5 * length(s.p - pt.eye.xyz);
-    if occluded(s.p + s.ng * eps, sel.wi, sel.dist - sel.margin) {
+    if occluded(s.p + s.ng * eps, em.wi, em.dist - em.margin) {
         return vec3<f32>(0.0);
     }
-    return sel_f * (sum_w / sel_w) * (f32(total) / f32(m));
+    return em.li * bsdf(s, v, em.wi) * nl * (sum_w / sel_w);
 }
 
 fn henyey_greenstein(cos_t: f32, k: f32) -> f32 {
@@ -435,8 +323,10 @@ fn henyey_greenstein(cos_t: f32, k: f32) -> f32 {
     return (1.0 - k * k) / (4.0 * PI * d * sqrt(d));
 }
 
-// Single scattering along the camera ray [0, tmax]: a few beam lights per sample, the point on the
-// ray chosen by equiangular sampling inside the light's cone (same cone test as volume.wgsl).
+// Single scattering along the camera ray [0, tmax]. Every beam light the ray crosses gets one
+// point inside its cone (equiangular sampling, which follows the 1/d² around the lens) and its
+// unshadowed in-scattering there; HAZE_PICKS of them are picked in proportion and only those trace
+// a shadow ray. Same cone test as volume.wgsl.
 fn haze(o: vec3<f32>, d: vec3<f32>, tmax: f32, rng: ptr<function, u32>) -> vec3<f32> {
     let sig = pt.atmos.x;
     let n = pt.counts.y;
@@ -444,12 +334,14 @@ fn haze(o: vec3<f32>, d: vec3<f32>, tmax: f32, rng: ptr<function, u32>) -> vec3<
         return vec3<f32>(0.0);
     }
     let view_k = select(1.0, 0.0, pt.eye.w > 0.5);
-    let all = n <= HAZE_LIGHTS;
-    let k = select(HAZE_LIGHTS, n, all);
-    let weight = select(f32(n) / f32(HAZE_LIGHTS), 1.0, all);
-    var acc = vec3<f32>(0.0);
-    for (var c = 0u; c < k; c++) {
-        let i = select(min(u32(rand(rng) * f32(n)), n - 1u), c, all);
+    var sum_w = 0.0;
+    var pick: array<vec4<f32>, HAZE_PICKS>; // point on the ray (xyz) and its light (w)
+    var pick_f: array<vec3<f32>, HAZE_PICKS>;
+    var pick_w: array<f32, HAZE_PICKS>;
+    for (var j = 0u; j < HAZE_PICKS; j++) {
+        pick_w[j] = 0.0;
+    }
+    for (var i = 0u; i < n; i++) {
         let light = lights[i];
         let p = light.pos.xyz;
         let a = light.dir.xyz;
@@ -471,9 +363,9 @@ fn haze(o: vec3<f32>, d: vec3<f32>, tmax: f32, rng: ptr<function, u32>) -> vec3<
                 t1 = 1e9;
             }
         } else {
-            let s = sqrt(disc);
-            let r0 = (-qb - s) / (2.0 * qa);
-            let r1 = (-qb + s) / (2.0 * qa);
+            let sq = sqrt(disc);
+            let r0 = (-qb - sq) / (2.0 * qa);
+            let r1 = (-qb + sq) / (2.0 * qa);
             let lo = min(r0, r1);
             let hi = max(r0, r1);
             if qa < 0.0 {
@@ -495,7 +387,6 @@ fn haze(o: vec3<f32>, d: vec3<f32>, tmax: f32, rng: ptr<function, u32>) -> vec3<
         if t1 <= t0 {
             continue;
         }
-        // Equiangular sampling around the ray's closest point to the lens, which follows 1/d².
         let h = max(length(o + d * tc - p), 0.1);
         let th0 = atan((t0 - tc) / h);
         let th1 = atan((t1 - tc) / h);
@@ -503,22 +394,44 @@ fn haze(o: vec3<f32>, d: vec3<f32>, tmax: f32, rng: ptr<function, u32>) -> vec3<
         let t = tc + h * tan(th);
         let pdf = h / ((th1 - th0) * (h * h + (t - tc) * (t - tc)));
         let x = o + d * t;
-        let v = x - p;
-        let dist2 = max(dot(v, v), 0.01);
+        let lv = x - p;
+        let dist2 = max(dot(lv, lv), 0.01);
         let dist = sqrt(dist2);
-        let l = v / dist;
+        let l = lv / dist;
         let cos_a = dot(l, a);
         if cos_a < light.dir.w {
             continue;
         }
         let inten = profile(light, cos_a) * gobo_mask(light, l);
-        if inten <= 0.0 || occluded(x, -l, dist - 0.3) {
+        let scatter = sig * pt.atmos.z * henyey_greenstein(dot(l, -d), pt.atmos.y);
+        let f = light.color.rgb * (inten / dist2 * scatter * exp(-sig * (view_k * t + dist)) / pdf);
+        let w = luma(f);
+        if !(w > 0.0 && w < FAR) {
             continue;
         }
-        let scatter = sig * pt.atmos.z * henyey_greenstein(dot(l, -d), pt.atmos.y);
-        acc += light.color.rgb * (inten / dist2 * scatter * exp(-sig * (view_k * t + dist)) / pdf * weight);
+        sum_w += w;
+        // Independent reservoirs over the same stream: HAZE_PICKS shadow rays, averaged.
+        for (var j = 0u; j < HAZE_PICKS; j++) {
+            if rand(rng) * sum_w < w {
+                pick[j] = vec4<f32>(x, f32(i));
+                pick_f[j] = f;
+                pick_w[j] = w;
+            }
+        }
     }
-    return acc;
+    var acc = vec3<f32>(0.0);
+    for (var j = 0u; j < HAZE_PICKS; j++) {
+        if pick_w[j] <= 0.0 {
+            continue;
+        }
+        let lp = lights[u32(pick[j].w)].pos.xyz;
+        let lv = pick[j].xyz - lp;
+        let dist = length(lv);
+        if !occluded(pick[j].xyz, -lv / dist, dist - 0.3) {
+            acc += pick_f[j] * (sum_w / pick_w[j]);
+        }
+    }
+    return acc / f32(HAZE_PICKS);
 }
 
 fn luma(c: vec3<f32>) -> f32 {
@@ -541,7 +454,7 @@ fn path(o0: vec3<f32>, d0: vec3<f32>, rng: ptr<function, u32>, first: ptr<functi
         }
         let s = surface(o, d, hit);
         if depth == 0u {
-            *first = vec4<f32>(s.n, select(hit.t, -2.0, luma(s.emit) > 0.0));
+            *first = vec4<f32>(s.n, select(hit.t, -2.0 - hit.t, luma(s.emit) > 0.0));
             tprim = min(tprim, hit.t);
             fog = select(exp(-pt.atmos.x * hit.t), 1.0, pt.eye.w > 0.5);
         }
@@ -556,7 +469,7 @@ fn path(o0: vec3<f32>, d0: vec3<f32>, rng: ptr<function, u32>, first: ptr<functi
             break;
         }
         let v = -d;
-        add += direct(s, v, rng);
+        add += direct(s, v, rng, select(BOUNCE_LIGHTS, 0xffffffffu, depth == 0u));
         if depth == 0u {
             rad += thr * add;
         } else {
@@ -602,54 +515,117 @@ fn path(o0: vec3<f32>, d0: vec3<f32>, rng: ptr<function, u32>, first: ptr<functi
     return rad * fog + haze(o0, d0, tprim, rng);
 }
 
+// 0 surface, 1 sky, 2 light-emitting face.
+fn kind(w: f32) -> i32 {
+    return select(select(1, 2, w < -1.5), 0, w >= 0.0);
+}
+
+// Distance along the ray of a guide's first hit (sky: far away).
+fn hit_t(w: f32) -> f32 {
+    return select(select(1e4, -w - 2.0, w < -1.5), w, w >= 0.0);
+}
+
 @compute @workgroup_size(8, 8)
 fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     if gid.x >= pt.size.x || gid.y >= pt.size.y {
         return;
     }
     let idx = gid.y * pt.size.x + gid.x;
-    var sum = vec3<f32>(0.0);
-    var sum2 = 0.0;
-    var first = vec4<f32>(0.0, 0.0, 0.0, -1.0);
-    for (var s = 0u; s < pt.size.w; s++) {
-        var rng = pcg(idx ^ pcg((pt.size.z + s) * 2654435761u + 1u));
-        var jitter = vec2<f32>(rand(&rng), rand(&rng));
-        if pt.size.z + s == 0u {
-            jitter = vec2<f32>(0.5); // the guide's sample: the pixel centre, not a random corner
-        }
-        let px = (vec2<f32>(gid.xy) + jitter) / vec2<f32>(f32(pt.size.x), f32(pt.size.y));
-        let ndc = vec2<f32>(px.x * 2.0 - 1.0, 1.0 - px.y * 2.0);
-        let near = unproject(vec3<f32>(ndc, 0.0));
-        let far = unproject(vec3<f32>(ndc, 1.0));
-        // Perspective rays start at the eye; orthographic ones on the near plane.
-        let o = select(pt.eye.xyz, near, pt.eye.w > 0.5);
-        var f: vec4<f32>;
-        let c = path(o, normalize(far - o), &rng, &f);
-        if s == 0u {
-            first = f;
-        }
-        // A NaN or infinite sample would poison the pixel for good.
-        if c.x >= 0.0 && c.y >= 0.0 && c.z >= 0.0 && c.x < FAR && c.y < FAR && c.z < FAR {
-            sum += c;
-            let l = min(luma(c), 1e4); // a lens squared stays far from f32 overflow over 1000s of samples
-            sum2 += l * l;
+    let npix = pt.size.x * pt.size.y;
+    var rng = pcg(idx ^ pcg(pt.size.z * 2654435761u + 1u));
+    // Anti-aliasing jitter while still; the pixel centre while moving, so the first hit found
+    // again in the previous frame is the same surface and not a random neighbour of it.
+    var jitter = vec2<f32>(rand(&rng), rand(&rng));
+    if pt.hist.w == 0u {
+        jitter = vec2<f32>(0.5);
+    }
+    let px = (vec2<f32>(gid.xy) + jitter) / vec2<f32>(f32(pt.size.x), f32(pt.size.y));
+    let ndc = vec2<f32>(px.x * 2.0 - 1.0, 1.0 - px.y * 2.0);
+    let near = unproject(vec3<f32>(ndc, 0.0));
+    let far = unproject(vec3<f32>(ndc, 1.0));
+    // Perspective rays start at the eye; orthographic ones on the near plane.
+    let o = select(pt.eye.xyz, near, pt.eye.w > 0.5);
+    let dir = normalize(far - o);
+    var g: vec4<f32>;
+    var c = path(o, dir, &rng, &g);
+    // A NaN or infinite sample would poison the pixel for good.
+    if !(c.x >= 0.0 && c.y >= 0.0 && c.z >= 0.0 && c.x < FAR && c.y < FAR && c.z < FAR) {
+        c = vec3<f32>(0.0);
+    }
+    let l = min(luma(c), 1e4); // a lens squared stays far from f32 overflow
+
+    // Where this first hit was in the previous frame, and whether that pixel saw the same surface.
+    let cur = pt.hist.x;
+    let prev = 1u - cur;
+    var len = 0.0;
+    var h0 = vec4<f32>(0.0);
+    var m0 = vec4<f32>(0.0);
+    if pt.hist.y == 0u && pt.hist.w == 1u {
+        let pi = prev * npix + idx;
+        h0 = accum[pi * 2u];
+        m0 = accum[pi * 2u + 1u];
+        len = h0.w;
+    } else if pt.hist.y == 0u {
+        let x = o + dir * hit_t(g.w);
+        let clip = pt.prev_view_proj * vec4<f32>(x, 1.0);
+        if clip.w > 1e-6 || pt.eye.w > 0.5 {
+            let q = clip.xy / clip.w;
+            let pp = vec2<i32>(floor(vec2<f32>(q.x * 0.5 + 0.5, 0.5 - q.y * 0.5) * vec2<f32>(pt.size.xy)));
+            let expect = select(distance(pt.prev_eye.xyz, x), hit_t(g.w), pt.eye.w > 0.5);
+            // The landing pixel or, at an edge, the neighbour that saw the same surface closest
+            // to where this hit should be (its own sample was jittered elsewhere in it).
+            var best = 1e30;
+            for (var dy = -1; dy <= 1; dy++) {
+                for (var dx = -1; dx <= 1; dx++) {
+                    let c2 = pp + vec2<i32>(dx, dy);
+                    if any(c2 < vec2<i32>(0)) || any(c2 >= vec2<i32>(pt.size.xy)) {
+                        continue;
+                    }
+                    let pi = prev * npix + u32(c2.y) * pt.size.x + u32(c2.x);
+                    let pg = guide[pi];
+                    if kind(pg.w) != kind(g.w) {
+                        continue;
+                    }
+                    var err = f32(dx * dx + dy * dy) * 1e-3;
+                    if kind(g.w) != 1 {
+                        let de = abs(hit_t(pg.w) - expect);
+                        if dot(pg.xyz, g.xyz) < 0.8 || de > 0.03 * expect + 0.05 {
+                            continue;
+                        }
+                        err += de / expect;
+                    }
+                    if err < best {
+                        best = err;
+                        h0 = accum[pi * 2u];
+                        m0 = accum[pi * 2u + 1u];
+                        len = h0.w;
+                    }
+                }
+            }
         }
     }
-    let restart = pt.size.z == 0u;
-    if restart {
-        guide[idx] = first;
-    }
-    // xyz = sum of samples, w = sum of squared luminance (the per-pixel variance for the denoiser).
-    let prev = select(accum[idx], vec4<f32>(0.0), restart);
-    accum[idx] = prev + vec4<f32>(sum, sum2);
+    len = min(len + 1.0, f32(pt.hist.z));
+    let a = 1.0 / len;
+    let i = cur * npix + idx;
+    accum[i * 2u] = vec4<f32>(mix(h0.xyz, c, a), len);
+    accum[i * 2u + 1u] = vec4<f32>(mix(m0.x, l, a), mix(m0.y, l * l, a), 0.0, 0.0);
+    guide[i] = g;
 }
 
-// Mean and variance of the mean's luminance at pixel `i` after `n` samples.
-fn pixel(i: u32, n: f32) -> vec4<f32> {
-    let a = accum[i];
-    let m = a.xyz / n;
-    let l = luma(m);
-    return vec4<f32>(m, max(a.w / n - l * l, 0.0) / n);
+// History mean and the variance of that mean's luminance at pixel `i` of this frame.
+fn pixel(i: u32) -> vec4<f32> {
+    let j = pt.hist.x * pt.size.x * pt.size.y + i;
+    let h = accum[j * 2u];
+    let m = accum[j * 2u + 1u];
+    return vec4<f32>(h.xyz, max(m.y - m.x * m.x, 0.0) / max(h.w, 1.0));
+}
+
+fn samples_at(i: u32) -> f32 {
+    return accum[(pt.hist.x * pt.size.x * pt.size.y + i) * 2u].w;
+}
+
+fn guide_at(i: u32) -> vec4<f32> {
+    return guide[pt.hist.x * pt.size.x * pt.size.y + i];
 }
 
 // Display-like compression: colours are compared as the tone map will show them, so a lens a
@@ -659,89 +635,120 @@ fn squash(c: vec3<f32>) -> vec3<f32> {
     return c * e / (1.0 + luma(c) * e);
 }
 
-// 0 surface, 1 sky, 2 light-emitting face.
-fn kind(w: f32) -> i32 {
-    return select(select(1, 2, w < -1.5), 0, w >= 0.0);
-}
+// Denoiser: an edge-avoiding à-trous wavelet filter (SVGF-style), ATROUS_PASSES passes of a 5×5
+// B-spline kernel with holes 1, 2, 4, 8, 16 px wide, so the last pass reaches ~60 px (the blotchy,
+// low-frequency noise of haze and bounce light). A neighbour counts by how alike its first hit is
+// (kind, normal, depth) and by how far its colour is from this pixel's, measured against the
+// pixel's own remaining noise: where the history is long the noise is small and the filter only
+// touches what is still grain. Colours are averaged as they are (an average of light keeps its
+// energy), with the variance carried through each pass. Light-emitting faces (lit LEDs) are filtered only among themselves,
+// by colour alone; the resolve keeps the brightest ones (lenses) exactly as traced.
+struct Atrous {
+    step: u32, // hole size in pixels
+    src: u32,  // 0 = this frame's history, 1/2 = filt buffer half
+    dst: u32,  // 1/2 = filt buffer half
+    pad: u32,
+};
+@group(2) @binding(0) var<uniform> at: Atrous;
+@group(2) @binding(1) var<storage, read_write> filt: array<vec4<f32>>;
 
-fn unsquash(s: vec3<f32>) -> vec3<f32> {
-    let e = bitcast<f32>(pt.denoise.y);
-    return s / (e * max(1.0 - luma(s), 1e-3));
-}
-
-@fragment
-fn fs_resolve(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
-    let p = vec2<i32>(frag.xy);
-    let size = vec2<i32>(pt.size.xy);
-    let idx = u32(p.y) * pt.size.x + u32(p.x);
-    let n = f32(max(pt.counts.w, 1u));
-    let c0 = pixel(idx, n);
-    let g0 = guide[idx];
-    if pt.denoise.x == 0u {
-        return vec4<f32>(c0.xyz, 1.0);
+// Colour and the variance of its luminance at pixel `i`, from `src`.
+fn filt_in(src: u32, i: u32) -> vec4<f32> {
+    if src == 0u {
+        return pixel(i);
     }
-    // Edge-aware filter: neighbours count by distance, by how alike their first surface is
-    // (normal, depth), and by how much their colour differs compared to the noise around this
-    // pixel. As samples add up the noise shrinks, the colour test tightens and the filter fades.
-    // Noise: the variance of the mean over 3×3 (one pixel's own estimate is itself noisy), and
-    // fading out by 16 samples, at least the spread of the 3×3 colours. All in the squashed
-    // domain, and only over neighbours of the same kind (surface, sky, emitter).
-    let e = bitcast<f32>(pt.denoise.y);
-    let s0 = squash(c0.xyz);
-    var var_sum = 0.0;
-    var spread = 0.0;
-    var local = vec3<f32>(0.0);
-    var count = 0.0;
+    return filt[(src - 1u) * pt.size.x * pt.size.y + i];
+}
+
+@compute @workgroup_size(8, 8)
+fn cs_atrous(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if gid.x >= pt.size.x || gid.y >= pt.size.y {
+        return;
+    }
+    let size = vec2<i32>(pt.size.xy);
+    let p = vec2<i32>(gid.xy);
+    let idx = gid.y * pt.size.x + gid.x;
+    let c0 = filt_in(at.src, idx);
+    let g0 = guide_at(idx);
+    let out = (at.dst - 1u) * pt.size.x * pt.size.y + idx;
+    // The pixel's noise, from the variance blurred over 3×3 (one pixel's estimate is itself noisy).
+    // Under 8 samples that estimate is unreliable (one sample has none at all): the first pass also
+    // takes the spread of the 3×3 luminances, fading out as the history grows.
+    var v = 0.0;
+    var m1 = 0.0;
+    var m2 = 0.0;
+    var cnt = 0.0;
     for (var y = -1; y <= 1; y++) {
         for (var x = -1; x <= 1; x++) {
             let q = clamp(p + vec2<i32>(x, y), vec2<i32>(0), size - 1);
             let i = u32(q.y) * pt.size.x + u32(q.x);
-            let gq = guide[i];
-            if kind(gq.w) != kind(g0.w) {
-                continue;
+            let cq = filt_in(at.src, i);
+            v += cq.w * select(0.0625, 0.125, x == 0 || y == 0) * select(1.0, 2.0, x == 0 && y == 0);
+            if kind(guide_at(i).w) == kind(g0.w) {
+                let l = luma(cq.xyz);
+                m1 += l;
+                m2 += l * l;
+                cnt += 1.0;
             }
-            let cq = pixel(i, n);
-            // d(squash)/d(luminance) turns the luminance variance into the squashed one.
-            let k = e / ((1.0 + luma(cq.xyz) * e) * (1.0 + luma(cq.xyz) * e));
-            var_sum += cq.w * k * k;
-            local += squash(cq.xyz);
-            let d = luma(squash(cq.xyz)) - luma(s0);
-            spread += d * d;
-            count += 1.0;
         }
     }
-    local /= count; // the centre always counts
-    let early = clamp((16.0 - n) / 12.0, 0.0, 1.0);
-    let noise = max(var_sum / count, early * spread / max(count - 1.0, 1.0));
-    let sigma = 4.0 * sqrt(noise) + 1e-3;
-    // Blended squashed, as the eye will see it: one firefly cannot brighten its whole window.
-    var sum = s0;
-    var wsum = 1.0;
-    for (var y = -3; y <= 3; y++) {
-        for (var x = -3; x <= 3; x++) {
-            if x == 0 && y == 0 {
+    let n = samples_at(idx);
+    if at.src == 0u && n < 8.0 {
+        let spread = max(m2 / cnt - (m1 / cnt) * (m1 / cnt), 0.0);
+        v = max(v, spread * (8.0 - n) / 8.0);
+    }
+    let sigma_l = 3.0 * sqrt(v) + 1e-4;
+    // Neighbours are compared with the 3×3 mean, not this pixel's own noisy value: otherwise a
+    // dark pixel would keep only dark neighbours and the sparse bright samples of bounce light
+    // would be averaged away, darkening the picture.
+    let ref_l = m1 / cnt;
+    let t0 = hit_t(g0.w);
+    let h = array<f32, 3>(0.375, 0.25, 0.0625);
+    var sum = vec4<f32>(0.0);
+    var wsum = 0.0;
+    for (var y = -2; y <= 2; y++) {
+        for (var x = -2; x <= 2; x++) {
+            let q = p + vec2<i32>(x, y) * i32(at.step);
+            if any(q < vec2<i32>(0)) || any(q >= size) {
                 continue;
             }
-            let q = clamp(p + vec2<i32>(x, y), vec2<i32>(0), size - 1);
             let i = u32(q.y) * pt.size.x + u32(q.x);
-            let gq = guide[i];
+            let gq = guide_at(i);
             if kind(gq.w) != kind(g0.w) {
-                continue; // a lens next to a wall, sky next to a surface
+                continue;
             }
-            var w = exp(-f32(x * x + y * y) / 8.0);
-            if g0.w >= 0.0 {
-                w *= pow(max(dot(g0.xyz, gq.xyz), 0.0), 32.0);
-                w *= exp(-abs(g0.w - gq.w) / (0.02 * g0.w * f32(abs(x) + abs(y)) + 0.05));
+            let cq = filt_in(at.src, i);
+            var w = h[abs(x)] * h[abs(y)];
+            if kind(g0.w) == 0 {
+                let dist = length(vec2<f32>(vec2<i32>(x, y))) * f32(at.step);
+                w *= pow(max(dot(g0.xyz, gq.xyz), 0.0), 64.0);
+                w *= exp(-abs(t0 - hit_t(gq.w)) / (0.01 * t0 * dist + 0.02));
             }
-            let sq = squash(pixel(i, n).xyz);
-            // Against the 3×3 mean, not the pixel itself: a pixel's own noise would otherwise pick
-            // neighbours like it (dark ones for a dark pixel) and the sparse bright samples of
-            // bounce light would be lost, darkening the picture until it converges.
-            let diff = abs(sq - local);
-            w *= exp(-max(diff.x, max(diff.y, diff.z)) / sigma);
-            sum += sq * w;
+            w *= exp(-abs(luma(cq.xyz) - ref_l) / sigma_l);
+            sum += vec4<f32>(cq.xyz * w, cq.w * w * w);
             wsum += w;
         }
     }
-    return vec4<f32>(unsquash(sum / wsum), 1.0);
+    if wsum < 1e-6 {
+        filt[out] = c0; // nothing alike around (a lone firefly far from its neighbours)
+        return;
+    }
+    filt[out] = vec4<f32>(sum.xyz / wsum, sum.w / (wsum * wsum));
+}
+
+@fragment
+fn fs_resolve(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
+    let idx = u32(frag.y) * pt.size.x + u32(frag.x);
+    let raw = pixel(idx).xyz;
+    if pt.denoise.x == 0u {
+        return vec4<f32>(raw, 1.0);
+    }
+    // denoise.z: the filt half the last à-trous pass wrote.
+    let f = filt[(pt.denoise.z - 1u) * pt.size.x * pt.size.y + idx].xyz;
+    // Lenses keep their exact HDR value (the bloom spreads it); past ~90 % of white a filtered
+    // value would only blur their shape.
+    if kind(guide_at(idx).w) == 2 && luma(squash(f)) > 0.9 {
+        return vec4<f32>(raw, 1.0);
+    }
+    return vec4<f32>(f, 1.0);
 }

@@ -714,6 +714,11 @@ pub struct Renderer {
     build_stamp: u64,
     /// `instances` differs from what `instance_buf` holds.
     instances_dirty: bool,
+    /// Frames this renderer drew: paces the deferred shadow maps and the TAA jitter whatever rate
+    /// the caller draws at (\`RenderOptions::frame\` is the caller's clock).
+    drawn_frames: u32,
+    /// Light count of the last frame: a change renumbers the lights, so no deferred map is reused.
+    last_light_count: usize,
     /// Visible objects, in order, and the slot of each, as of the last full layout of `instances`.
     layout: Vec<ObjectId>,
     slots: std::collections::HashMap<ObjectId, Slot>,
@@ -741,6 +746,25 @@ pub struct Renderer {
     wire_pipelines: Option<(wgpu::RenderPipeline, wgpu::RenderPipeline)>,
     ss: screen_space::ScreenSpace,
     path: Option<pathtrace::PathState>,
+    /// Path trace with the GPU's ray tracing hardware when the device has ray queries (tests turn
+    /// it off to check the software traversal against it).
+    pub(crate) path_hardware: bool,
+}
+
+/// Device features, limits and opt-ins the renderer uses where the adapter has them: line fill
+/// for Wireframe, timestamps for benchmarks, ray queries for hardware path tracing.
+pub fn device_wishes(adapter: &wgpu::Adapter) -> (wgpu::Features, wgpu::Limits, wgpu::ExperimentalFeatures) {
+    let wanted = wgpu::Features::POLYGON_MODE_LINE | wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::EXPERIMENTAL_RAY_QUERY;
+    let features = adapter.features() & wanted;
+    let mut limits = wgpu::Limits { max_texture_dimension_2d: 8192, ..wgpu::Limits::default() };
+    let mut experimental = wgpu::ExperimentalFeatures::disabled();
+    if features.contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY) {
+        limits = limits.using_acceleration_structure_values(adapter.limits());
+        // SAFETY: wgpu marks ray queries experimental; they are only used by the path tracer, which
+        // keeps its software traversal for devices without them.
+        experimental = unsafe { wgpu::ExperimentalFeatures::enabled() };
+    }
+    (features, limits, experimental)
 }
 
 impl Renderer {
@@ -752,10 +776,12 @@ impl Renderer {
             ..Default::default()
         }))
         .map_err(|e| format!("no GPU adapter available: {e}"))?;
+        let (required_features, required_limits, experimental_features) = device_wishes(&adapter);
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("gnom3d-headless"),
-            // Pass timing for benchmarks, where the adapter has it.
-            required_features: adapter.features() & (wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::POLYGON_MODE_LINE),
+            required_features,
+            required_limits,
+            experimental_features,
             ..Default::default()
         }))
         .map_err(|e| format!("cannot open GPU device: {e}"))?;
@@ -1399,6 +1425,8 @@ impl Renderer {
             obj_cache: Default::default(),
             build_stamp: 0,
             instances_dirty: true,
+            drawn_frames: 0,
+            last_light_count: 0,
             layout: Vec::new(),
             slots: Default::default(),
             proxy_range: 0..0,
@@ -1409,6 +1437,8 @@ impl Renderer {
             beam_lights: 0,
             adapter_info: None,
             path: None,
+            // GNOM3D_SOFTWARE_RT=1 forces the software traversal (a driver with broken ray queries).
+            path_hardware: std::env::var_os("GNOM3D_SOFTWARE_RT").is_none(),
         }
     }
 
@@ -2377,6 +2407,11 @@ impl Renderer {
         let mut shadow_info = vec![ShadowInfo::default(); self.lights.len()];
         let mut jobs: Vec<(usize, usize)> = Vec::new(); // (light, tile)
         let mut deferred = 0; // maps kept from an earlier frame (DEFERRED_TIER)
+        let turn = self.drawn_frames;
+        self.drawn_frames = self.drawn_frames.wrapping_add(1);
+        // Moved geometry or renumbered lights: every map must be drawn again now.
+        let fresh = self.instances_dirty || self.lights.len() != self.last_light_count;
+        self.last_light_count = self.lights.len();
         if !work {
             if self.shadows.quality != Some(opts.quality) {
                 self.shadows = Self::shadow_atlas(&self.device, Some(opts.quality));
@@ -2390,7 +2425,8 @@ impl Renderer {
                 let Some(t) = *t else { continue };
                 let slot = &mut self.shadows.slots[t];
                 if slot.tier >= DEFERRED_TIER
-                    && !(t as u32 + opts.frame).is_multiple_of(DEFERRED_TURNS)
+                    && !fresh
+                    && !(t as u32 + turn).is_multiple_of(DEFERRED_TURNS)
                     && let Some((_, info)) = slot.drawn.filter(|d| d.0 == i as u32)
                 {
                     shadow_info[i] = info;
@@ -2448,10 +2484,11 @@ impl Renderer {
             hasher.write(bytemuck::cast_slice(&self.lights));
             hasher.finish()
         };
-        self.taa.settle = if vp == self.taa.prev_vp && lights_hash == self.taa.lights_hash { self.taa.settle + 1 } else { 0 };
+        // Moved geometry restarts the settling too, so the window keeps drawing until TAA is clean.
+        self.taa.settle = if !fresh && vp == self.taa.prev_vp && lights_hash == self.taa.lights_hash { self.taa.settle + 1 } else { 0 };
         let weight = if self.taa.age == 0 { 0.0 } else { (1.0 / (self.taa.age + 1) as f32).max(0.1) };
         let jitter = if taa_on {
-            let i = opts.frame % 8 + 1;
+            let i = turn % 8 + 1;
             Vec3::new((halton(i, 2) - 0.5) * 2.0 / w as f32, (halton(i, 3) - 0.5) * 2.0 / h as f32, 0.0)
         } else {
             Vec3::ZERO
@@ -2906,6 +2943,8 @@ impl Renderer {
         // A still has no previous frame: restart the history and let TAA accumulate jitters,
         // and meter its exposure from scratch.
         self.taa.exposure_valid = false;
+        self.drawn_frames = opts.frame;
+        self.last_light_count = usize::MAX; // no deferred shadow map from before the still
         if opts.taa && opts.mode == RenderMode::Realistic {
             self.taa.age = 0;
             for i in 0..TAA_STILL_FRAMES - 1 {

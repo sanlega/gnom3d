@@ -1,7 +1,9 @@
-//! `RenderMode::PathTraced`: a progressive path tracer on a wgpu compute shader (no hardware ray
-//! tracing). The scene the raster passes would draw (`Renderer::build`) becomes a two-level BVH:
-//! one BLAS per distinct mesh, one TLAS over every instance, rebuilt only when the geometry
-//! changes. Each `render` call adds samples per pixel to an accumulation buffer, which restarts
+//! `RenderMode::PathTraced`: a path tracer on a wgpu compute shader. The scene the raster passes
+//! would draw (`Renderer::build`) becomes two levels: one BLAS per distinct mesh, one TLAS over
+//! every instance, rebuilt only when the geometry changes. On a device with ray queries
+//! (`wgpu::Features::EXPERIMENTAL_RAY_QUERY`: RTX-class GPUs on Vulkan) they are hardware
+//! acceleration structures traversed by the RT cores; elsewhere a BVH built on the CPU and walked
+//! in the shader. Each `render` call adds samples per pixel to an accumulation buffer, which restarts
 //! whenever the camera, the scene, the lights or the options change, and goes out through the
 //! normal bloom + tone map. See `shaders/pathtrace.wgsl` for the light transport.
 
@@ -26,9 +28,21 @@ struct PtParams {
     counts: [u32; 4],
     atmos: [f32; 4],
     misc: [f32; 4],
-    /// x = denoise the resolve.
+    /// x = denoise the resolve, y = exposure bits.
     denoise: [u32; 4],
+    prev_view_proj: [[f32; 4]; 4],
+    prev_eye: [f32; 4],
+    /// History written by this dispatch, drop every history, longest history.
+    hist: [u32; 4],
 }
+
+/// Longest history (samples) a pixel keeps while the camera moves: long enough to look clean,
+/// short enough that what the reprojection gets wrong (reflections, haze seen from a new angle)
+/// fades in a fraction of a second.
+const MOVING_HISTORY: u32 = 24;
+/// À-trous denoiser passes (holes 1, 2, 4, … px) and the uniform stride between their parameters.
+const ATROUS_PASSES: u32 = 5;
+const ATROUS_STRIDE: u64 = 256;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -55,8 +69,21 @@ struct Screen<'a> {
     pixels: Option<&'a [u8]>,
 }
 
+/// Hardware acceleration structures: a BLAS per mesh (with its vertex buffer) and the TLAS.
+struct HwScene {
+    blas: HashMap<String, (wgpu::Blas, wgpu::Buffer)>,
+    tlas: Option<wgpu::Tlas>,
+}
+
 pub(crate) struct PathState {
+    /// Some: rays are traced by the GPU's ray tracing hardware.
+    hw: Option<HwScene>,
     pipeline: wgpu::ComputePipeline,
+    atrous_pipeline: wgpu::ComputePipeline,
+    atrous_params: wgpu::Buffer,
+    layout2: wgpu::BindGroupLayout,
+    /// Two halves of the denoiser's ping-pong: squashed colour + variance per pixel.
+    filt: wgpu::Buffer,
     resolve_pipeline: wgpu::RenderPipeline,
     layout0: wgpu::BindGroupLayout,
     layout1: wgpu::BindGroupLayout,
@@ -73,9 +100,16 @@ pub(crate) struct PathState {
     blas: HashMap<String, Blas>,
     geometry: u64,
     screen_hash: u64,
-    /// Everything that restarts the accumulation.
+    /// Everything but the camera that restarts the accumulation.
     key: u64,
+    /// Samples since the accumulation restarted or the camera last moved.
     samples: u32,
+    /// Dispatches ever: the random seed, so a restart does not repeat the same noise.
+    frame: u32,
+    /// History written last (0/1), and the camera that frame saw.
+    cur: u32,
+    prev_vp: Mat4,
+    prev_eye: Vec3,
     size: (u32, u32),
     triangles: u64,
 }
@@ -171,8 +205,18 @@ fn screen_words(screens: &[Screen]) -> Vec<u32> {
 }
 
 impl PathState {
-    fn new(device: &wgpu::Device) -> Self {
-        let source = format!("{}\n{}", include_str!("../../../shaders/common.wgsl"), include_str!("../../../shaders/pathtrace.wgsl"));
+    fn new(device: &wgpu::Device, hardware: bool) -> Self {
+        let hardware = hardware && device.features().contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
+        let (enable, traversal) = if hardware {
+            ("enable wgpu_ray_query;\n", include_str!("../../../shaders/pathtrace_hw.wgsl"))
+        } else {
+            ("", include_str!("../../../shaders/pathtrace_sw.wgsl"))
+        };
+        let source = format!(
+            "{enable}{}\n{}\n{traversal}",
+            include_str!("../../../shaders/common.wgsl"),
+            include_str!("../../../shaders/pathtrace.wgsl")
+        );
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("pathtrace.wgsl"),
             source: wgpu::ShaderSource::Wgsl(source.into()),
@@ -208,11 +252,14 @@ impl PathState {
             ],
         });
         let uniform = wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None };
+        // Binding 1 = software BVH nodes, 7 = hardware acceleration structure.
+        let traversal =
+            if hardware { entry(7, cs, wgpu::BindingType::AccelerationStructure { vertex_return: false }) } else { entry(1, cs, ro) };
         let layout1 = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("path scene"),
             entries: &[
                 entry(0, cs_fs, uniform),
-                entry(1, cs, ro),
+                traversal,
                 entry(2, cs, ro),
                 entry(3, cs, ro),
                 entry(4, cs_fs, rw),
@@ -220,6 +267,25 @@ impl PathState {
                 entry(6, cs_fs, rw),
             ],
         });
+        // The denoiser's own group (the tracing pass is at the 8 storage buffers WebGPU allows).
+        let layout2 = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("path denoise pass"),
+            entries: &[
+                entry(
+                    0,
+                    cs,
+                    wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+                ),
+                entry(1, cs_fs, rw),
+            ],
+        });
+        let atrous_params = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("path denoise passes"),
+            size: ATROUS_STRIDE * ATROUS_PASSES as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
         let layout = |groups: &[Option<&wgpu::BindGroupLayout>]| {
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: groups, immediate_size: 0 })
         };
@@ -231,9 +297,17 @@ impl PathState {
             compilation_options: Default::default(),
             cache: None,
         });
+        let atrous_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("path denoise"),
+            layout: Some(&layout(&[None, Some(&layout1), Some(&layout2)])),
+            module: &module,
+            entry_point: Some("cs_atrous"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
         let resolve_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("path resolve"),
-            layout: Some(&layout(&[None, Some(&layout1)])),
+            layout: Some(&layout(&[None, Some(&layout1), Some(&layout2)])),
             vertex: wgpu::VertexState {
                 module: &module,
                 entry_point: Some("vs_fullscreen"),
@@ -253,7 +327,12 @@ impl PathState {
             cache: None,
         });
         Self {
+            hw: hardware.then(|| HwScene { blas: HashMap::new(), tlas: None }),
             pipeline,
+            atrous_pipeline,
+            atrous_params,
+            layout2,
+            filt: storage(device, "path denoise", 16, wgpu::BufferUsages::empty()),
             resolve_pipeline,
             layout0,
             layout1,
@@ -276,6 +355,10 @@ impl PathState {
             screen_hash: 0,
             key: 0,
             samples: 0,
+            frame: 0,
+            cur: 0,
+            prev_vp: Mat4::IDENTITY,
+            prev_eye: Vec3::ZERO,
             size: (0, 0),
             triangles: 0,
         }
@@ -283,10 +366,16 @@ impl PathState {
 }
 
 impl Renderer {
+    /// Whether path tracing runs on the GPU's ray tracing hardware (false before the first
+    /// path-traced frame, or on a GPU without ray queries).
+    pub fn path_hardware_active(&self) -> bool {
+        self.path.as_ref().is_some_and(|p| p.hw.is_some())
+    }
+
     /// Adds `opts.path_spp` samples per pixel to the accumulation (nothing once it holds
     /// `opts.path_max_samples`) and tone maps it into the output. Called by `render` after `build`.
     pub(crate) fn render_path_traced(&mut self, scene: &Scene, camera: &Camera, opts: &RenderOptions, (w, h): (u32, u32)) -> FrameStats {
-        let mut st = self.path.take().unwrap_or_else(|| PathState::new(&self.device));
+        let mut st = self.path.take().unwrap_or_else(|| PathState::new(&self.device, self.path_hardware));
         let (device, queue) = (&self.device, &self.queue);
 
         // LED screens: the same faces `build` draws, read from the scene so the pixels can be hashed.
@@ -338,24 +427,36 @@ impl Renderer {
             atmos: [room_density, scene.atmosphere.anisotropy, 1.0, ambient],
             misc: [BACKGROUND[0], BACKGROUND[1], BACKGROUND[2], LED_SCREEN_LUMINANCE],
             denoise: [0; 4],
+            prev_view_proj: st.prev_vp.to_cols_array_2d(),
+            prev_eye: st.prev_eye.extend(0.0).to_array(),
+            hist: [0; 4],
         };
         // Whatever changes what a sample sees restarts the average: the scene, lights and screens
-        // (hashed above and here), the view, and the haze and ambient settings.
-        let mut key = hash_bytes(hash_bytes(geometry, bytemuck::bytes_of(&p)), bytemuck::cast_slice(&self.lights));
+        // (hashed above and here), the haze and ambient settings, the size. The camera does not:
+        // the histories follow it by reprojection.
+        let mut key = hash_bytes(
+            hash_bytes(geometry, bytemuck::cast_slice(&[p.atmos, p.misc, [w as f32, h as f32, p.counts[0] as f32, p.counts[2] as f32]])),
+            bytemuck::cast_slice(&self.lights),
+        );
         key = hash_bytes(hash_bytes(key, bytemuck::cast_slice(&self.profiles)), bytemuck::bytes_of(&screen_hash));
         if (w, h) != st.size {
-            st.accum = storage(device, "path accumulation", w as u64 * h as u64 * 16, wgpu::BufferUsages::empty());
-            st.guide = storage(device, "path guide", w as u64 * h as u64 * 16, wgpu::BufferUsages::empty());
+            st.accum = storage(device, "path accumulation", w as u64 * h as u64 * 64, wgpu::BufferUsages::empty());
+            st.guide = storage(device, "path guide", w as u64 * h as u64 * 32, wgpu::BufferUsages::empty());
+            st.filt = storage(device, "path denoise", w as u64 * h as u64 * 32, wgpu::BufferUsages::empty());
             st.size = (w, h);
         }
-        if key != st.key {
-            (st.key, st.samples) = (key, 0);
+        let reset = key != st.key;
+        let moved = reset || vp != st.prev_vp;
+        if reset {
+            st.key = key;
+        }
+        if moved {
+            st.samples = 0;
         }
         // Denoising only changes the resolve: toggling it keeps the samples.
         p.denoise = [opts.path_denoise as u32, opts.exposure.max(1e-6).to_bits(), 0, 0];
         let cap = opts.path_max_samples.max(1);
         let add = opts.path_spp.max(1).min(cap.saturating_sub(st.samples));
-        p.counts[3] = st.samples + add;
 
         let group0 = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("path lights"),
@@ -372,7 +473,10 @@ impl Renderer {
             layout: &st.layout1,
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: st.params.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: st.nodes.as_entire_binding() },
+                match st.hw.as_ref().and_then(|h| h.tlas.as_ref()) {
+                    Some(tlas) => wgpu::BindGroupEntry { binding: 7, resource: tlas.as_binding() },
+                    None => wgpu::BindGroupEntry { binding: 1, resource: st.nodes.as_entire_binding() },
+                },
                 wgpu::BindGroupEntry { binding: 2, resource: st.tris.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 3, resource: st.insts.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 4, resource: st.accum.as_entire_binding() },
@@ -380,6 +484,27 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 6, resource: st.guide.as_entire_binding() },
             ],
         });
+
+        // One group per denoiser pass, each seeing its own parameters.
+        let groups2: Vec<wgpu::BindGroup> = (0..ATROUS_PASSES as u64)
+            .map(|k| {
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("path denoise pass"),
+                    layout: &st.layout2,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                                buffer: &st.atrous_params,
+                                offset: ATROUS_STRIDE * k,
+                                size: std::num::NonZeroU64::new(16),
+                            }),
+                        },
+                        wgpu::BindGroupEntry { binding: 1, resource: st.filt.as_entire_binding() },
+                    ],
+                })
+            })
+            .collect();
 
         // Bloom and the tone map read `Globals`: the view, bloom strength, exposure and tone mapper matter.
         let mut globals: Globals = Zeroable::zeroed();
@@ -396,8 +521,16 @@ impl Renderer {
         // big show can run past Windows' ~2 s GPU timeout (TDR), which resets the GPU and loses every
         // device on it, the desktop's included.
         for k in 0..add {
-            p.size[2..].copy_from_slice(&[st.samples + k, 1]);
+            // The first dispatch after a move reprojects from the old camera; the rest of this
+            // call's samples see the same one.
+            st.cur ^= 1;
+            st.frame = st.frame.wrapping_add(1);
+            let longest = if moved && k == 0 { MOVING_HISTORY } else { cap };
+            p.size[2..].copy_from_slice(&[st.frame, 0]);
+            p.hist = [st.cur, (reset && k == 0) as u32, longest, !(moved && k == 0) as u32];
             queue.write_buffer(&st.params, 0, bytemuck::bytes_of(&p));
+            p.prev_view_proj = vp.to_cols_array_2d();
+            p.prev_eye = camera.eye.extend(0.0).to_array();
             let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("path trace sample") });
             {
                 let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("path trace"), timestamp_writes: None });
@@ -408,8 +541,33 @@ impl Renderer {
             }
             queue.submit([enc.finish()]);
         }
-        p.size[2..].copy_from_slice(&[st.samples + add, 0]);
+        (st.prev_vp, st.prev_eye) = (vp, camera.eye);
+        p.hist[0] = st.cur;
+        // Denoise: history -> half 1 -> half 2 -> half 1 …; the resolve shows the last one written.
+        let last = if ATROUS_PASSES % 2 == 1 { 1 } else { 2 };
+        p.denoise[2] = last;
         queue.write_buffer(&st.params, 0, bytemuck::bytes_of(&p));
+        if opts.path_denoise {
+            let mut passes = vec![0u8; (ATROUS_STRIDE * ATROUS_PASSES as u64) as usize];
+            for k in 0..ATROUS_PASSES {
+                let src = if k == 0 { 0 } else { 2 - (k % 2) };
+                let dst = 1 + (k % 2);
+                let at = (ATROUS_STRIDE * k as u64) as usize;
+                passes[at..at + 16].copy_from_slice(bytemuck::cast_slice(&[1u32 << k, src, dst, 0]));
+            }
+            queue.write_buffer(&st.atrous_params, 0, &passes);
+            let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("path denoise") });
+            {
+                let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("path denoise"), timestamp_writes: None });
+                pass.set_pipeline(&st.atrous_pipeline);
+                pass.set_bind_group(1, &group1, &[]);
+                for k in 0..ATROUS_PASSES {
+                    pass.set_bind_group(2, &groups2[k as usize], &[]);
+                    pass.dispatch_workgroups(w.div_ceil(8), h.div_ceil(8), 1);
+                }
+            }
+            queue.submit([enc.finish()]);
+        }
         let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("path traced frame") });
         let fullscreen = |enc: &mut wgpu::CommandEncoder,
                           label,
@@ -435,7 +593,7 @@ impl Renderer {
             }
             pass.draw(0..3, 0..1);
         };
-        fullscreen(&mut enc, "path resolve", &targets.hdr_view, &st.resolve_pipeline, &[(1, &group1)]);
+        fullscreen(&mut enc, "path resolve", &targets.hdr_view, &st.resolve_pipeline, &[(1, &group1), (2, &groups2[0])]);
         for (target, source) in &targets.bloom_chain {
             fullscreen(&mut enc, "bloom downsample", target, &self.downsample_pipeline, &[(0, &self.group0), (1, source)]);
         }
@@ -472,6 +630,9 @@ impl Renderer {
         groups.retain(|(_, r)| !r.is_empty());
         st.blas
             .retain(|k, _| matches!(k.as_str(), "cube" | "cylinder" | "quad") || k.starts_with("family:") || scene.assets.contains_key(k));
+        if let Some(hw) = &mut st.hw {
+            hw.blas.retain(|k, _| st.blas.contains_key(k));
+        }
         let mut keys: Vec<&str> = Vec::new();
         for k in groups.iter().map(|(k, _)| *k).chain((!screens.is_empty()).then_some("quad")) {
             if !keys.contains(&k) {
@@ -521,16 +682,24 @@ impl Renderer {
             place(st, "quad", s.face, [0.0; 4], 4, i as u32, false);
         }
 
-        let boxes: Vec<Aabb> = items.iter().map(|i| i.2).collect();
-        let (tlas, order) = bvh::build(&boxes, TLAS_LEAF);
-        let mut nodes = tlas;
+        // Software: a BVH over the instances whose leaves list them in `insts` order. Hardware: the
+        // TLAS takes them as they come.
+        let (mut nodes, order) = if st.hw.is_some() {
+            (Vec::new(), (0..items.len() as u32).collect())
+        } else {
+            bvh::build(&items.iter().map(|i| i.2).collect::<Vec<_>>(), TLAS_LEAF)
+        };
         let mut tris: Vec<[f32; 4]> = Vec::new();
         let mut roots = Vec::new();
         for k in &keys {
             let b = &st.blas[*k];
             let (node_at, tri_at) = (nodes.len() as u32, (tris.len() / 6) as u32);
-            roots.push(node_at);
-            nodes.extend(b.nodes.iter().map(|n| bvh::Node { a: n.a + if n.n == 0 { node_at } else { tri_at }, ..*n }));
+            if st.hw.is_some() {
+                roots.push(tri_at);
+            } else {
+                roots.push(node_at);
+                nodes.extend(b.nodes.iter().map(|n| bvh::Node { a: n.a + if n.n == 0 { node_at } else { tri_at }, ..*n }));
+            }
             tris.extend_from_slice(&b.tris);
         }
         let mut triangles = 0;
@@ -543,10 +712,94 @@ impl Renderer {
                 inst
             })
             .collect();
-        fit(&self.device, &self.queue, &mut st.nodes, bytemuck::cast_slice(&nodes));
+        if st.hw.is_some() {
+            let key_of: Vec<usize> = order.iter().map(|&i| items[i as usize].1).collect();
+            self.path_hw_build(st, &keys, &insts, &key_of);
+        } else {
+            fit(&self.device, &self.queue, &mut st.nodes, bytemuck::cast_slice(&nodes));
+        }
         fit(&self.device, &self.queue, &mut st.tris, bytemuck::cast_slice(&tris));
         fit(&self.device, &self.queue, &mut st.insts, bytemuck::cast_slice(&insts));
         triangles
+    }
+
+    /// Builds the hardware BLAS of the meshes that have none yet and a new TLAS over `insts`
+    /// (custom index = row in `insts`, mask bit 0 = casts shadows, bit 1 = seen by camera rays).
+    fn path_hw_build(&self, st: &mut PathState, keys: &[&str], insts: &[PtInstance], key_of: &[usize]) {
+        use wgpu::util::DeviceExt;
+        let device = &self.device;
+        let hw = st.hw.as_mut().expect("hardware path state");
+        let size = |count: u32| wgpu::BlasTriangleGeometrySizeDescriptor {
+            vertex_format: wgpu::VertexFormat::Float32x3,
+            vertex_count: count * 3,
+            index_format: None,
+            index_count: None,
+            // Every hit is final: no any-hit shading, so the RT cores report hits at all.
+            flags: wgpu::AccelerationStructureGeometryFlags::OPAQUE,
+        };
+        let mut new_keys = Vec::new();
+        for k in keys {
+            if hw.blas.contains_key(*k) || st.blas[*k].count == 0 {
+                continue;
+            }
+            // The triangles in the same order as `tris`, so a hit's primitive index finds its normals.
+            let verts: Vec<[f32; 3]> = st.blas[*k].tris.chunks(6).flat_map(|t| [t[0], t[1], t[2]]).map(|v| [v[0], v[1], v[2]]).collect();
+            let vbuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("path blas vertices"),
+                contents: bytemuck::cast_slice(&verts),
+                usage: wgpu::BufferUsages::BLAS_INPUT,
+            });
+            let blas = device.create_blas(
+                &wgpu::CreateBlasDescriptor {
+                    label: Some("path blas"),
+                    flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
+                    update_mode: wgpu::AccelerationStructureUpdateMode::Build,
+                },
+                wgpu::BlasGeometrySizeDescriptors::Triangles { descriptors: vec![size(st.blas[*k].count)] },
+            );
+            hw.blas.insert(k.to_string(), (blas, vbuf));
+            new_keys.push(*k);
+        }
+        let sizes: Vec<_> = new_keys.iter().map(|k| size(st.blas[*k].count)).collect();
+        let entries: Vec<wgpu::BlasBuildEntry> = new_keys
+            .iter()
+            .zip(&sizes)
+            .map(|(k, s)| {
+                let (blas, vbuf) = &hw.blas[*k];
+                wgpu::BlasBuildEntry {
+                    blas,
+                    geometry: wgpu::BlasGeometries::TriangleGeometries(vec![wgpu::BlasTriangleGeometry {
+                        size: s,
+                        vertex_buffer: vbuf,
+                        first_vertex: 0,
+                        vertex_stride: 12,
+                        index_buffer: None,
+                        first_index: None,
+                        transform_buffer: None,
+                        transform_buffer_offset: None,
+                    }]),
+                }
+            })
+            .collect();
+        let mut tlas = device.create_tlas(&wgpu::CreateTlasDescriptor {
+            label: Some("path tlas"),
+            max_instances: insts.len().max(1) as u32,
+            flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
+            update_mode: wgpu::AccelerationStructureUpdateMode::Build,
+        });
+        for (i, (inst, &key)) in insts.iter().zip(key_of).enumerate() {
+            let m = Mat4::from_cols_array_2d(&inst.o2w);
+            let r = |k: usize| m.row(k).to_array();
+            let [r0, r1, r2] = [r(0), r(1), r(2)];
+            let transform = [r0[0], r0[1], r0[2], r0[3], r1[0], r1[1], r1[2], r1[3], r2[0], r2[1], r2[2], r2[3]];
+            let mask = if inst.info[3] != 0 { 0x3 } else { 0x2 };
+            tlas[i] = Some(wgpu::TlasInstance::new(&hw.blas[keys[key]].0, transform, i as u32, mask));
+        }
+        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("path acceleration structures") });
+        enc.build_acceleration_structures(entries.iter(), [&tlas]);
+        self.queue.submit([enc.finish()]);
+        drop(entries);
+        hw.tlas = Some(tlas);
     }
 }
 
@@ -567,6 +820,11 @@ mod tests {
     fn luma(img: &image::RgbaImage, (x, y): (u32, u32)) -> f32 {
         let p = img.get_pixel(x, y).0;
         (p[0] as f32 + p[1] as f32 + p[2] as f32) / 3.0
+    }
+
+    /// Mean of the 5×5 pixels around (x, y): one pixel of sparse bounce light is a coin toss.
+    fn patch(img: &image::RgbaImage, (x, y): (u32, u32)) -> f32 {
+        (y - 2..=y + 2).flat_map(|y| (x - 2..=x + 2).map(move |x| (x, y))).map(|p| luma(img, p)).sum::<f32>() / 25.0
     }
 
     /// A spot over the floor next to a tall wall that its cone cannot reach.
@@ -617,10 +875,10 @@ mod tests {
         assert_eq!(last.samples, 64, "four calls of 16 samples");
         let (img, stats) = r.capture(&doc.scene, &cam, &opts).unwrap();
         assert_eq!(stats.samples, 64, "the cap stops the accumulation");
-        let (lit, bounced) = (luma(&img, pool), luma(&img, wall));
+        let (lit, bounced) = (luma(&img, pool), patch(&img, wall));
         let dark = spot_and_wall(0.0);
         let (img0, _) = r.capture(&dark.scene, &cam, &opts).unwrap();
-        let wall_dark = luma(&img0, wall);
+        let wall_dark = patch(&img0, wall);
         assert!(lit > 100.0, "the spot must make a bright pool: {lit}");
         assert!(
             bounced > wall_dark + 3.0 && bounced < lit * 0.5,
@@ -629,6 +887,62 @@ mod tests {
         // Moving the camera restarts the accumulation.
         let moved = Camera { eye: cam.eye + Vec3::X, ..cam };
         assert_eq!(r.render(&doc.scene, &moved, &opts).samples, 16);
+    }
+
+    /// A small camera move keeps what was traced: the first frame from the new spot is as good as
+    /// the history it reprojects (capped at MOVING_HISTORY samples), not a fresh single sample.
+    #[test]
+    fn moving_the_camera_reprojects_the_history() {
+        let (mut r, mut fresh) = match (crate::test_renderer(), crate::test_renderer()) {
+            (Ok(a), Ok(b)) => (a, b),
+            (Err(e), _) | (_, Err(e)) => {
+                eprintln!("SKIPPED: {e}");
+                return;
+            }
+        };
+        let cam = Camera { eye: Vec3::new(-2.0, 4.0, 16.0), target: Vec3::new(2.0, 2.5, 0.0), fov_y_deg: 50.0, ortho_height: None };
+        let size = (192, 108);
+        let opts = RenderOptions {
+            mode: RenderMode::PathTraced,
+            width: size.0,
+            height: size.1,
+            ambient_lux: 0.0,
+            grid: false,
+            bloom: 0.0,
+            path_spp: 64,
+            path_max_samples: 64,
+            path_denoise: false,
+            exposure: 0.1,
+            ..Default::default()
+        };
+        let doc = spot_and_wall(1.0);
+        r.render(&doc.scene, &cam, &opts);
+        let moved = Camera { eye: cam.eye + Vec3::new(0.15, 0.05, 0.0), ..cam };
+        let one = RenderOptions { path_spp: 1, ..opts.clone() };
+        let reprojected = r.render(&doc.scene, &moved, &one);
+        assert_eq!(reprojected.samples, 1, "a move restarts the count of still samples");
+        let (a, _) = r.capture(&doc.scene, &moved, &one).unwrap();
+        let (b, _) = fresh.capture(&doc.scene, &moved, &one).unwrap();
+        let n = MOVING_HISTORY + 1;
+        let mut third = crate::test_renderer().expect("device");
+        let (as_many, _) = third.capture(&doc.scene, &moved, &RenderOptions { path_spp: n, path_max_samples: n, ..opts.clone() }).unwrap();
+        let (truth, _) =
+            fresh.capture(&doc.scene, &moved, &RenderOptions { path_spp: 256, path_max_samples: 256, ..opts.clone() }).unwrap();
+        // Error against the converged picture over the wall lit only by bounce light and the pool.
+        let err = |img: &image::RgbaImage| {
+            let (x0, y0) = project(&moved, size, Vec3::new(5.79, 5.0, -3.0));
+            let (x1, y1) = project(&moved, size, Vec3::new(1.5, 0.0, 0.0));
+            let wall = (y0..y0 + 8).flat_map(|y| (x0..x0 + 6).map(move |x| (x, y)));
+            let pool = (y1..y1 + 6).flat_map(|y| (x1 - 6..x1 + 6).map(move |x| (x, y)));
+            wall.chain(pool).map(|p| (luma(img, p) - luma(&truth, p)).abs()).sum::<f32>()
+        };
+        assert!(
+            err(&a) < err(&as_many) * 1.15 && err(&a) < err(&b) * 0.8,
+            "reprojected history off by {} vs {n} fresh samples {} and a single one {}",
+            err(&a),
+            err(&as_many),
+            err(&b)
+        );
     }
 
     #[test]
@@ -673,11 +987,9 @@ mod tests {
             let (x0, y0) = project(&cam, size, Vec3::new(5.79, 5.0, -3.0));
             (y0..y0 + 8).flat_map(|y| (x0..x0 + 6).map(move |x| (x, y))).map(|p| luma(img, p)).sum::<f32>() / 48.0
         };
-        // The filter moves no light around: same brightness as the unfiltered picture of as many
-        // samples (a fresh accumulation each: another scene in between restarts it).
+        // The filter moves no light around: same brightness as the same 64 samples unfiltered.
         let still = |denoise| RenderOptions { path_denoise: denoise, path_spp: 64, path_max_samples: 64, ..opts.clone() };
         let (clean64, _) = r.capture(&doc.scene, &cam, &still(true)).unwrap();
-        r.render(&spot_and_wall(0.0).scene, &cam, &opts);
         let (raw64, _) = r.capture(&doc.scene, &cam, &still(false)).unwrap();
         let (m, t) = (mean(&clean64), mean(&raw64));
         assert!((m - t).abs() < t * 0.05, "denoised wall {m} must keep the brightness of the raw one {t}");

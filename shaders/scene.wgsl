@@ -124,6 +124,16 @@ fn screen_light(s: u32, p: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec3<
     return le * (diffuse / PI * irradiance + spec);
 }
 
+// shortcut: parts carry no roughness yet, so dark horizontal matte surfaces (stage decks) read as
+// glossy, in the lighting and the reflections alike; drop this once Instance.material.z is filled
+// from the part's material.
+fn deck_roughness(kind: u32, n: vec3<f32>, albedo: vec3<f32>, rough: f32) -> f32 {
+    if kind == 0u && n.y > 0.97 && max(albedo.r, max(albedo.g, albedo.b)) < 0.15 {
+        return 0.3;
+    }
+    return rough;
+}
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let kind = u32(in.material.x + 0.5);
@@ -141,7 +151,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 
     let n = normalize(in.normal);
     var albedo = in.color.rgb;
-    let rough = clamp(in.material.z, 0.05, 1.0);
+    let rough = deck_roughness(kind, n, albedo, clamp(in.material.z, 0.05, 1.0));
     let metal = in.material.w;
     if kind == 3u {
         let minor = abs(fract(gp - 0.5) - 0.5) / fw;
@@ -229,12 +239,8 @@ fn fs_gbuf(in: VsOut) -> GbufOut {
     if in.material.z > 0.0 {
         rough = in.material.z;
     }
-    // shortcut: parts carry no roughness yet, so dark horizontal matte surfaces (stage decks) read as
-    // glossy; drop this once Instance.material.z is filled from the part's material.
     let n = normalize(in.normal);
-    if kind == 0u && n.y > 0.97 && max(albedo.r, max(albedo.g, albedo.b)) < 0.15 {
-        rough = 0.3;
-    }
+    rough = deck_roughness(kind, n, albedo, rough);
     if in.material.w > 0.0 {
         metal = in.material.w;
     }
