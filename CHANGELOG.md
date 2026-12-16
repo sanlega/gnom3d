@@ -2,6 +2,11 @@
 
 ## Sin publicar
 
+- Renderer, CPU: `build()` es incremental (reutiliza las instancias de cada objeto mientras no cambie
+  él, su matriz mundo, su selección ni su modelo; solo se reescriben las que cambian y el buffer de
+  instancias solo se sube si algo cambió), la cámara solo dibuja las instancias dentro de su frustum
+  (las sombras siguen viendo todas) y una pantalla LED sin píxeles ya no reserva una textura oscura
+  por frame.
 - Escenografía, rigging y sonido genéricos (paramétricos, sin marcas ni pesos inventados): truss
   triangular, plano y tubo, truss curvo y círculos (`arc_radius`); torre de ground support con sleeve
   block, motor de cadena, trípode; tarima modular (faldón, ruedas), rampa, barandilla, valla

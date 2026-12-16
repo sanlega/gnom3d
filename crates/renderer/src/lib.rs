@@ -17,7 +17,7 @@ use gnom3d_core::camera::Camera;
 use gnom3d_core::fixtures::PROFILE_SAMPLES;
 use gnom3d_core::geometry::{self, Part, Primitive, Surface};
 use gnom3d_core::photometry::{self, CUTOFF_TO_BEAM};
-use gnom3d_core::{ObjectId, Scene};
+use gnom3d_core::{ObjectId, Scene, SceneObject};
 use serde::{Deserialize, Serialize};
 use std::time::Instant;
 
@@ -226,6 +226,58 @@ struct ScreenGpu {
     uniform_buf: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
     last_pixels: Vec<u8>,
+    /// The texture holds the dark fallback (the screen has no pixels), so `last_pixels` is empty.
+    dark: bool,
+}
+
+/// Instances (with their world bounding spheres: xyz centre, w radius) of one kind of mesh.
+#[derive(Default)]
+struct Batch {
+    inst: Vec<Instance>,
+    sphere: Vec<glam::Vec4>,
+}
+
+/// Instances of one object from the last frame it was built, reused while nothing it depends on changes.
+struct CachedObject {
+    /// The object as built; `None` for LED screens (their pixels are checked by the texture upload).
+    obj: Option<SceneObject>,
+    world: Mat4,
+    selected: bool,
+    /// Address of the model asset the geometry came from (0 if none): a replaced asset rebuilds.
+    asset: usize,
+    stamp: u64,
+    cubes: Batch,
+    cylinders: Batch,
+    /// Model instances keyed by scene asset id, or `family:<n>`.
+    models: Vec<(String, Instance, glam::Vec4)>,
+}
+
+impl CachedObject {
+    /// Same instance counts and model meshes: new instances can overwrite the old ones in place.
+    fn same_shape(&self, o: &CachedObject) -> bool {
+        self.cubes.inst.len() == o.cubes.inst.len()
+            && self.cylinders.inst.len() == o.cylinders.inst.len()
+            && self.models.len() == o.models.len()
+            && self.models.iter().zip(&o.models).all(|(a, b)| a.0 == b.0)
+    }
+}
+
+/// Where an object's instances sit in the instance buffer.
+struct Slot {
+    cube_at: usize,
+    /// Index among the cylinders (they follow all the cubes).
+    cylinder_at: usize,
+    model_at: Vec<usize>,
+}
+
+/// Hidden instances a visible range may swallow rather than split into two draw calls.
+const CULL_GAP: u32 = 32;
+
+/// World bounding sphere of `inst` drawn with a mesh whose object-space sphere is `bounds`.
+fn world_sphere(inst: &Instance, bounds: glam::Vec4) -> glam::Vec4 {
+    let model = Mat4::from_cols_array_2d(&inst.model);
+    let scale = model.x_axis.truncate().length().max(model.y_axis.truncate().length()).max(model.z_axis.truncate().length());
+    model.transform_point3(bounds.truncate()).extend(bounds.w * scale)
 }
 
 struct Shadows {
@@ -309,6 +361,15 @@ pub struct Renderer {
     parts: Vec<Part>,
     /// Instances are stored cubes first, then cylinders.
     instances: Vec<Instance>,
+    /// World bounding sphere of each instance, same order.
+    spheres: Vec<glam::Vec4>,
+    obj_cache: std::collections::HashMap<ObjectId, CachedObject>,
+    build_stamp: u64,
+    /// `instances` differs from what `instance_buf` holds.
+    instances_dirty: bool,
+    /// Visible objects, in order, and the slot of each, as of the last full layout of `instances`.
+    layout: Vec<ObjectId>,
+    slots: std::collections::HashMap<ObjectId, Slot>,
     cube_count: u32,
     /// Imported models: instance range per asset (after cubes and cylinders) and GPU mesh cache.
     model_batches: Vec<(String, std::ops::Range<u32>)>,
@@ -873,6 +934,12 @@ impl Renderer {
             parts: Vec::new(),
             instances: Vec::new(),
             cube_count: 0,
+            spheres: Vec::new(),
+            obj_cache: Default::default(),
+            build_stamp: 0,
+            instances_dirty: true,
+            layout: Vec::new(),
+            slots: Default::default(),
             model_batches: Vec::new(),
             model_meshes: Default::default(),
             lights: Vec::new(),
@@ -1009,6 +1076,38 @@ impl Renderer {
         Shadows { size, layers, array_view, layer_views }
     }
 
+    /// `(mesh, instance range)` draws of the instances inside the `vp` frustum. Hidden gaps of up to
+    /// `CULL_GAP` instances stay in a range: a draw call costs more than a few instances.
+    fn visible_draws(&self, vp: &Mat4, builtin_end: u32) -> Vec<(&mesh::GpuMesh, std::ops::Range<u32>)> {
+        let (r0, r1, r2, r3) = (vp.row(0), vp.row(1), vp.row(2), vp.row(3));
+        let planes = [r3 + r0, r3 - r0, r3 + r1, r3 - r1, r2, r3 - r2].map(|p| p / p.truncate().length().max(1e-12));
+        let mut out = Vec::new();
+        let batches = self
+            .meshes
+            .iter()
+            .zip([0..self.cube_count, self.cube_count..builtin_end])
+            .chain(self.model_batches.iter().map(|(a, r)| (&self.model_meshes[a], r.clone())));
+        for (m, range) in batches {
+            let mut run: Option<std::ops::Range<u32>> = None;
+            for k in range {
+                let s = self.spheres[k as usize];
+                if !planes.iter().all(|p| p.truncate().dot(s.truncate()) + p.w >= -s.w) {
+                    continue;
+                }
+                match &mut run {
+                    Some(r) if k - r.end <= CULL_GAP => r.end = k + 1,
+                    _ => {
+                        if let Some(r) = run.replace(k..k + 1) {
+                            out.push((m, r));
+                        }
+                    }
+                }
+            }
+            out.extend(run.map(|r| (m, r)));
+        }
+        out
+    }
+
     /// For each shadow matrix, the non-emissive caster instances whose bounding sphere touches its
     /// frustum: one flat id list, and per light the `(caster, range in the list)` draws.
     #[allow(clippy::type_complexity)]
@@ -1020,22 +1119,14 @@ impl Renderer {
         if mats.is_empty() {
             return (Vec::new(), Vec::new());
         }
-        // World bounding spheres once per frame; emissive parts (lenses, LED faces) block no light.
+        // Emissive parts (lenses, LED faces) block no light.
         let spheres: Vec<Vec<(u32, glam::Vec4)>> = casters
             .iter()
-            .map(|(m, range)| {
+            .map(|(_, range)| {
                 range
                     .clone()
-                    .filter_map(|k| {
-                        let inst = &self.instances[k as usize];
-                        if (inst.material[0] - 2.0).abs() < 0.5 {
-                            return None;
-                        }
-                        let model = Mat4::from_cols_array_2d(&inst.model);
-                        let scale =
-                            model.x_axis.truncate().length().max(model.y_axis.truncate().length()).max(model.z_axis.truncate().length());
-                        Some((k, model.transform_point3(m.bounds.truncate()).extend(m.bounds.w * scale)))
-                    })
+                    .filter(|&k| (self.instances[k as usize].material[0] - 2.0).abs() >= 0.5)
+                    .map(|k| (k, self.spheres[k as usize]))
                     .collect()
             })
             .collect();
@@ -1190,6 +1281,123 @@ impl Renderer {
         (out, n as u32)
     }
 
+    /// The GPU mesh of an imported asset or `family:<n>` model, created on first use.
+    fn model_mesh(&mut self, scene: &Scene, key: &str) -> &mesh::GpuMesh {
+        if !self.model_meshes.contains_key(key) {
+            let data = match key.strip_prefix("family:").and_then(|i| i.parse().ok()) {
+                Some(i) => mesh::from_model(gnom3d_core::families::mesh(i)),
+                None => mesh::from_model(&scene.assets[key]),
+            };
+            self.model_meshes.insert(key.to_string(), mesh::GpuMesh::new(&self.device, &data));
+        }
+        &self.model_meshes[key]
+    }
+
+    /// Lays every cached object of `order` out in `instances`: the floor, all cubes, all cylinders,
+    /// then one batch per model mesh.
+    fn layout_instances(&mut self, order: Vec<ObjectId>) {
+        self.instances.truncate(1);
+        self.spheres.truncate(1);
+        self.slots.clear();
+        let mut cylinders = 0;
+        for id in &order {
+            let c = &self.obj_cache[id];
+            let slot = Slot { cube_at: self.instances.len(), cylinder_at: cylinders, model_at: vec![0; c.models.len()] };
+            self.instances.extend_from_slice(&c.cubes.inst);
+            self.spheres.extend_from_slice(&c.cubes.sphere);
+            cylinders += c.cylinders.inst.len();
+            self.slots.insert(*id, slot);
+        }
+        self.cube_count = self.instances.len() as u32;
+        let mut models: std::collections::BTreeMap<&str, Vec<(ObjectId, usize)>> = Default::default();
+        for id in &order {
+            let c = &self.obj_cache[id];
+            self.instances.extend_from_slice(&c.cylinders.inst);
+            self.spheres.extend_from_slice(&c.cylinders.sphere);
+            for (k, (key, ..)) in c.models.iter().enumerate() {
+                models.entry(key).or_default().push((*id, k));
+            }
+        }
+        self.model_batches.clear();
+        for (key, list) in models {
+            let start = self.instances.len();
+            for (j, (id, k)) in list.into_iter().enumerate() {
+                let (_, inst, sphere) = &self.obj_cache[&id].models[k];
+                self.instances.push(*inst);
+                self.spheres.push(*sphere);
+                self.slots.get_mut(&id).expect("laid out above").model_at[k] = start + j;
+            }
+            self.model_batches.push((key.to_string(), start as u32..self.instances.len() as u32));
+        }
+        self.layout = order;
+    }
+
+    /// The instances `o` draws: one entry of the per-object cache.
+    #[allow(clippy::too_many_arguments)]
+    fn cache_object(
+        &mut self,
+        scene: &Scene,
+        o: &SceneObject,
+        world: Mat4,
+        selected: bool,
+        asset: usize,
+        stamp: u64,
+        cacheable: bool,
+    ) -> CachedObject {
+        let mut parts = std::mem::take(&mut self.parts);
+        parts.clear();
+        geometry::parts_at(scene, o, world, &mut parts);
+        let mut e = CachedObject {
+            obj: cacheable.then(|| o.clone()),
+            world,
+            selected,
+            asset,
+            stamp,
+            cubes: Batch::default(),
+            cylinders: Batch::default(),
+            models: Vec::new(),
+        };
+        for p in &parts {
+            let kind = match p.surface {
+                Surface::Matte => 0.0,
+                Surface::Metal => 1.0,
+                Surface::Emissive => 2.0,
+            };
+            let inst = |p: &Part| Instance {
+                model: p.matrix.to_cols_array_2d(),
+                color: [p.color.x, p.color.y, p.color.z, if p.surface == Surface::Emissive { p.emission } else { 0.0 }],
+                material: [kind, if selected { 1.0 } else { 0.0 }, 0.0, 0.0],
+            };
+            match (p.primitive, &o.kind) {
+                (Primitive::Cube, _) => {
+                    let i = inst(p);
+                    e.cubes.inst.push(i);
+                    e.cubes.sphere.push(world_sphere(&i, self.meshes[0].bounds));
+                }
+                (Primitive::Cylinder, _) => {
+                    let i = inst(p);
+                    e.cylinders.inst.push(i);
+                    e.cylinders.sphere.push(world_sphere(&i, self.meshes[1].bounds));
+                }
+                // The part is the bounding box; the mesh is already in object space.
+                (Primitive::Model, gnom3d_core::ObjectKind::Model { asset, .. }) => {
+                    let i = inst(&Part { matrix: world, ..*p });
+                    let b = self.model_mesh(scene, asset).bounds;
+                    e.models.push((asset.clone(), i, world_sphere(&i, b)));
+                }
+                (Primitive::Model, _) => {}
+                (Primitive::Mesh(m), _) => {
+                    let i = inst(&Part { matrix: gnom3d_core::geometry::mesh_frame(p), ..*p });
+                    let key = format!("family:{m}");
+                    let b = self.model_mesh(scene, &key).bounds;
+                    e.models.push((key, i, world_sphere(&i, b)));
+                }
+            }
+        }
+        self.parts = parts;
+        e
+    }
+
     fn build(&mut self, scene: &Scene, opts: &RenderOptions) {
         let instance = |p: &Part, kind: f32, selected: bool| Instance {
             model: p.matrix.to_cols_array_2d(),
@@ -1204,21 +1412,27 @@ impl Renderer {
             surface: Surface::Matte,
             emission: 0.0,
         };
-        self.instances.clear();
-        self.instances.push(instance(&floor, 3.0, false));
+        let first = self.instances.is_empty();
+        if first {
+            self.instances.push(instance(&floor, 3.0, false));
+            self.spheres.push(world_sphere(&self.instances[0], self.meshes[0].bounds));
+        }
         let worlds = scene.world_transforms();
-        let mut cylinders = Vec::new();
-        // Keyed by scene asset id, or `family:<n>` for family model meshes.
-        let mut models: std::collections::BTreeMap<String, Vec<Instance>> = Default::default();
+        self.build_stamp += 1;
+        let stamp = self.build_stamp;
+        self.model_meshes.retain(|k, _| k.starts_with("family:") || scene.assets.contains_key(k));
+        // Objects whose instances were rebuilt; `relayout` if any of them changed size.
+        let mut dirty: Vec<ObjectId> = Vec::new();
+        let mut order: Vec<ObjectId> = Vec::new();
+        let mut relayout = first;
         self.screen_draws.clear();
         let active_screens: std::collections::HashSet<ObjectId> =
             scene.objects.iter().filter(|o| matches!(o.kind, gnom3d_core::ObjectKind::LedScreen { .. })).map(|o| o.id).collect();
         self.screen_gpus.retain(|id, _| active_screens.contains(id));
         for o in scene.objects.iter().filter(|o| o.visible) {
-            self.parts.clear();
             let world = worlds.get(&o.id).copied().unwrap_or(o.transform).matrix();
-            geometry::parts_at(scene, o, world, &mut self.parts);
             let selected = opts.selected.contains(&o.id);
+            order.push(o.id);
             if let gnom3d_core::ObjectKind::LedScreen { width, height, pixels_x, pixels_y, pixels, .. } = &o.kind {
                 let (px, py) = (*pixels_x, *pixels_y);
                 if px > 0 && py > 0 {
@@ -1250,19 +1464,23 @@ impl Renderer {
                                 wgpu::BindGroupEntry { binding: 2, resource: uniform_buf.as_entire_binding() },
                             ],
                         });
-                        self.screen_gpus
-                            .insert(o.id, ScreenGpu { size: (px, py), texture, uniform_buf, bind_group, last_pixels: Vec::new() });
+                        self.screen_gpus.insert(
+                            o.id,
+                            ScreenGpu { size: (px, py), texture, uniform_buf, bind_group, last_pixels: Vec::new(), dark: false },
+                        );
                     }
                     let gpu = self.screen_gpus.get_mut(&o.id).expect("inserted above");
                     let expected = px as usize * py as usize * 4;
-                    let fallback;
-                    let rgba: &[u8] = if pixels.len() == expected {
-                        pixels.as_slice()
-                    } else {
-                        fallback = [0u8, 0, 0, 255].repeat(px as usize * py as usize);
-                        &fallback
-                    };
-                    if gpu.last_pixels.as_slice() != rgba {
+                    // No (or a wrong-sized) pixel buffer shows dark; that upload happens once, not every frame.
+                    let live = pixels.len() == expected;
+                    if if live { gpu.dark || gpu.last_pixels != *pixels } else { !gpu.dark } {
+                        let fallback;
+                        let rgba: &[u8] = if live {
+                            pixels.as_slice()
+                        } else {
+                            fallback = [0u8, 0, 0, 255].repeat(px as usize * py as usize);
+                            &fallback
+                        };
                         self.queue.write_texture(
                             wgpu::TexelCopyTextureInfo {
                                 texture: &gpu.texture,
@@ -1275,7 +1493,10 @@ impl Renderer {
                             wgpu::Extent3d { width: px as u32, height: py as u32, depth_or_array_layers: 1 },
                         );
                         gpu.last_pixels.clear();
-                        gpu.last_pixels.extend_from_slice(rgba);
+                        gpu.dark = !live;
+                        if live {
+                            gpu.last_pixels.extend_from_slice(rgba);
+                        }
                         self.screen_texture_uploads += 1;
                     }
                     let face = world * Mat4::from_translation(Vec3::Z * 0.003) * Mat4::from_scale(Vec3::new(*width, *height, 1.0));
@@ -1287,43 +1508,47 @@ impl Renderer {
                     self.screen_draws.push(o.id);
                 }
             }
-            for p in &self.parts {
-                let kind = match p.surface {
-                    Surface::Matte => 0.0,
-                    Surface::Metal => 1.0,
-                    Surface::Emissive => 2.0,
-                };
-                match (p.primitive, &o.kind) {
-                    (Primitive::Cube, _) => self.instances.push(instance(p, kind, selected)),
-                    (Primitive::Cylinder, _) => cylinders.push(instance(p, kind, selected)),
-                    // The part is the bounding box; the mesh is already in object space.
-                    (Primitive::Model, gnom3d_core::ObjectKind::Model { asset, .. }) => {
-                        let whole = Part { matrix: world, ..*p };
-                        models.entry(asset.clone()).or_default().push(instance(&whole, kind, selected));
-                    }
-                    (Primitive::Model, _) => {}
-                    (Primitive::Mesh(i), _) => {
-                        let whole = Part { matrix: gnom3d_core::geometry::mesh_frame(p), ..*p };
-                        models.entry(format!("family:{i}")).or_default().push(instance(&whole, kind, selected));
-                    }
-                }
+            // Rebuild the object's instances only if it, its world matrix, its selection or its
+            // model asset changed since last frame. LED screens are not cached: their pixels are
+            // compared by the texture upload above.
+            // shortcut: re-registering an imported fixture type under the same id is not seen
+            // until the objects using it change; a registry revision would fix it.
+            let cacheable = !matches!(o.kind, gnom3d_core::ObjectKind::LedScreen { .. });
+            let asset = match &o.kind {
+                gnom3d_core::ObjectKind::Model { asset, .. } => scene.assets.get(asset).map_or(0, |a| std::sync::Arc::as_ptr(a) as usize),
+                _ => 0,
+            };
+            let hit = cacheable
+                && self.obj_cache.get_mut(&o.id).is_some_and(|c| {
+                    let same = c.obj.as_ref() == Some(o) && c.world == world && c.selected == selected && c.asset == asset;
+                    c.stamp = if same { stamp } else { c.stamp };
+                    same
+                });
+            if !hit {
+                let entry = self.cache_object(scene, o, world, selected, asset, stamp, cacheable);
+                relayout |= !self.obj_cache.get(&o.id).is_some_and(|old| old.same_shape(&entry));
+                self.obj_cache.insert(o.id, entry);
+                dirty.push(o.id);
             }
         }
-        self.cube_count = self.instances.len() as u32;
-        self.instances.extend(cylinders);
-        self.model_meshes.retain(|k, _| k.starts_with("family:") || scene.assets.contains_key(k));
-        self.model_batches.clear();
-        for (asset, list) in models {
-            if !self.model_meshes.contains_key(&asset) {
-                let data = match asset.strip_prefix("family:").and_then(|i| i.parse().ok()) {
-                    Some(i) => mesh::from_model(gnom3d_core::families::mesh(i)),
-                    None => mesh::from_model(&scene.assets[&asset]),
-                };
-                self.model_meshes.insert(asset.clone(), mesh::GpuMesh::new(&self.device, &data));
+        self.obj_cache.retain(|_, c| c.stamp == stamp);
+        self.instances_dirty |= relayout || order != self.layout || !dirty.is_empty();
+        if relayout || order != self.layout {
+            self.layout_instances(order);
+        } else {
+            let cube_count = self.cube_count as usize;
+            for id in dirty {
+                let (c, slot) = (&self.obj_cache[&id], &self.slots[&id]);
+                self.instances[slot.cube_at..][..c.cubes.inst.len()].copy_from_slice(&c.cubes.inst);
+                self.spheres[slot.cube_at..][..c.cubes.inst.len()].copy_from_slice(&c.cubes.sphere);
+                let at = cube_count + slot.cylinder_at;
+                self.instances[at..][..c.cylinders.inst.len()].copy_from_slice(&c.cylinders.inst);
+                self.spheres[at..][..c.cylinders.inst.len()].copy_from_slice(&c.cylinders.sphere);
+                for ((_, inst, sphere), &at) in c.models.iter().zip(&slot.model_at) {
+                    self.instances[at] = *inst;
+                    self.spheres[at] = *sphere;
+                }
             }
-            let start = self.instances.len() as u32;
-            self.instances.extend(list);
-            self.model_batches.push((asset, start..self.instances.len() as u32));
         }
         self.lights.clear();
         self.profiles.clear();
@@ -1435,6 +1660,7 @@ impl Renderer {
         if self.instances.len() > self.instance_cap {
             self.instance_cap = self.instances.len().next_power_of_two();
             self.instance_buf = Self::instance_buffer(&self.device, self.instance_cap);
+            self.instances_dirty = true;
         }
         if self.lights.len() > self.lights_cap {
             self.lights_cap = self.lights.len().next_power_of_two();
@@ -1459,7 +1685,9 @@ impl Renderer {
             }
             self.queue.write_buffer(&self.shadow_uniform, 0, &padded);
         }
-        self.queue.write_buffer(&self.instance_buf, 0, bytemuck::cast_slice(&self.instances));
+        if std::mem::take(&mut self.instances_dirty) {
+            self.queue.write_buffer(&self.instance_buf, 0, bytemuck::cast_slice(&self.instances));
+        }
         if !self.lights.is_empty() {
             self.queue.write_buffer(&self.lights_buf, 0, bytemuck::cast_slice(&self.lights));
         }
@@ -1517,13 +1745,6 @@ impl Renderer {
         let targets = self.targets.as_ref().expect("targets created above");
         let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame") });
         let builtin_end = self.model_batches.first().map_or(self.instances.len() as u32, |(_, r)| r.start);
-        let draws: Vec<(&mesh::GpuMesh, std::ops::Range<u32>)> = self
-            .meshes
-            .iter()
-            .zip([0..self.cube_count, self.cube_count..builtin_end])
-            .chain(self.model_batches.iter().map(|(a, r)| (&self.model_meshes[a], r.clone())))
-            .filter(|(_, r)| !r.is_empty())
-            .collect();
         // Fixture bodies are most of the triangles and would be redrawn into every shadow map; the
         // set, trusses and stage cast the shadows that read in haze, so only they are casters.
         fn casters(r: &Renderer, builtin_end: u32) -> Vec<(&mesh::GpuMesh, std::ops::Range<u32>)> {
@@ -1541,6 +1762,9 @@ impl Renderer {
         if !caster_ids.is_empty() {
             self.queue.write_buffer(&self.caster_ids_buf, 0, bytemuck::cast_slice(&caster_ids));
         }
+        // The camera only draws instances whose bounding sphere touches its frustum; the instance
+        // buffer stays whole because shadow casters outside the view still shadow it.
+        let draws = self.visible_draws(&vp, builtin_end);
         let shadow_group = self.shadow_group();
         let casters = casters(self, builtin_end);
         let timer = self.gpu_timer.as_ref();
@@ -2237,5 +2461,100 @@ mod tests {
         let (left, right) = (half(20..78), half(82..140));
         assert!(left.iter().any(|p| p[0] > 150) && left.iter().all(|p| p[2] < 30), "left cells must glow red only");
         assert!(right.iter().any(|p| p[2] > 150) && right.iter().all(|p| p[0] < 30), "right cells must glow blue only");
+    }
+    #[test]
+    fn incremental_build_matches_a_fresh_build_after_every_edit() {
+        let (mut r, mut fresh) = match (Renderer::headless(), Renderer::headless()) {
+            (Ok(a), Ok(b)) => (a, b),
+            (Err(e), _) | (_, Err(e)) => {
+                eprintln!("SKIPPED: {e}");
+                return;
+            }
+        };
+        use gnom3d_core::{Command, Document, Fixture, FixtureState, ObjectId, ObjectKind, SceneObject, Transform};
+        let mut doc = Document::default();
+        let head = |name: &str, x: f32| {
+            let state = FixtureState { dimmer: 1.0, ..Default::default() };
+            let kind = ObjectKind::Fixture(Fixture { type_id: "generic.spot".into(), mode: 0, patch: None, state });
+            SceneObject::new(name, Transform::at(Vec3::new(x, 6.0, 0.0)), kind)
+        };
+        let block = ObjectKind::Block { size: Vec3::splat(1.0), color: [0.5; 3] };
+        let audience = ObjectKind::Audience { width: 6.0, depth: 4.0, spacing: 1.0 };
+        for o in [
+            head("a", -2.0),
+            head("b", 2.0),
+            SceneObject::new("block", Transform::at(Vec3::new(0.0, 0.5, 3.0)), block),
+            SceneObject::new("crowd", Transform::at(Vec3::new(0.0, 0.0, -8.0)), audience),
+        ] {
+            doc.execute(Command::Insert { object: o, index: None }).unwrap();
+        }
+        let id = |doc: &Document, name: &str| doc.scene.objects.iter().find(|o| o.name == name).map(|o| o.id).unwrap();
+        let (a, block_id, crowd) = (id(&doc, "a"), id(&doc, "block"), id(&doc, "crowd"));
+        let mut opts = RenderOptions::default();
+        let mut check = |r: &mut Renderer, doc: &Document, opts: &RenderOptions, what: &str| {
+            r.build(&doc.scene, opts);
+            fresh.instances.clear();
+            fresh.obj_cache.clear();
+            fresh.build(&doc.scene, opts);
+            assert_eq!(bytemuck::cast_slice::<_, u8>(&r.instances), bytemuck::cast_slice::<_, u8>(&fresh.instances), "{what}: instances");
+            assert_eq!(r.spheres, fresh.spheres, "{what}: bounding spheres");
+            assert_eq!(r.model_batches, fresh.model_batches, "{what}: model batches");
+            assert_eq!(r.cube_count, fresh.cube_count, "{what}: cube count");
+        };
+        check(&mut r, &doc, &opts, "first build");
+        check(&mut r, &doc, &opts, "no change");
+        r.instances_dirty = false;
+        r.build(&doc.scene, &opts);
+        assert!(!r.instances_dirty, "an unchanged scene keeps the instance buffer");
+
+        let moved = Transform::at(Vec3::new(1.0, 0.5, 2.0));
+        doc.execute(Command::SetTransform { id: block_id, transform: moved }).unwrap();
+        check(&mut r, &doc, &opts, "moved block");
+        let state = FixtureState { dimmer: 1.0, pan_deg: 40.0, tilt_deg: -20.0, ..Default::default() };
+        doc.execute(Command::SetFixtureState { id: a, state }).unwrap();
+        check(&mut r, &doc, &opts, "fixture pan/tilt");
+        opts.selected = vec![block_id, crowd];
+        check(&mut r, &doc, &opts, "selection");
+        doc.execute(Command::SetParent { id: block_id, parent: Some(a), keep_world: false }).unwrap();
+        check(&mut r, &doc, &opts, "parent moves the child");
+        doc.execute(Command::SetVisible { id: crowd, visible: false }).unwrap();
+        check(&mut r, &doc, &opts, "hidden audience");
+        doc.execute(Command::SetKind { id: block_id, kind: ObjectKind::Block { size: Vec3::new(2.0, 0.5, 0.5), color: [1.0; 3] } })
+            .unwrap();
+        check(&mut r, &doc, &opts, "block resized");
+        doc.execute(Command::Insert { object: head("c", 0.0), index: Some(1) }).unwrap();
+        check(&mut r, &doc, &opts, "object inserted");
+        doc.execute(Command::Delete { id: ObjectId(a.0) }).unwrap();
+        check(&mut r, &doc, &opts, "object deleted");
+    }
+
+    #[test]
+    fn camera_draws_only_instances_in_view() {
+        let mut r = match Renderer::headless() {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("SKIPPED: {e}");
+                return;
+            }
+        };
+        use gnom3d_core::{Command, Document, ObjectKind, SceneObject, Transform};
+        let mut doc = Document::default();
+        // Enough blocks behind the camera that their gap is not merged into one draw, then one ahead.
+        for z in std::iter::repeat_n(-30.0, CULL_GAP as usize + 8).chain([30.0]) {
+            let block = ObjectKind::Block { size: Vec3::splat(1.0), color: [0.5; 3] };
+            doc.execute(Command::Insert { object: SceneObject::new("b", Transform::at(Vec3::new(0.0, 0.5, z)), block), index: None })
+                .unwrap();
+        }
+        r.build(&doc.scene, &RenderOptions::default());
+        let drawn = |r: &Renderer, cam: Camera| {
+            let draws = r.visible_draws(&cam.view_proj(1.0), r.instances.len() as u32);
+            draws.iter().map(|(_, range)| range.len()).sum::<usize>()
+        };
+        let looking =
+            |dir: f32| Camera { eye: Vec3::new(0.0, 2.0, 0.0), target: Vec3::new(0.0, 2.0, dir), fov_y_deg: 40.0, ortho_height: None };
+        // The floor slab is in both views; each block only in the view that faces it.
+        assert_eq!(drawn(&r, looking(1.0)), 2, "floor and the block ahead");
+        assert_eq!(drawn(&r, looking(-1.0)), 1 + CULL_GAP as usize + 8, "floor and the blocks behind");
+        assert_eq!(r.instances.len(), CULL_GAP as usize + 10, "the buffer keeps every instance for the shadow passes");
     }
 }
