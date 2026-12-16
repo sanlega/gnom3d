@@ -15,9 +15,10 @@ USAGE:
   gnom3d-cli info <file.g3d>
   gnom3d-cli validate <file.g3d>
   gnom3d-cli render <file.g3d> <out.png> [--width W] [--height H] [--quality Q] [--mode work|realistic]
-                    [--eye x,y,z] [--target x,y,z] [--exposure E]
+                    [--eye x,y,z] [--target x,y,z] [--exposure E] [--no-ssao] [--no-ssgi] [--no-ssr]
   gnom3d-cli bench [--fixtures 100,500] [--frames N] [--width W] [--height H] [--quality Q] [--mode M]
   gnom3d-cli bench --show <file.g3d> [--camera NAME] [--frames N] [--width W] [--height H] [--quality Q] [--mode M] [--out PNG]
+                    [--no-ssao] [--no-ssgi] [--no-ssr]
   gnom3d-cli artnet-test <file.g3d> [--sacn] [--target 127.0.0.1:6454|5568] [--seconds S]
   gnom3d-cli report <file.g3d> <out_dir>
   gnom3d-cli logo <logo.png|.jpg|.svg> | --remove   (logo printed on every report)
@@ -35,6 +36,10 @@ fn main() {
         eprintln!("error: {e}");
         std::process::exit(1);
     }
+}
+
+fn has(args: &[String], name: &str) -> bool {
+    args.iter().any(|a| a == name)
 }
 
 fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
@@ -200,6 +205,9 @@ fn run(args: &[String]) -> Result<(), String> {
                 quality: quality(args)?,
                 mode: mode(args)?,
                 exposure: num(args, "--exposure", RenderOptions::default().exposure)?,
+                ssao: !has(args, "--no-ssao"),
+                ssgi: !has(args, "--no-ssgi"),
+                ssr: !has(args, "--no-ssr"),
                 ..Default::default()
             };
             let mut r = Renderer::headless()?;
@@ -344,6 +352,9 @@ fn bench_show(path: &str, args: &[String]) -> Result<(), String> {
         quality: quality(args)?,
         mode: mode(args)?,
         exposure: num(args, "--exposure", 0.02)?,
+        ssao: !has(args, "--no-ssao"),
+        ssgi: !has(args, "--no-ssgi"),
+        ssr: !has(args, "--no-ssr"),
         ..Default::default()
     };
     let mut cam = Camera { eye: Vec3::new(0.0, 6.0, 32.0), target: Vec3::new(0.0, 6.0, -4.0), ..Default::default() };

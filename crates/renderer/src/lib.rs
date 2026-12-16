@@ -8,6 +8,9 @@
 //!    shadowed samples), added back with a depth-aware upsample,
 //! 4. bloom (HDR mip chain) + exposure + ACES tone mapping.
 //!
+//! Realistic mode also runs screen-space AO, one-bounce GI and reflections (`screen_space`) between
+//! the forward pass and the haze.
+//!
 //! The same code path serves the desktop viewport (shared egui device), headless captures for
 //! MCP/CLI and the benchmarks.
 
@@ -23,6 +26,7 @@ use std::time::Instant;
 
 pub mod gpu_timer;
 mod mesh;
+mod screen_space;
 mod tiles;
 
 pub use wgpu;
@@ -78,6 +82,10 @@ impl Quality {
             Quality::High => 32,
             Quality::Ultra => 48,
         }
+    }
+    /// Screen-space AO, GI and reflections (Realistic mode); too costly for the two lowest profiles.
+    pub fn screen_space(self) -> bool {
+        !matches!(self, Quality::UltraLow | Quality::Low)
     }
     pub fn label(self) -> &'static str {
         match self {
@@ -140,6 +148,11 @@ pub struct RenderOptions {
     pub frame: u32,
     /// Show clock in seconds: drives strobes and gobo/prism rotation.
     pub time_s: f32,
+    /// Screen-space effects (Realistic mode, and only where `Quality::screen_space`): ambient
+    /// occlusion, one-bounce indirect light, glossy reflections.
+    pub ssao: bool,
+    pub ssgi: bool,
+    pub ssr: bool,
 }
 
 impl Default for RenderOptions {
@@ -157,6 +170,9 @@ impl Default for RenderOptions {
             selected: Vec::new(),
             frame: 0,
             time_s: 0.0,
+            ssao: true,
+            ssgi: true,
+            ssr: true,
         }
     }
 }
@@ -318,6 +334,7 @@ pub struct Renderer {
     beam_lights: u32,
     pub adapter_info: Option<wgpu::AdapterInfo>,
     gpu_timer: Option<gpu_timer::GpuTimer>,
+    ss: screen_space::ScreenSpace,
 }
 
 impl Renderer {
@@ -821,8 +838,10 @@ impl Renderer {
         let instance_buf = Self::instance_buffer(&device, instance_cap);
         let meshes = [mesh::GpuMesh::new(&device, &mesh::cube()), mesh::GpuMesh::new(&device, &mesh::cylinder(24))];
         let gpu_timer = gpu_timer::GpuTimer::new(&device, &queue);
+        let ss = screen_space::ScreenSpace::new(&device, &group0_layout, &scene_sm, &scene_layout, &vertex_layouts);
 
         Self {
+            ss,
             gpu_timer,
             device,
             queue,
@@ -1431,6 +1450,13 @@ impl Renderer {
         let h = ((opts.height.max(1) as f32 * scale).round() as u32).clamp(1, 8192);
         self.ensure_targets(w, h);
         self.build(scene, opts);
+        let on = opts.mode != RenderMode::Work && opts.quality.screen_space();
+        let fx = screen_space::Effects { ao: on && opts.ssao, gi: on && opts.ssgi, ssr: on && opts.ssr };
+        if fx.any() {
+            let t = self.targets.as_ref().expect("targets created above");
+            self.ss.ensure(&self.device, t.size, self.output_generation, &t.depth_view, &t.hdr_view);
+            self.ss.write_params(&self.queue, fx, opts.exposure);
+        }
 
         if self.instances.len() > self.instance_cap {
             self.instance_cap = self.instances.len().next_power_of_two();
@@ -1581,9 +1607,10 @@ impl Renderer {
         };
         written[1] = true;
         if !work {
+            let gbuf = if fx.any() { self.ss.gbuf_attachments() } else { [None, None] };
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("depth prepass"),
-                color_attachments: &[],
+                color_attachments: if fx.any() { &gbuf } else { &[] },
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &targets.depth_view,
                     depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
@@ -1593,7 +1620,7 @@ impl Renderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&self.depth_pipeline);
+            pass.set_pipeline(if fx.any() { self.ss.gbuf_pipeline() } else { &self.depth_pipeline });
             pass.set_bind_group(0, &self.group0, &[]);
             pass.set_vertex_buffer(1, self.instance_buf.slice(..));
             for (m, range) in draws.iter().cloned() {
@@ -1664,6 +1691,10 @@ impl Renderer {
                 stats.triangles += (m.index_count / 3) as u64 * self.beam_lights as u64;
                 stats.draw_calls += 1;
             }
+        }
+        if fx.any() {
+            self.ss.encode(&mut enc, &self.group0, &targets.hdr_view, timer);
+            written[screen_space::TIMER_STAGE] = true;
         }
         if !work && (room_density > 0.0 || haze_count > 0) && self.beam_lights > 0 {
             written[2] = true;
@@ -2237,5 +2268,54 @@ mod tests {
         let (left, right) = (half(20..78), half(82..140));
         assert!(left.iter().any(|p| p[0] > 150) && left.iter().all(|p| p[2] < 30), "left cells must glow red only");
         assert!(right.iter().any(|p| p[2] > 150) && right.iter().all(|p| p[0] < 30), "right cells must glow blue only");
+    }
+
+    /// A spot lights a wall and a floor patch beside a white block: the block's face turned to the
+    /// pool gets bounce light (GI), ambient light is occluded near the block (AO), and the glossy
+    /// floor mirrors the lit wall (SSR).
+    #[test]
+    fn screen_space_effects_add_indirect_light_occlusion_and_reflections() {
+        let mut r = match Renderer::headless() {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("SKIPPED: {e}");
+                return;
+            }
+        };
+        use gnom3d_core::{Command, Document, Fixture, FixtureState, ObjectKind, SceneObject, Transform};
+        let mut doc = Document::default();
+        let state = FixtureState { dimmer: 1.0, zoom_deg: 12.0, ..Default::default() };
+        let spot = ObjectKind::Fixture(Fixture { type_id: "generic.spot".into(), mode: 0, patch: None, state });
+        let hung = Transform { position: Vec3::new(0.0, 5.0, 0.0), rotation_deg: Vec3::new(180.0, 0.0, 0.0) };
+        doc.execute(Command::Insert { object: SceneObject::new("spot", hung, spot), index: None }).unwrap();
+        let block = ObjectKind::Block { size: Vec3::new(1.0, 2.0, 2.0), color: [0.8; 3] };
+        doc.execute(Command::Insert { object: SceneObject::new("b", Transform::at(Vec3::new(2.5, 1.0, 0.0)), block), index: None })
+            .unwrap();
+        // A second, wide spot washes a white wall that the camera sees reflected in the floor.
+        let wash = FixtureState { dimmer: 1.0, zoom_deg: 40.0, ..Default::default() };
+        let wash = ObjectKind::Fixture(Fixture { type_id: "generic.spot".into(), mode: 0, patch: None, state: wash });
+        let side = Transform { position: Vec3::new(-6.0, 3.0, 2.0), rotation_deg: Vec3::new(0.0, 0.0, -90.0) };
+        doc.execute(Command::Insert { object: SceneObject::new("wash", side, wash), index: None }).unwrap();
+        let wall = ObjectKind::Block { size: Vec3::new(0.2, 5.0, 9.0), color: [0.8; 3] };
+        doc.execute(Command::Insert { object: SceneObject::new("w", Transform::at(Vec3::new(5.0, 2.5, 0.0)), wall), index: None }).unwrap();
+        doc.scene.atmosphere.density = 0.0;
+        let cam = Camera { eye: Vec3::new(-1.5, 1.6, 6.0), target: Vec3::new(1.5, 0.8, 0.0), fov_y_deg: 50.0, ortho_height: None };
+        let opts = RenderOptions { width: 320, height: 180, ambient_lux: 0.0, grid: false, bloom: 0.0, ..Default::default() };
+        let luma = |r: &mut Renderer, o: &RenderOptions| mean_luma(&r.capture(&doc.scene, &cam, o).unwrap().0);
+        let off = RenderOptions { ssao: false, ssgi: false, ssr: false, ..opts.clone() };
+        let base = luma(&mut r, &off);
+        let gi = luma(&mut r, &RenderOptions { ssgi: true, ..off.clone() });
+        let ssr = luma(&mut r, &RenderOptions { ssr: true, ..off.clone() });
+        assert!(gi > base + 0.01, "the lit floor must bounce light onto its surroundings: {base} -> {gi}");
+        assert!(ssr > base + 0.01, "the glossy deck must reflect what is lit: {base} -> {ssr}");
+        // AO only takes ambient light away: no change without any.
+        assert!((luma(&mut r, &RenderOptions { ssao: true, ..off.clone() }) - base).abs() < 0.05, "no ambient, nothing to occlude");
+        let lit = RenderOptions { ambient_lux: 800.0, ..off.clone() };
+        let (a, b) = (luma(&mut r, &lit), luma(&mut r, &RenderOptions { ssao: true, ..lit.clone() }));
+        assert!(b < a - 0.05, "ambient light must be occluded near the block: {a} -> {b}");
+        // The effects are a Realistic-mode feature: a low profile skips them.
+        let low = RenderOptions { quality: Quality::Low, ..opts.clone() };
+        let low_off = RenderOptions { ssao: false, ssgi: false, ssr: false, ..low.clone() };
+        assert_eq!(luma(&mut r, &low), luma(&mut r, &low_off));
     }
 }
