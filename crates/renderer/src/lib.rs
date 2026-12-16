@@ -107,8 +107,20 @@ fn beam_basis(a: Vec3) -> (Vec3, Vec3) {
     (u, a.cross(u))
 }
 
+/// What the frame is for. `Work` is the editing viewport: flat studio shading, beams as simple
+/// cones, no shadows, haze, bloom or per-pixel show lighting, so it costs almost nothing.
+/// `Realistic` is the full photometric simulation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RenderMode {
+    Work,
+    #[default]
+    Realistic,
+}
+
 #[derive(Clone, Debug)]
 pub struct RenderOptions {
+    pub mode: RenderMode,
     /// Output size in pixels (the internal size is scaled by the quality profile).
     pub width: u32,
     pub height: u32,
@@ -133,6 +145,7 @@ pub struct RenderOptions {
 impl Default for RenderOptions {
     fn default() -> Self {
         Self {
+            mode: RenderMode::Realistic,
             width: 1280,
             height: 720,
             quality: Quality::Medium,
@@ -243,6 +256,8 @@ pub struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
     scene_pipeline: wgpu::RenderPipeline,
+    work_pipeline: wgpu::RenderPipeline,
+    beam_cone_pipeline: wgpu::RenderPipeline,
     depth_pipeline: wgpu::RenderPipeline,
     screen_pipeline: wgpu::RenderPipeline,
     screen_layout: wgpu::BindGroupLayout,
@@ -571,7 +586,8 @@ impl Renderer {
         // Depth prepass, then shading at `LessEqual` without depth writes: each pixel runs the light
         // loop once, for the surface that is actually visible, instead of once per overlapping layer.
         let hdr_target = [Some(wgpu::ColorTargetState::from(HDR_FORMAT))];
-        let scene_pipe = |label, shade: bool| {
+        // `entry` None = depth only; `write` = depth writes at `Less` (else `LessEqual` read-only).
+        let scene_pipe = |label, entry: Option<&'static str>, write: bool| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&scene_layout),
@@ -584,15 +600,15 @@ impl Renderer {
                 primitive: wgpu::PrimitiveState { cull_mode: Some(wgpu::Face::Back), ..Default::default() },
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: DEPTH_FORMAT,
-                    depth_write_enabled: Some(!shade),
-                    depth_compare: Some(if shade { wgpu::CompareFunction::LessEqual } else { wgpu::CompareFunction::Less }),
+                    depth_write_enabled: Some(write),
+                    depth_compare: Some(if write { wgpu::CompareFunction::Less } else { wgpu::CompareFunction::LessEqual }),
                     stencil: Default::default(),
                     bias: Default::default(),
                 }),
                 multisample: Default::default(),
-                fragment: shade.then(|| wgpu::FragmentState {
+                fragment: entry.map(|entry| wgpu::FragmentState {
                     module: &scene_sm,
-                    entry_point: Some("fs_main"),
+                    entry_point: Some(entry),
                     compilation_options: Default::default(),
                     targets: &hdr_target,
                 }),
@@ -600,8 +616,49 @@ impl Renderer {
                 cache: None,
             })
         };
-        let depth_pipeline = scene_pipe("depth prepass", false);
-        let scene_pipeline = scene_pipe("scene", true);
+        let depth_pipeline = scene_pipe("depth prepass", None, true);
+        let scene_pipeline = scene_pipe("scene", Some("fs_main"), false);
+        // Work mode shades so little that a prepass would cost more than the overdraw it saves.
+        let work_pipeline = scene_pipe("work", Some("fs_work"), true);
+        // Work-mode beams: the cylinder mesh bent into a cone per light, added over the scene.
+        let beam_cone_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("beam cones"),
+            layout: Some(&scene_layout),
+            vertex: wgpu::VertexState {
+                module: &scene_sm,
+                entry_point: Some("vs_beam"),
+                compilation_options: Default::default(),
+                buffers: &vertex_layouts[..1],
+            },
+            primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &scene_sm,
+                entry_point: Some("fs_beam"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: HDR_FORMAT,
+                    blend: Some(wgpu::BlendState {
+                        color: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::One,
+                            dst_factor: wgpu::BlendFactor::One,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                        alpha: wgpu::BlendComponent::REPLACE,
+                    }),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
         let screen_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("led screen"),
             layout: Some(&screen_pipeline_layout),
@@ -770,6 +827,8 @@ impl Renderer {
             device,
             queue,
             scene_pipeline,
+            work_pipeline,
+            beam_cone_pipeline,
             depth_pipeline,
             screen_pipeline,
             screen_layout,
@@ -958,6 +1017,9 @@ impl Renderer {
         casters: &[(&mesh::GpuMesh, std::ops::Range<u32>)],
         mats: &[Mat4],
     ) -> (Vec<u32>, Vec<Vec<(usize, std::ops::Range<u32>)>>) {
+        if mats.is_empty() {
+            return (Vec::new(), Vec::new());
+        }
         // World bounding spheres once per frame; emissive parts (lenses, LED faces) block no light.
         let spheres: Vec<Vec<(u32, glam::Vec4)>> = casters
             .iter()
@@ -1379,7 +1441,8 @@ impl Renderer {
             self.lights_buf = Self::storage(&self.device, self.lights_cap);
             self.rebuild_group0();
         }
-        self.shadow_count = (self.beam_lights as usize).min(MAX_SHADOWED_LIGHTS) as u32;
+        let work = opts.mode == RenderMode::Work;
+        self.shadow_count = if work { 0 } else { (self.beam_lights as usize).min(MAX_SHADOWED_LIGHTS) as u32 };
         let size = opts.quality.shadow_size();
         if self.shadows.size != size || self.shadows.layers < self.shadow_count {
             let layers = self.shadow_count.max(self.shadows.layers).next_power_of_two().min(MAX_SHADOWED_LIGHTS as u32);
@@ -1414,7 +1477,12 @@ impl Renderer {
         // Running haze machines thicken the whole room on top of the scene's haze setting.
         let room_density = scene.atmosphere.density + gnom3d_core::haze::room_density(scene);
         let max_entries = self.device.limits().max_storage_buffer_binding_size as usize / 4;
-        let tiles::Binned { ranges: tile_ranges, list: tile_lights, global } = tiles::bin(&self.lights, vp, w, h, max_entries);
+        // Work mode never walks the light list per pixel: skip the binning.
+        let tiles::Binned { ranges: tile_ranges, list: tile_lights, global } = if work {
+            tiles::Binned { ranges: vec![[0, 0]], list: Vec::new(), global: 0 }
+        } else {
+            tiles::bin(&self.lights, vp, w, h, max_entries)
+        };
         let (ranges_len, lights_len) = (tile_ranges.len() * 2, tile_lights.len());
         let per_tile = tile_ranges.iter().map(|r| r[1] as f32).sum::<f32>() / tile_ranges.len().max(1) as f32;
         let mut regroup = false;
@@ -1436,9 +1504,9 @@ impl Renderer {
         let globals = Globals {
             view_proj: vp.to_cols_array_2d(),
             inv_view_proj: vp.inverse().to_cols_array_2d(),
-            cam_pos: camera.eye.extend(opts.bloom.clamp(0.0, 1.0)).to_array(),
+            cam_pos: camera.eye.extend(if work { 0.0 } else { opts.bloom.clamp(0.0, 1.0) }).to_array(),
             viewport: [w as f32, h as f32, 1.0 / w as f32, 1.0 / h as f32],
-            atmos: [room_density, scene.atmosphere.anisotropy, 1.0, self.shadow_count as f32],
+            atmos: [if work { 0.0 } else { room_density }, scene.atmosphere.anisotropy, 1.0, self.shadow_count as f32],
             params: [opts.ambient_lux, opts.exposure, opts.quality.volume_samples() as f32, opts.frame as f32],
             counts: [self.lights.len() as u32, opts.grid as u32, self.beam_lights, camera.ortho_height.is_some() as u32],
             haze,
@@ -1512,7 +1580,7 @@ impl Renderer {
             ..Default::default()
         };
         written[1] = true;
-        {
+        if !work {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("depth prepass"),
                 color_attachments: &[],
@@ -1542,20 +1610,29 @@ impl Renderer {
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color { r: 0.06, g: 0.065, b: 0.08, a: 1.0 }),
+                        load: wgpu::LoadOp::Clear(if work {
+                            // Neutral studio backdrop, in display terms like the work shading.
+                            let k = 1.0 / opts.exposure.max(1e-6) as f64;
+                            wgpu::Color { r: 0.11 * k, g: 0.115 * k, b: 0.13 * k, a: 1.0 }
+                        } else {
+                            wgpu::Color { r: 0.06, g: 0.065, b: 0.08, a: 1.0 }
+                        }),
                         store: wgpu::StoreOp::Store,
                     },
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &targets.depth_view,
-                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
+                    depth_ops: Some(wgpu::Operations {
+                        load: if work { wgpu::LoadOp::Clear(1.0) } else { wgpu::LoadOp::Load },
+                        store: wgpu::StoreOp::Store,
+                    }),
                     stencil_ops: None,
                 }),
-                timestamp_writes: timer.and_then(|t| t.writes(1, false, true)),
+                timestamp_writes: timer.and_then(|t| t.writes(1, work, true)),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&self.scene_pipeline);
+            pass.set_pipeline(if work { &self.work_pipeline } else { &self.scene_pipeline });
             pass.set_bind_group(0, &self.group0, &[]);
             pass.set_vertex_buffer(1, self.instance_buf.slice(..));
             for (m, range) in draws.iter().cloned() {
@@ -1577,8 +1654,18 @@ impl Renderer {
                     }
                 }
             }
+            if work && self.beam_lights > 0 {
+                let m = &self.meshes[1];
+                pass.set_pipeline(&self.beam_cone_pipeline);
+                pass.set_bind_group(0, &self.group0, &[]);
+                pass.set_vertex_buffer(0, m.vertices.slice(..));
+                pass.set_index_buffer(m.indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..m.index_count, 0, 0..self.beam_lights);
+                stats.triangles += (m.index_count / 3) as u64 * self.beam_lights as u64;
+                stats.draw_calls += 1;
+            }
         }
-        if (room_density > 0.0 || haze_count > 0) && self.beam_lights > 0 {
+        if !work && (room_density > 0.0 || haze_count > 0) && self.beam_lights > 0 {
             written[2] = true;
             {
                 let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1618,9 +1705,9 @@ impl Renderer {
             pass.draw(0..3, 0..1);
             stats.draw_calls += 2;
         }
-        let n_bloom = targets.bloom_chain.len();
+        let n_bloom = if work { 0 } else { targets.bloom_chain.len() };
         written[3] = n_bloom > 0;
-        for (bi, (target, source)) in targets.bloom_chain.iter().enumerate() {
+        for (bi, (target, source)) in targets.bloom_chain.iter().take(n_bloom).enumerate() {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("bloom downsample"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1761,6 +1848,35 @@ mod tests {
         let (dark, s) = r.capture(&scene, &cam, &opts).unwrap();
         assert_eq!(s.active_lights, 0);
         assert!(mean_luma(&dark) < clear, "blackout must be darker");
+    }
+
+    #[test]
+    fn work_mode_is_readable_and_shows_beams_without_haze() {
+        let mut r = match Renderer::headless() {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("SKIPPED: {e}");
+                return;
+            }
+        };
+        let mut scene = gnom3d_core::templates::concert(12);
+        scene.atmosphere.density = 0.0;
+        let cam = Camera::default();
+        let opts = RenderOptions { mode: RenderMode::Work, width: 320, height: 180, ..Default::default() };
+        let (lit, stats) = r.capture(&scene, &cam, &opts).unwrap();
+        assert_eq!(stats.active_lights, 20);
+        for o in &mut scene.objects {
+            if let gnom3d_core::ObjectKind::Fixture(f) = &mut o.kind {
+                f.state.dimmer = 0.0;
+            }
+        }
+        let (dark, _) = r.capture(&scene, &cam, &opts).unwrap();
+        // Studio shading keeps a blacked-out rig readable; the cones add light on top.
+        assert!(mean_luma(&dark) > 20.0, "work mode must not depend on show light: {}", mean_luma(&dark));
+        assert!(mean_luma(&lit) > mean_luma(&dark) + 1.0, "beam cones should show: {} vs {}", mean_luma(&lit), mean_luma(&dark));
+        // Exposure must not change the work look.
+        let (bright, _) = r.capture(&scene, &cam, &RenderOptions { exposure: opts.exposure * 8.0, ..opts.clone() }).unwrap();
+        assert!((mean_luma(&bright) - mean_luma(&dark)).abs() < 2.0);
     }
 
     #[test]

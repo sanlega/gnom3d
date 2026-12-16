@@ -4,7 +4,7 @@ use glam::Vec3;
 use gnom3d_core::camera::Camera;
 use gnom3d_core::project::{self, ProjectFile};
 use gnom3d_core::{ObjectKind, dmx, fixtures, templates};
-use gnom3d_renderer::{Quality, RenderOptions, Renderer};
+use gnom3d_renderer::{Quality, RenderMode, RenderOptions, Renderer};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -14,10 +14,10 @@ USAGE:
   gnom3d-cli new <file.g3d> [--template empty|concert|theatre|club|arena|outdoor] [--fixtures N] [--name NAME]
   gnom3d-cli info <file.g3d>
   gnom3d-cli validate <file.g3d>
-  gnom3d-cli render <file.g3d> <out.png> [--width W] [--height H] [--quality Q]
+  gnom3d-cli render <file.g3d> <out.png> [--width W] [--height H] [--quality Q] [--mode work|realistic]
                     [--eye x,y,z] [--target x,y,z] [--exposure E]
-  gnom3d-cli bench [--fixtures 100,500] [--frames N] [--width W] [--height H] [--quality Q]
-  gnom3d-cli bench --show <file.g3d> [--camera NAME] [--frames N] [--width W] [--height H] [--quality Q] [--out PNG]
+  gnom3d-cli bench [--fixtures 100,500] [--frames N] [--width W] [--height H] [--quality Q] [--mode M]
+  gnom3d-cli bench --show <file.g3d> [--camera NAME] [--frames N] [--width W] [--height H] [--quality Q] [--mode M] [--out PNG]
   gnom3d-cli artnet-test <file.g3d> [--sacn] [--target 127.0.0.1:6454|5568] [--seconds S]
   gnom3d-cli report <file.g3d> <out_dir>
   gnom3d-cli logo <logo.png|.jpg|.svg> | --remove   (logo printed on every report)
@@ -53,6 +53,12 @@ fn vec3(s: &str) -> Result<Vec3, String> {
 fn quality(args: &[String]) -> Result<Quality, String> {
     flag(args, "--quality").map_or(Ok(Quality::Medium), |q| {
         serde_json::from_value(serde_json::Value::String(q.into())).map_err(|_| format!("unknown quality '{q}'"))
+    })
+}
+
+fn mode(args: &[String]) -> Result<RenderMode, String> {
+    flag(args, "--mode").map_or(Ok(RenderMode::Realistic), |m| {
+        serde_json::from_value(serde_json::Value::String(m.into())).map_err(|_| format!("unknown mode '{m}'"))
     })
 }
 
@@ -192,6 +198,7 @@ fn run(args: &[String]) -> Result<(), String> {
                 width: num(args, "--width", 1920)?,
                 height: num(args, "--height", 1080)?,
                 quality: quality(args)?,
+                mode: mode(args)?,
                 exposure: num(args, "--exposure", RenderOptions::default().exposure)?,
                 ..Default::default()
             };
@@ -233,6 +240,7 @@ fn bench(args: &[String]) -> Result<(), String> {
         width: num(args, "--width", 1920)?,
         height: num(args, "--height", 1080)?,
         quality: quality(args)?,
+        mode: mode(args)?,
         ..Default::default()
     };
     let mut r = Renderer::headless()?;
@@ -334,6 +342,7 @@ fn bench_show(path: &str, args: &[String]) -> Result<(), String> {
         width: num(args, "--width", 1920)?,
         height: num(args, "--height", 1080)?,
         quality: quality(args)?,
+        mode: mode(args)?,
         exposure: num(args, "--exposure", 0.02)?,
         ..Default::default()
     };

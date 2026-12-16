@@ -10,7 +10,8 @@ fn fs_tonemap(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     // Lens/atmospheric glow: wide, soft halo around bright lenses and hot spots. Coarser mips
     // weigh more so the halo has a long tail, like scatter in a real lens.
     let uv = frag.xy * g.viewport.zw;
-    let mips = textureNumLevels(hdr_tex);
+    // Bloom strength 0 (work mode) leaves the mip chain stale: do not read it.
+    let mips = select(1u, textureNumLevels(hdr_tex), g.cam_pos.w > 0.0);
     var bloom = vec3<f32>(0.0);
     var wsum = 0.0;
     for (var k = 1u; k < mips; k++) {

@@ -32,7 +32,8 @@ GNOM3D **no es una consola ni un controlador**. No tiene listas de cues ni líne
 - La aplicación de escritorio muestra la insignia **SIMULACIÓN** en la barra superior y arranca con el mensaje «Modo simulación: no se envía DMX a equipos físicos.» en la barra de estado.
 - **Ningún componente de `gnom3d` ni de `gnom3d-mcp` transmite DMX a la red.** Los receptores de Art-Net y sACN solo escuchan.
 - El único programa que envía paquetes DMX es el emisor de pruebas `gnom3d-cli artnet-test`, que apunta a `127.0.0.1` (loopback local) por defecto.
-- La opción **Luz de trabajo** de la barra de herramientas enciende un foco cenital blanco sobre el escenario para trabajar con visibilidad; no forma parte del DMX y no brilla en el haze.
+- El visor principal está siempre en **modo trabajo**: iluminación de estudio fija, haces dibujados como conos simples y lentes con su color, sin sombras, haze ni bloom. Se ve todo desde cualquier ángulo y apenas gasta GPU.
+- **Render realista** (botón de la barra, menú Ver o tecla **R**) abre una ventana aparte con la simulación completa (luz fotométrica, sombras, haze y bloom) desde la misma cámara. Allí se eligen la calidad y la **Luz de trabajo**, un foco cenital blanco que no forma parte del DMX ni brilla en el haze.
 
 ### Convenciones
 

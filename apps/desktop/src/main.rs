@@ -25,7 +25,7 @@ use gnom3d_core::{
     templates,
 };
 use gnom3d_mcp::{Config, Server, Session, http};
-use gnom3d_renderer::{FrameStats, Quality, RenderOptions, Renderer};
+use gnom3d_renderer::{FrameStats, Quality, RenderMode, RenderOptions, Renderer};
 use orbit::{Orbit, View};
 use std::collections::{BTreeMap, HashMap};
 use std::net::Ipv4Addr;
@@ -122,7 +122,7 @@ enum Tool {
 
 const HELP: &str = "Clic: seleccionar (Ctrl+clic: añadir o quitar) · arrastrar en vacío: selección por área\n\
 Arrastrar un objeto: moverlo (Mayús: altura, Ctrl: rejilla de 25 cm; los truss se unen por los extremos)\n\
-W mover · E rotar · M medir · F encuadrar · L biblioteca · 1-4 espacios de trabajo\n\
+W mover · E rotar · M medir · F encuadrar · L biblioteca · R render realista · 1-4 espacios de trabajo\n\
 Clic derecho: menú del objeto · arrastrar con botón derecho: orbitar · central o Mayús+derecho: desplazar · rueda: zoom";
 
 const AXES: [(Vec3, Color32); 3] =
@@ -314,6 +314,12 @@ struct App {
     started: Instant,
     frame: u32,
     stats: FrameStats,
+    /// Realistic render window: open, its renderer (created on first open), egui texture, size in px.
+    render_open: bool,
+    render_renderer: Option<Renderer>,
+    render_tex: Option<(egui::TextureId, u64)>,
+    render_size: (u32, u32),
+    render_stats: FrameStats,
     frame_ms: f32,
     prof: profile::Profiler,
     input: Input,
@@ -406,6 +412,11 @@ impl App {
             started: Instant::now(),
             frame: 0,
             stats: FrameStats::default(),
+            render_open: false,
+            render_renderer: None,
+            render_tex: None,
+            render_size: (1280, 720),
+            render_stats: FrameStats::default(),
             frame_ms: 0.0,
             prof: profile::Profiler::new(),
             input: Input::new(),
@@ -810,6 +821,75 @@ impl App {
         };
     }
 
+    /// Separate OS window with the full simulation of what the viewport shows (same camera).
+    fn render_window(&mut self, ctx: &egui::Context) {
+        if !self.render_open {
+            return;
+        }
+        let id = egui::ViewportId::from_hash_of("gnom3d-realistic-render");
+        let builder = egui::ViewportBuilder::default().with_title("GNOM3D · Render realista").with_inner_size([1280.0, 760.0]);
+        ctx.show_viewport_immediate(id, builder, |ui, _class| {
+            if ui.input(|i| i.viewport().close_requested()) {
+                self.render_open = false;
+            }
+            egui::Panel::top("render-controls").show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Calidad");
+                    for q in Quality::ALL {
+                        if ui.selectable_label(self.quality == q, quality_name(q)).clicked() {
+                            self.quality = q;
+                        }
+                    }
+                    ui.separator();
+                    theme::toggle(ui, &mut self.work_light, "Luz de trabajo")
+                        .on_hover_text("Luz blanca cenital para ver la escena sin show. No es DMX y no brilla en el haze.");
+                    ui.separator();
+                    let s = &self.render_stats;
+                    ui.label(
+                        RichText::new(format!(
+                            "{}×{} · {} luces · CPU {:.1} ms",
+                            s.internal_width, s.internal_height, s.active_lights, s.cpu_ms
+                        ))
+                        .color(theme::MUTED),
+                    );
+                });
+            });
+            egui::CentralPanel::no_frame().show(ui, |ui| {
+                let rect = ui.available_rect_before_wrap();
+                let ppp = ui.ctx().pixels_per_point();
+                let size = (((rect.width() * ppp) as u32).max(16), ((rect.height() * ppp) as u32).max(16));
+                if size != self.render_size {
+                    self.render_size = size;
+                    ui.ctx().request_repaint();
+                }
+                let Some(r) = &self.render_renderer else {
+                    ui.ctx().request_repaint();
+                    return;
+                };
+                let Some(view) = r.output_view() else { return };
+                let generation = r.output_generation;
+                let rs = &self.render_state;
+                let tid = match self.render_tex {
+                    Some((tid, g)) if g == generation => tid,
+                    Some((tid, _)) => {
+                        rs.renderer.write().update_egui_texture_from_wgpu_texture(&rs.device, view, eframe::wgpu::FilterMode::Linear, tid);
+                        tid
+                    }
+                    None => rs.renderer.write().register_native_texture(&rs.device, view, eframe::wgpu::FilterMode::Linear),
+                };
+                self.render_tex = Some((tid, generation));
+                ui.painter().image(tid, rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+            });
+        });
+        if !self.render_open {
+            // Free the window's GPU targets; the texture id is released with the renderer.
+            if let Some((tid, _)) = self.render_tex.take() {
+                self.render_state.renderer.write().free_texture(&tid);
+            }
+            self.render_renderer = None;
+        }
+    }
+
     fn library_window(&mut self, ctx: &egui::Context) {
         if !self.library_open {
             return;
@@ -924,7 +1004,16 @@ impl App {
         let (lo, hi) = library::bounds(scene);
         // Same downlight as the viewport's work light, 8 m above: readable bodies at normal exposure.
         let work_light = Some((lo + hi) / 2.0 + Vec3::new(0.0, 8.0, 3.0));
-        RenderOptions { width, height, quality: Quality::Medium, exposure: self.exposure, work_light, grid: true, ..Default::default() }
+        RenderOptions {
+            mode: RenderMode::Work,
+            width,
+            height,
+            quality: Quality::Medium,
+            exposure: self.exposure,
+            work_light,
+            grid: true,
+            ..Default::default()
+        }
     }
 
     fn lib_renderers(&mut self) -> &mut (Renderer, Renderer) {
@@ -1215,6 +1304,9 @@ impl App {
             if pressed(sc(Modifiers::NONE, Key::L)) {
                 self.library_open = !self.library_open;
             }
+            if pressed(sc(Modifiers::NONE, Key::R)) {
+                self.render_open = !self.render_open;
+            }
             if pressed(sc(Modifiers::NONE, Key::M)) {
                 self.tool = Tool::Measure;
             }
@@ -1344,7 +1436,7 @@ impl App {
                     }
                 });
                 ui.separator();
-                ui.checkbox(&mut self.work_light, "Luz de trabajo");
+                ui.checkbox(&mut self.render_open, "Ventana de render realista   R");
                 if ui.button("Biblioteca   L").clicked() {
                     self.library_open = true;
                 }
@@ -3305,8 +3397,13 @@ impl App {
                     self.look_through = None;
                 }
                 ui.add_space(4.0);
-                theme::toggle(ui, &mut self.work_light, "Luz de trabajo")
-                    .on_hover_text("Luz blanca cenital para trabajar. Solo simulación: no es DMX y no brilla en el haze.");
+                if ui
+                    .selectable_label(self.render_open, "Render realista")
+                    .on_hover_text("Abre una ventana con la simulación completa: luz fotométrica, sombras, haze y bloom. R")
+                    .clicked()
+                {
+                    self.render_open = !self.render_open;
+                }
                 ui.spacing_mut().slider_width = 80.0;
                 ui.label(RichText::new("Haze").color(theme::MUTED));
                 let mut atm = self.scene().atmosphere;
@@ -3613,11 +3710,20 @@ impl App {
                 _ => None,
             })
             .collect();
-        let opts = RenderOptions { width: w, height: h, ..self.render_options() };
+        let opts = RenderOptions { mode: RenderMode::Work, width: w, height: h, grid: true, ..self.render_options() };
         self.prof.mark("motion");
         let t0 = Instant::now();
         self.stats = self.renderer.render(&view_scene, &cam, &opts);
         self.prof.mark("render cpu");
+        if self.render_open {
+            // The realistic window shows the same scene state and camera; its size is from last frame.
+            let (rw, rh) = self.render_size;
+            let ropts = RenderOptions { width: rw, height: rh, ..self.render_options() };
+            let rs = &self.render_state;
+            let r = self.render_renderer.get_or_insert_with(|| Renderer::new(rs.device.clone(), rs.queue.clone()));
+            self.render_stats = r.render(&view_scene, &cam, &ropts);
+            self.prof.mark("render realistic");
+        }
         if self.prof.gpu_wait() {
             self.renderer.wait_idle();
             self.prof.mark("gpu wait");
@@ -4102,6 +4208,7 @@ impl eframe::App for App {
         egui::CentralPanel::no_frame().show(ui, |ui| self.viewport(ui));
         self.prof.mark("overlay");
         self.library_window(&ctx);
+        self.render_window(&ctx);
         self.confirm_window(&ctx);
         self.recovery_window(&ctx);
 
