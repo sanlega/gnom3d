@@ -46,7 +46,7 @@ struct Inst {
 @group(1) @binding(2) var<storage, read> tris: array<vec4<f32>>;
 @group(1) @binding(3) var<storage, read> insts: array<Inst>;
 // Two histories (this frame and the previous one), two vec4 per pixel: rgb mean + samples, then
-// luminance mean and mean square (the pixel's variance, for the denoiser).
+// the mean of |rgb|² (the pixel's colour variance, for the denoiser).
 @group(1) @binding(4) var<storage, read_write> accum: array<vec4<f32>>;
 // Per screen 20 words (model matrix as f32 bits, pixels x, pixels y, offset of its RGBA8 pixels), then the pixels.
 @group(1) @binding(5) var<storage, read> screens: array<u32>;
@@ -692,7 +692,7 @@ fn cs_atrous(@builtin(global_invocation_id) gid: vec3<u32>) {
     let out = (at.dst - 1u) * pt.size.x * pt.size.y + idx;
     // The pixel's noise, from the variance blurred over 3×3 (one pixel's estimate is itself noisy).
     // Under 8 samples that estimate is unreliable (one sample has none at all): the first pass also
-    // takes the spread of the 3×3 luminances, fading out as the history grows.
+    // takes the spread of the 3×3 colours, fading out as the history grows.
     // Only neighbours on the same surface count, so a lit face does not raise the noise or the
     // reference of the dark face next to it.
     var v = 0.0;

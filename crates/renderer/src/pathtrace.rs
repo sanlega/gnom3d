@@ -403,13 +403,14 @@ impl Renderer {
         }
         let small = |label| storage(&self.device, label, 16, wgpu::BufferUsages::empty());
         (st.accum, st.guide, st.filt) = (small("path accumulation"), small("path guide"), small("path denoise"));
-        (st.tris, st.insts, st.nodes) = (small("path triangles"), small("path instances"), small("path nodes"));
+        (st.tris, st.insts, st.nodes, st.screens) =
+            (small("path triangles"), small("path instances"), small("path nodes"), small("path screens"));
         if let Some(hw) = st.hw.as_mut() {
             hw.blas.clear();
             hw.tlas = None;
         }
         st.blas.clear();
-        (st.size, st.geometry, st.groups, st.key, st.samples) = ((0, 0), None, None, 0, 0);
+        (st.size, st.geometry, st.groups, st.key, st.samples, st.screen_hash) = ((0, 0), None, None, 0, 0, 0);
     }
 
     /// Adds `opts.path_spp` samples per pixel to the accumulation (nothing once it holds

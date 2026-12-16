@@ -2376,11 +2376,13 @@ impl Renderer {
     pub fn render(&mut self, scene: &Scene, camera: &Camera, opts: &RenderOptions) -> FrameStats {
         let t0 = Instant::now();
         let scale = opts.quality.render_scale();
-        let w = ((opts.width.max(1) as f32 * scale).round() as u32).clamp(1, 8192);
-        let h = ((opts.height.max(1) as f32 * scale).round() as u32).clamp(1, 8192);
+        let max = self.device.limits().max_texture_dimension_2d;
+        let w = ((opts.width.max(1) as f32 * scale).round() as u32).clamp(1, max);
+        let h = ((opts.height.max(1) as f32 * scale).round() as u32).clamp(1, max);
         self.ensure_targets(w, h);
         self.build(scene, opts);
         if opts.mode == RenderMode::PathTraced {
+            self.stale_shadows = false; // no shadow maps here
             let mut stats = self.render_path_traced(scene, camera, opts, (w, h));
             stats.cpu_ms = t0.elapsed().as_secs_f32() * 1000.0;
             return stats;
@@ -2422,6 +2424,12 @@ impl Renderer {
         // Moved geometry or renumbered lights: every map must be drawn again now.
         let fresh = self.instances_dirty || self.lights.len() != self.last_light_count;
         self.last_light_count = self.lights.len();
+        if work && fresh {
+            // The change is consumed here without drawing maps: none may be reused later.
+            for slot in &mut self.shadows.slots {
+                slot.drawn = None;
+            }
+        }
         if !work {
             if self.shadows.quality != Some(opts.quality) {
                 self.shadows = Self::shadow_atlas(&self.device, Some(opts.quality));
