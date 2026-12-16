@@ -21,11 +21,13 @@ pub struct Orbit {
     pub pitch: f32,
     pub distance: f32,
     pub view: View,
+    /// Vertical field of view of the perspective camera.
+    pub fov_y_deg: f32,
 }
 
 impl Default for Orbit {
     fn default() -> Self {
-        Self { target: Vec3::new(0.0, 3.0, 0.0), yaw: 0.0, pitch: 0.18, distance: 24.0, view: View::Perspective }
+        Self { target: Vec3::new(0.0, 3.0, 0.0), yaw: 0.0, pitch: 0.18, distance: 24.0, view: View::Perspective, fov_y_deg: 45.0 }
     }
 }
 
@@ -43,7 +45,7 @@ impl Orbit {
         };
         // Orthographic eyes sit far away so the whole scene is in front of the near plane.
         let dist = if ortho.is_some() { 500.0 } else { self.distance };
-        Camera { eye: self.target + dir * dist, target: self.target, fov_y_deg: 45.0, ortho_height: ortho }
+        Camera { eye: self.target + dir * dist, target: self.target, fov_y_deg: self.fov_y_deg, ortho_height: ortho }
     }
 
     pub fn rotate(&mut self, delta: Vec2) {

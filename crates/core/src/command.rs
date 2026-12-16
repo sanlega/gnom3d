@@ -615,13 +615,16 @@ pub struct Document {
     undo: Vec<Command>,
     redo: Vec<Command>,
     gesture: Option<String>,
-    /// Increments on every change; lets views and autosave detect modifications cheaply.
+    /// Increments on every change; lets views and autosave detect modifications cheaply. Each
+    /// document starts in its own range, so opening another show never repeats a revision.
     pub revision: u64,
 }
 
 impl Document {
     pub fn new(scene: Scene) -> Self {
-        Self { scene, ..Default::default() }
+        static EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let revision = EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed) << 32;
+        Self { scene, revision, ..Default::default() }
     }
 
     pub fn execute(&mut self, cmd: Command) -> Result<Outcome, CommandError> {

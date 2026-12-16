@@ -388,7 +388,7 @@ impl Renderer {
         globals.params = [opts.ambient_lux, opts.exposure, 0.0, opts.frame as f32];
         // Same tone mapper and dither as the raster realistic view; no auto exposure.
         globals.post = [opts.tone_mapper as u32, 0, 1, 0];
-        [globals.grade, globals.grade2] = opts.look.rows(1.0);
+        [globals.grade, globals.grade2] = opts.look.rows(opts.ae_compensation_ev, 1.0);
         queue.write_buffer(&self.globals_buf, 0, bytemuck::bytes_of(&globals));
 
         let targets = self.targets.as_ref().expect("targets created by render");

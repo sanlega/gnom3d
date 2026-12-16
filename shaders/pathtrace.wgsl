@@ -42,7 +42,8 @@ struct Inst {
 @group(1) @binding(4) var<storage, read_write> accum: array<vec4<f32>>;
 // Per screen 20 words (model matrix as f32 bits, pixels x, pixels y, offset of its RGBA8 pixels), then the pixels.
 @group(1) @binding(5) var<storage, read> screens: array<u32>;
-// Per pixel, from the first sample: normal and distance of the first surface hit (w < 0 = sky).
+// Per pixel, from the first sample: normal and distance of the first surface hit (w = -1: sky,
+// w = -2: a light-emitting face, a lens or a lit LED). The denoiser only mixes pixels of one kind.
 // Guides the denoiser so it never blurs across an edge.
 @group(1) @binding(6) var<storage, read_write> guide: array<vec4<f32>>;
 
@@ -540,7 +541,7 @@ fn path(o0: vec3<f32>, d0: vec3<f32>, rng: ptr<function, u32>, first: ptr<functi
         }
         let s = surface(o, d, hit);
         if depth == 0u {
-            *first = vec4<f32>(s.n, hit.t);
+            *first = vec4<f32>(s.n, select(hit.t, -2.0, luma(s.emit) > 0.0));
             tprim = min(tprim, hit.t);
             fog = select(exp(-pt.atmos.x * hit.t), 1.0, pt.eye.w > 0.5);
         }
@@ -612,7 +613,11 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     var first = vec4<f32>(0.0, 0.0, 0.0, -1.0);
     for (var s = 0u; s < pt.size.w; s++) {
         var rng = pcg(idx ^ pcg((pt.size.z + s) * 2654435761u + 1u));
-        let px = (vec2<f32>(gid.xy) + vec2<f32>(rand(&rng), rand(&rng))) / vec2<f32>(f32(pt.size.x), f32(pt.size.y));
+        var jitter = vec2<f32>(rand(&rng), rand(&rng));
+        if pt.size.z + s == 0u {
+            jitter = vec2<f32>(0.5); // the guide's sample: the pixel centre, not a random corner
+        }
+        let px = (vec2<f32>(gid.xy) + jitter) / vec2<f32>(f32(pt.size.x), f32(pt.size.y));
         let ndc = vec2<f32>(px.x * 2.0 - 1.0, 1.0 - px.y * 2.0);
         let near = unproject(vec3<f32>(ndc, 0.0));
         let far = unproject(vec3<f32>(ndc, 1.0));
@@ -626,7 +631,8 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         // A NaN or infinite sample would poison the pixel for good.
         if c.x >= 0.0 && c.y >= 0.0 && c.z >= 0.0 && c.x < FAR && c.y < FAR && c.z < FAR {
             sum += c;
-            sum2 += luma(c) * luma(c);
+            let l = min(luma(c), 1e4); // a lens squared stays far from f32 overflow over 1000s of samples
+            sum2 += l * l;
         }
     }
     let restart = pt.size.z == 0u;
@@ -653,6 +659,16 @@ fn squash(c: vec3<f32>) -> vec3<f32> {
     return c * e / (1.0 + luma(c) * e);
 }
 
+// 0 surface, 1 sky, 2 light-emitting face.
+fn kind(w: f32) -> i32 {
+    return select(select(1, 2, w < -1.5), 0, w >= 0.0);
+}
+
+fn unsquash(s: vec3<f32>) -> vec3<f32> {
+    let e = bitcast<f32>(pt.denoise.y);
+    return s / (e * max(1.0 - luma(s), 1e-3));
+}
+
 @fragment
 fn fs_resolve(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let p = vec2<i32>(frag.xy);
@@ -660,6 +676,7 @@ fn fs_resolve(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let idx = u32(p.y) * pt.size.x + u32(p.x);
     let n = f32(max(pt.counts.w, 1u));
     let c0 = pixel(idx, n);
+    let g0 = guide[idx];
     if pt.denoise.x == 0u {
         return vec4<f32>(c0.xyz, 1.0);
     }
@@ -667,28 +684,38 @@ fn fs_resolve(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     // (normal, depth), and by how much their colour differs compared to the noise around this
     // pixel. As samples add up the noise shrinks, the colour test tightens and the filter fades.
     // Noise: the variance of the mean over 3×3 (one pixel's own estimate is itself noisy), and
-    // under 16 samples at least the spread of the 3×3 colours. Both in the squashed domain.
+    // fading out by 16 samples, at least the spread of the 3×3 colours. All in the squashed
+    // domain, and only over neighbours of the same kind (surface, sky, emitter).
     let e = bitcast<f32>(pt.denoise.y);
     let s0 = squash(c0.xyz);
     var var_sum = 0.0;
     var spread = 0.0;
     var local = vec3<f32>(0.0);
+    var count = 0.0;
     for (var y = -1; y <= 1; y++) {
         for (var x = -1; x <= 1; x++) {
             let q = clamp(p + vec2<i32>(x, y), vec2<i32>(0), size - 1);
-            let cq = pixel(u32(q.y) * pt.size.x + u32(q.x), n);
+            let i = u32(q.y) * pt.size.x + u32(q.x);
+            let gq = guide[i];
+            if kind(gq.w) != kind(g0.w) {
+                continue;
+            }
+            let cq = pixel(i, n);
             // d(squash)/d(luminance) turns the luminance variance into the squashed one.
             let k = e / ((1.0 + luma(cq.xyz) * e) * (1.0 + luma(cq.xyz) * e));
             var_sum += cq.w * k * k;
-            local += squash(cq.xyz) / 9.0;
+            local += squash(cq.xyz);
             let d = luma(squash(cq.xyz)) - luma(s0);
             spread += d * d;
+            count += 1.0;
         }
     }
-    let noise = max(var_sum / 9.0, select(0.0, spread / 8.0, n < 16.0));
+    local /= count; // the centre always counts
+    let early = clamp((16.0 - n) / 12.0, 0.0, 1.0);
+    let noise = max(var_sum / count, early * spread / max(count - 1.0, 1.0));
     let sigma = 4.0 * sqrt(noise) + 1e-3;
-    let g0 = guide[idx];
-    var sum = c0.xyz;
+    // Blended squashed, as the eye will see it: one firefly cannot brighten its whole window.
+    var sum = s0;
     var wsum = 1.0;
     for (var y = -3; y <= 3; y++) {
         for (var x = -3; x <= 3; x++) {
@@ -698,23 +725,23 @@ fn fs_resolve(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
             let q = clamp(p + vec2<i32>(x, y), vec2<i32>(0), size - 1);
             let i = u32(q.y) * pt.size.x + u32(q.x);
             let gq = guide[i];
-            if (g0.w < 0.0) != (gq.w < 0.0) {
-                continue; // sky next to a surface
+            if kind(gq.w) != kind(g0.w) {
+                continue; // a lens next to a wall, sky next to a surface
             }
             var w = exp(-f32(x * x + y * y) / 8.0);
             if g0.w >= 0.0 {
                 w *= pow(max(dot(g0.xyz, gq.xyz), 0.0), 32.0);
                 w *= exp(-abs(g0.w - gq.w) / (0.02 * g0.w * f32(abs(x) + abs(y)) + 0.05));
             }
-            let cq = pixel(i, n).xyz;
+            let sq = squash(pixel(i, n).xyz);
             // Against the 3×3 mean, not the pixel itself: a pixel's own noise would otherwise pick
             // neighbours like it (dark ones for a dark pixel) and the sparse bright samples of
             // bounce light would be lost, darkening the picture until it converges.
-            let diff = abs(squash(cq) - local);
+            let diff = abs(sq - local);
             w *= exp(-max(diff.x, max(diff.y, diff.z)) / sigma);
-            sum += cq * w;
+            sum += sq * w;
             wsum += w;
         }
     }
-    return vec4<f32>(sum / wsum, 1.0);
+    return vec4<f32>(unsquash(sum / wsum), 1.0);
 }

@@ -38,9 +38,15 @@ impl HazeSim {
             let f = self.fill.entry(o.id).or_insert(0.0);
             let out = output.clamp(0.0, 1.0);
             // df/dt = output·(1 − f)/fill_time − f/decay_time
-            let next = (*f + (out * (1.0 - *f) / FILL_TIME_S - *f / DECAY_TIME_S) * dt).clamp(0.0, 1.0);
-            // Against where it is heading, not this frame's step: tiny steps at high frame rates add up.
-            changing |= (steady_fill(out) - next).abs() > 1e-3;
+            let mut next = (*f + (out * (1.0 - *f) / FILL_TIME_S - *f / DECAY_TIME_S) * dt).clamp(0.0, 1.0);
+            // Against where it is heading, not this frame's step: tiny steps at high frame rates add
+            // up. The last percent of an exponential approach takes as long as the rest and cannot
+            // be seen: land on it, so the views stop redrawing.
+            let steady = steady_fill(out);
+            if (steady - next).abs() < 0.01 {
+                next = steady;
+            }
+            changing |= next != *f;
             *f = next;
             *fill = next;
         }

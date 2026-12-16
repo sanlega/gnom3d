@@ -2,6 +2,27 @@
 
 ## Sin publicar
 
+- Ventana de render, segunda pasada: la cámara libre hereda objetivo y encuadre al tocarla (también
+  desde planta/alzado), «Igual que el visor» usa el objetivo del visor, el paneo sigue al objetivo y
+  arrastrar con cualquier botón gira (rueda o Mayús desplaza). Cambiar un ajuste se ve al momento
+  (antes esperaba a otro evento), no dibuja antes de conocer su tamaño, libera la GPU al cerrarse
+  por cualquier vía y «Capturar el show ahora» reinicia aunque haya terminado. Compensación de la
+  autoexposición separada de los estilos (`RenderOptions::ae_compensation_ev`), luz de sala en lux,
+  luz de trabajo propia y deslizadores con doble clic para restablecer.
+- Contraste aplicado sobre la imagen ya mapeada (curva en pasos alrededor del gris medio que mantiene
+  el blanco): antes multiplicaba la luz antes de la curva y quemaba los haces o agrisaba AgX.
+- Filtro de ruido del fotorrealista: no mezcla lentes ni pantallas con superficies, mezcla en el
+  dominio visible (una luciérnaga no ilumina su vecindad), se retira de forma continua y la muestra
+  guía va al centro del píxel; la varianza ya no puede desbordar.
+- Realismo: todas las luces proyectan sombra (cinco niveles de mapa; los pequeños se redibujan por
+  turnos y con un solo muestreo), así las paredes ya no reciben luz que atraviesa decorado y público
+  (pared derecha 88 → 30, path tracing 25). Suelo y decorado mate; las tarimas oscuras siguen
+  brillantes.
+- Las revisiones de documento son únicas por documento: abrir otro show ya no deja la vista o el
+  render con la imagen anterior. El visor redibuja al mover una reproducción en pausa o al quedarse el
+  último look de la consola, dibuja el último paso de un movimiento y no dibuja minimizado. El haze
+  deja de contar como animación al llegar al 1 % de su nivel final; la biblioteca gira a 30 fps.
+
 - Ventana de render realista rehecha (`apps/desktop/src/render_window.rs`): cámara propia (seguir el
   visor, libre con ratón o una cámara del show), objetivo en mm, exposición manual o automática con
   compensación, estilos de cámara, balance de blancos, contraste, saturación, curva de altas luces,

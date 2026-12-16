@@ -36,7 +36,8 @@ pub struct Session {
 
 impl Session {
     pub fn new(name: impl Into<String>, scene: Scene) -> Self {
-        Self { doc: Document::new(scene), name: name.into(), path: None, saved_revision: 0 }
+        let doc = Document::new(scene);
+        Self { saved_revision: doc.revision, doc, name: name.into(), path: None }
     }
     pub fn is_dirty(&self) -> bool {
         self.doc.revision != self.saved_revision

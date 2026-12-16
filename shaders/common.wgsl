@@ -126,6 +126,12 @@ fn shadow_surface(i: u32, p: vec3<f32>, n: vec3<f32>, ndl: f32, frag: vec2<f32>)
     let hi = s.rect.xy + s.rect.zw - tx * 1.5;
     let zr = shadow_linear(s, u.z);
     let slope = min(sin_t / max(ndl, 0.05), 8.0);
+    // The small maps of the least important lights (lens radius stored negative): one bilinear
+    // compare, no penumbra search. Their soft edge would be a texel or two anyway.
+    if s.params.w < 0.0 {
+        let zc1 = u.z - texel_w * (1.0 + slope) * s.params.y * s.params.z / ((s.params.z - s.params.y) * zr * zr);
+        return textureSampleCompareLevel(shadow_atlas, shadow_sampler, clamp(u.xy, lo, hi), zc1);
+    }
     let a = fract(52.9829189 * fract(dot(frag, vec2<f32>(0.06711056, 0.00583715)))) * 2.0 * PI;
     let rot = vec2<f32>(cos(a), sin(a));
     // Blocker search over a fixed 4-texel disc.

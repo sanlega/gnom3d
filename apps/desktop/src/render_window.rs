@@ -28,25 +28,25 @@ const LOOKS: [(&str, &str, ToneMapper, Look); 4] = [
         "Natural",
         "Lo que ve el ojo: colores de los LED tal cual, sin retoque",
         ToneMapper::Neutral,
-        Look { white_balance_k: 6500.0, contrast: 1.0, saturation: 1.0, vignette: 0.0, ae_compensation_ev: 0.0 },
+        Look { white_balance_k: 6500.0, contrast: 1.0, saturation: 1.0, vignette: 0.0 },
     ),
     (
         "Cine",
         "Cámara de cine: las luces fuertes se van a blanco con suavidad, algo más de contraste",
         ToneMapper::Agx,
-        Look { white_balance_k: 6000.0, contrast: 1.15, saturation: 1.2, vignette: 0.2, ae_compensation_ev: 0.0 },
+        Look { white_balance_k: 6000.0, contrast: 1.15, saturation: 1.15, vignette: 0.2 },
     ),
     (
         "Foto concierto",
         "Negros profundos, color intenso y viñeta, como una foto de festival",
         ToneMapper::Agx,
-        Look { white_balance_k: 5600.0, contrast: 1.35, saturation: 1.4, vignette: 0.35, ae_compensation_ev: -0.3 },
+        Look { white_balance_k: 5600.0, contrast: 1.35, saturation: 1.3, vignette: 0.35 },
     ),
     (
         "Televisión",
         "Cámara de broadcast balanceada a 5600 K: imagen limpia y brillante",
         ToneMapper::Aces,
-        Look { white_balance_k: 5600.0, contrast: 0.95, saturation: 1.05, vignette: 0.0, ae_compensation_ev: 0.3 },
+        Look { white_balance_k: 5600.0, contrast: 0.9, saturation: 1.05, vignette: 0.0 },
     ),
 ];
 
@@ -66,6 +66,8 @@ pub struct RenderView {
     /// Manual exposure in stops over the app default.
     ev: f32,
     auto_exposure: bool,
+    /// Auto exposure: stops brighter (+) or darker (−) than what the meter asks for.
+    ae_comp: f32,
     tone: ToneMapper,
     look: Look,
     /// Glow around lenses and hot spots, 0..1 of the renderer's range.
@@ -76,14 +78,22 @@ pub struct RenderView {
     fps: u32,
     max_samples: u32,
     denoise: bool,
+    /// The plain white light over the stage, for this window only.
+    work_light: bool,
+    /// House light: what lights the venue without the show (lux, as a uniform sky).
+    house_lux: f32,
     last_render: Option<Instant>,
     /// What the last frame showed; a different key means draw again.
     last_key: String,
-    /// Frames still to draw after a change, while TAA and the auto exposure settle.
-    settle: u32,
+    /// The show changed since the last drawn frame (a frame skipped by the cap still owes a draw).
+    owed: bool,
+    /// Keep drawing until then after a change, while the auto exposure adapts.
+    settle_until: Option<Instant>,
     /// Path tracing: the scene as it was when the refinement started, and the document revision.
     frozen: Option<(Scene, u64, f32)>,
     refreeze: bool,
+    /// Bumped by "Capturar el show ahora", so the refinement restarts even when converged.
+    freeze_gen: u32,
     minimized: bool,
     /// Last message about saving an image.
     note: String,
@@ -97,13 +107,14 @@ impl Default for RenderView {
             quality: Quality::High,
             renderer: None,
             tex: None,
-            size: (1280, 720),
+            size: (0, 0),
             stats: FrameStats::default(),
             source: Source::Viewport,
             orbit: Orbit::default(),
-            focal_mm: 35.0,
+            focal_mm: 29.0,
             ev: 0.0,
             auto_exposure: false,
+            ae_comp: 0.0,
             tone: ToneMapper::default(),
             look: Look::default(),
             bloom: 0.25,
@@ -111,11 +122,15 @@ impl Default for RenderView {
             fps: 30,
             max_samples: 256,
             denoise: true,
+            work_light: false,
+            house_lux: 3.0,
             last_render: None,
             last_key: String::new(),
-            settle: 0,
+            owed: false,
+            settle_until: None,
             frozen: None,
             refreeze: false,
+            freeze_gen: 0,
             minimized: false,
             note: String::new(),
         }
@@ -127,39 +142,55 @@ fn fov_deg(focal_mm: f32) -> f32 {
     (2.0 * (12.0 / focal_mm).atan()).to_degrees()
 }
 
-/// Orbit camera that sees what `cam` sees.
-fn orbit_from(cam: &Camera) -> Orbit {
+/// Full-frame focal length with this vertical field of view.
+fn focal_mm(fov_deg: f32) -> f32 {
+    12.0 / (fov_deg.to_radians() / 2.0).tan()
+}
+
+/// Perspective orbit camera that sees what `cam` sees. A plan or elevation becomes the same
+/// direction seen from far enough to frame the same height.
+fn orbit_from(cam: &Camera, fov_y_deg: f32) -> Orbit {
     let d = cam.eye - cam.target;
-    let dist = d.length().max(0.5);
-    let n = d / dist;
+    let n = d.normalize_or(glam::Vec3::Z);
+    let dist = match cam.ortho_height {
+        Some(h) => h / 2.0 / (fov_y_deg.to_radians() / 2.0).tan(),
+        None => d.length(),
+    }
+    .clamp(0.5, 800.0);
     Orbit {
         target: cam.target,
         yaw: n.x.atan2(n.z),
         pitch: n.y.clamp(-1.0, 1.0).asin().clamp(-1.5, 1.5),
         distance: dist,
         view: View::Perspective,
+        fov_y_deg,
     }
 }
 
-/// Frames drawn after the last change: TAA settles in ~24, the auto exposure in ~1.5 s.
-const SETTLE_FRAMES: u32 = 50;
+/// How long the window keeps drawing after a change so the auto exposure can adapt (~0.5 s
+/// time constant).
+const AE_SETTLE: Duration = Duration::from_secs(2);
 
 impl App {
     /// Camera of the render window, given the viewport's.
     fn render_camera(&self, viewport: &Camera) -> Camera {
+        self.camera_of(self.rview.source, viewport)
+    }
+
+    /// What the window shows from \`source\`, before any navigation.
+    fn render_camera_from(&self, source: Source) -> Camera {
+        self.camera_of(source, &self.view_camera())
+    }
+
+    fn camera_of(&self, source: Source, viewport: &Camera) -> Camera {
         let rv = &self.rview;
-        let lens = |mut c: Camera| {
-            if c.ortho_height.is_none() {
-                c.fov_y_deg = fov_deg(rv.focal_mm);
-            }
-            c
-        };
-        match rv.source {
-            Source::Viewport => lens(*viewport),
-            Source::Free => lens(rv.orbit.camera()),
+        let free = || Camera { fov_y_deg: fov_deg(rv.focal_mm), ..rv.orbit.camera() };
+        match source {
+            Source::Viewport => *viewport,
+            Source::Free => free(),
             Source::Scene(id) => {
                 let sc = self.scene();
-                sc.get(id).and_then(|o| Camera::from_object(sc, o)).unwrap_or_else(|| lens(rv.orbit.camera()))
+                sc.get(id).and_then(|o| Camera::from_object(sc, o)).unwrap_or_else(free)
             }
         }
     }
@@ -175,79 +206,101 @@ impl App {
             height: ((h as f32 * s) as u32).max(16),
             exposure: DEFAULT_EXPOSURE * rv.ev.exp2(),
             auto_exposure: rv.auto_exposure,
+            ae_compensation_ev: rv.ae_comp,
             tone_mapper: rv.tone,
             look: rv.look,
             bloom: rv.bloom * 0.2,
+            work_light: rv.work_light.then(|| self.work_light_position()),
+            ambient_lux: rv.house_lux,
+            grid: false,
+            selected: Vec::new(),
             ..self.render_options()
         }
     }
 
     /// Draws the render window's picture when it needs it. `dynamic` = the scene changes by itself
-    /// this frame (DMX, motion, haze, media). Returns how soon it wants the next frame, if at all.
-    pub(crate) fn render_realistic(&mut self, view_scene: &Scene, viewport_cam: &Camera, dynamic: bool) -> Option<Duration> {
-        if !self.rview.open || self.rview.minimized {
+    /// this frame (DMX, motion, haze, media); `show` fingerprints the DMX input, so a paused
+    /// playback scrubbed or a console's last look also redraws. Returns how soon it wants the next
+    /// frame, if at all.
+    pub(crate) fn render_realistic(&mut self, view_scene: &Scene, viewport_cam: &Camera, dynamic: bool, show: u64) -> Option<Duration> {
+        if !self.rview.open || self.rview.minimized || self.rview.size.0 == 0 {
             return None;
         }
         let cam = self.render_camera(viewport_cam);
         let mut opts = self.realistic_options();
         let revision = self.mcp.session.doc.revision;
         let path = opts.mode == RenderMode::PathTraced;
+        let rv = &mut self.rview;
         if path {
             // Refine a still: the scene as it was when the refinement started. Editing the show,
             // or the button in the panel, takes a new one.
-            let stale = self.rview.frozen.as_ref().is_none_or(|(_, rev, _)| *rev != revision);
-            if stale || self.rview.refreeze {
-                self.rview.frozen = Some((view_scene.clone(), revision, opts.time_s));
-                self.rview.refreeze = false;
+            let stale = rv.frozen.as_ref().is_none_or(|(_, rev, _)| *rev != revision);
+            if stale || rv.refreeze {
+                rv.frozen = Some((view_scene.clone(), revision, opts.time_s));
+                rv.refreeze = false;
             }
-            let t = self.rview.frozen.as_ref().map_or(0.0, |f| f.2);
+            let t = rv.frozen.as_ref().map_or(0.0, |f| f.2);
             opts = RenderOptions {
-                selected: Vec::new(),
                 path_spp: 1,
-                path_max_samples: self.rview.max_samples,
-                path_denoise: self.rview.denoise,
+                path_max_samples: rv.max_samples,
+                path_denoise: rv.denoise,
+                auto_exposure: false,
                 time_s: t,
                 ..opts
             };
         } else {
-            self.rview.frozen = None;
+            rv.frozen = None;
+            rv.owed |= dynamic;
         }
-        let key = format!("{cam:?}{:?}{revision}", RenderOptions { frame: 0, time_s: 0.0, ..opts.clone() });
-        let changed = key != self.rview.last_key;
-        let refining = path && self.rview.stats.samples < self.rview.max_samples;
-        if !(changed || refining || self.rview.settle > 0 || (dynamic && !path)) {
+        let show = if path { rv.freeze_gen as u64 } else { show };
+        let key = format!("{cam:?}{:?}{revision}/{show}", RenderOptions { frame: 0, time_s: 0.0, ..opts.clone() });
+        let changed = key != rv.last_key;
+        let refining = path && rv.stats.samples < rv.max_samples;
+        let r = rv.renderer.as_ref();
+        let settling = !path && (rv.settle_until.is_some_and(|t| Instant::now() < t) || r.is_some_and(|r| r.taa_converging()));
+        if !(changed || refining || settling || rv.owed) {
             return None;
         }
         // Frame cap, also while the camera moves (the path tracer is paced by the GPU instead).
-        let period = Duration::from_secs_f32(1.0 / self.rview.fps.max(1) as f32);
-        if !path
-            && self.rview.fps > 0
-            && let Some(left) = self.rview.last_render.map(|t| period.saturating_sub(t.elapsed())).filter(|d| !d.is_zero())
-        {
+        let period = if rv.fps > 0 && !path { Duration::from_secs_f32(1.0 / rv.fps as f32) } else { Duration::ZERO };
+        if let Some(left) = rv.last_render.map(|t| period.saturating_sub(t.elapsed())).filter(|d| !d.is_zero()) {
             return Some(left);
         }
         if changed {
-            self.rview.last_key = key;
-            self.rview.settle = SETTLE_FRAMES;
+            rv.last_key = key;
+            rv.settle_until = (rv.auto_exposure && !path).then(|| Instant::now() + AE_SETTLE);
         }
-        self.rview.last_render = Some(Instant::now());
-        self.rview.settle = self.rview.settle.saturating_sub(1);
+        rv.last_render = Some(Instant::now());
+        rv.owed = false;
         let rs = &self.render_state;
-        let r = self.rview.renderer.get_or_insert_with(|| Renderer::new(rs.device.clone(), rs.queue.clone()));
-        let scene = if path { self.rview.frozen.as_ref().map_or(view_scene, |f| &f.0) } else { view_scene };
-        self.rview.stats = r.render(scene, &cam, &opts);
-        if path {
-            (self.rview.stats.samples < self.rview.max_samples).then_some(Duration::ZERO)
+        let r = rv.renderer.get_or_insert_with(|| Renderer::new(rs.device.clone(), rs.queue.clone()));
+        let scene = if path { rv.frozen.as_ref().map_or(view_scene, |f| &f.0) } else { view_scene };
+        rv.stats = r.render(scene, &cam, &opts);
+        let more = if path {
+            rv.stats.samples < rv.max_samples
         } else {
-            (self.rview.settle > 0 || dynamic).then_some(if self.rview.fps > 0 { period } else { Duration::ZERO })
-        }
+            dynamic || r.taa_converging() || rv.settle_until.is_some_and(|t| Instant::now() < t)
+        };
+        more.then_some(period)
     }
 
     /// Separate OS window with the full simulation and a camera of its own.
     pub(crate) fn render_window(&mut self, ctx: &egui::Context) {
         if !self.rview.open {
+            // Closed from here, the R key, the toolbar or the menu: free the window's GPU targets
+            // and the frozen scene.
+            if let Some((tid, _)) = self.rview.tex.take() {
+                self.render_state.renderer.write().free_texture(&tid);
+            }
+            self.rview.renderer = None;
+            self.rview.frozen = None;
+            self.rview.last_key.clear();
+            self.rview.size = (0, 0);
             return;
         }
+        // The picture is drawn before this UI runs (with the main viewport): a change made here
+        // needs one more frame to show.
+        let before = self.render_state_key();
         let id = egui::ViewportId::from_hash_of("gnom3d-realistic-render");
         let builder = egui::ViewportBuilder::default().with_title("GNOM3D · Render realista").with_inner_size([1440.0, 820.0]);
         ctx.show_viewport_immediate(id, builder, |ui, _class| {
@@ -261,15 +314,16 @@ impl App {
             });
             egui::CentralPanel::no_frame().show(ui, |ui| self.render_picture(ui));
         });
-        if !self.rview.open {
-            // Free the window's GPU targets and the frozen scene.
-            if let Some((tid, _)) = self.rview.tex.take() {
-                self.render_state.renderer.write().free_texture(&tid);
-            }
-            self.rview.renderer = None;
-            self.rview.frozen = None;
-            self.rview.last_key.clear();
+        if self.render_state_key() != before {
+            ctx.request_repaint();
         }
+    }
+
+    /// Everything the window's settings decide about its picture.
+    fn render_state_key(&self) -> String {
+        let rv = &self.rview;
+        let opts = RenderOptions { frame: 0, time_s: 0.0, ..self.realistic_options() };
+        format!("{:?}{opts:?}{}{}{}{}", self.render_camera(&self.view_camera()), rv.open, rv.freeze_gen, rv.max_samples, rv.fps)
     }
 
     fn render_top_bar(&mut self, ui: &mut egui::Ui) {
@@ -298,7 +352,11 @@ impl App {
                 }
             });
             ui.separator();
-            if ui.button("Guardar imagen…").on_hover_text("Guarda en PNG lo que se ve ahora, a la resolución de la ventana").clicked() {
+            if ui
+                .button("Guardar imagen…")
+                .on_hover_text("Guarda en PNG la imagen tal como se ve, a la resolución interna del render")
+                .clicked()
+            {
                 self.save_render();
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -319,8 +377,46 @@ impl App {
         });
     }
 
+    fn path_section(&mut self, ui: &mut egui::Ui) {
+        theme::section(ui, "Fotorrealista", true, |ui| {
+            let max = self.rview.max_samples;
+            let s = self.rview.stats.samples.min(max);
+            ui.add(egui::ProgressBar::new(s as f32 / max as f32).text(if s >= max {
+                format!("Terminado · {max} muestras")
+            } else {
+                format!("{s} / {max} muestras")
+            }));
+            theme::props(ui, "render-path", |ui| {
+                theme::prop(ui, "Muestras", |ui| {
+                    for (n, tip) in [(64, "Vista previa rápida"), (256, "Buena para revisar"), (1024, "Imagen final, la más limpia")] {
+                        ui.selectable_value(&mut self.rview.max_samples, n, n.to_string()).on_hover_text(tip);
+                    }
+                });
+                theme::prop(ui, "Quitar ruido", |ui| {
+                    theme::toggle(ui, &mut self.rview.denoise, "Activado")
+                        .on_hover_text("Filtro que respeta bordes: imagen limpia desde las primeras muestras; se retira solo al refinarse");
+                });
+            });
+            if ui
+                .button("Capturar el show ahora")
+                .on_hover_text("Vuelve a tomar la escena (DMX, vídeo, haze) tal como está en este momento y empieza de nuevo")
+                .clicked()
+            {
+                self.rview.refreeze = true;
+                self.rview.freeze_gen += 1;
+            }
+            theme::hint(
+                ui,
+                "La escena se congela al empezar para que el show en marcha no reinicie el cálculo. Mover la cámara o editar el documento empieza de nuevo.",
+            );
+        });
+    }
+
     fn render_camera_panel(&mut self, ui: &mut egui::Ui) {
         let path = self.rview.mode == RenderMode::PathTraced;
+        if path {
+            self.path_section(ui);
+        }
         theme::section(ui, "Vista", true, |ui| {
             let cameras: Vec<(ObjectId, String)> = self
                 .scene()
@@ -329,6 +425,12 @@ impl App {
                 .filter(|o| matches!(o.kind, ObjectKind::Camera { .. }))
                 .map(|o| (o.id, o.name.clone()))
                 .collect();
+            if let Source::Scene(id) = self.rview.source
+                && !cameras.iter().any(|c| c.0 == id)
+            {
+                self.rview.source = Source::Free; // the show camera was deleted
+            }
+            let was = self.rview.source;
             let label = match self.rview.source {
                 Source::Viewport => "Igual que el visor".to_string(),
                 Source::Free => "Cámara libre".to_string(),
@@ -344,29 +446,36 @@ impl App {
                         }
                     });
                 });
-                let scene_cam = matches!(self.rview.source, Source::Scene(_));
+                if was != Source::Free && self.rview.source == Source::Free {
+                    // The free camera starts where the window was looking from.
+                    let cam = self.render_camera_from(was);
+                    self.rview.focal_mm = focal_mm(cam.fov_y_deg).clamp(12.0, 200.0);
+                    self.rview.orbit = orbit_from(&cam, fov_deg(self.rview.focal_mm));
+                }
                 theme::prop(ui, "Objetivo", |ui| {
                     ui.add_enabled(
-                        !scene_cam,
+                        self.rview.source == Source::Free,
                         egui::Slider::new(&mut self.rview.focal_mm, 12.0..=200.0)
                             .logarithmic(true)
                             .custom_formatter(|v, _| format!("{v:.0} mm")),
                     )
                     .on_hover_text(format!(
-                        "Distancia focal (equivalente full frame): {:.0}° de campo vertical",
+                        "Distancia focal (equivalente full frame): {:.0}° de campo vertical. Solo en la cámara libre: la del visor y las del show tienen su propio objetivo.",
                         fov_deg(self.rview.focal_mm)
                     ));
                 });
             });
             ui.horizontal(|ui| {
                 if ui.button("Traer vista del visor").on_hover_text("La cámara libre se coloca donde está la del visor").clicked() {
-                    self.rview.orbit = orbit_from(&self.view_camera());
+                    let cam = self.view_camera();
+                    self.rview.focal_mm = focal_mm(cam.fov_y_deg).clamp(12.0, 200.0);
+                    self.rview.orbit = orbit_from(&cam, fov_deg(self.rview.focal_mm));
                     self.rview.source = Source::Free;
                 }
             });
             theme::hint(
                 ui,
-                "Sobre la imagen: arrastra con el botón izquierdo para girar, con el derecho o la rueda pulsada para desplazar; la rueda acerca.",
+                "Sobre la imagen: arrastra para girar, con la rueda pulsada o Mayús para desplazar; la rueda acerca. Mover la imagen pasa a la cámara libre.",
             );
         });
         theme::section(ui, "Exposición", true, |ui| {
@@ -383,13 +492,17 @@ impl App {
                     }
                 });
                 if self.rview.auto_exposure && !path {
-                    theme::prop(ui, "Compensación", |ui| ev_slider(ui, &mut self.rview.look.ae_compensation_ev, 3.0))
+                    theme::prop(ui, "Compensación", |ui| ev_slider(ui, &mut self.rview.ae_comp, 3.0))
                         .on_hover_text("Más claro (+) o más oscuro (−) que lo que mide la cámara");
-                    theme::prop(ui, "Base", |ui| ev_slider(ui, &mut self.rview.ev, 6.0))
-                        .on_hover_text("La exposición automática se mueve hasta 4 pasos alrededor de este valor");
                 } else {
                     theme::prop(ui, "Exposición", |ui| ev_slider(ui, &mut self.rview.ev, 6.0));
                 }
+                theme::prop(ui, "Luz de sala", |ui| {
+                    let r = ui
+                        .add(egui::Slider::new(&mut self.rview.house_lux, 0.0..=100.0).logarithmic(true).smallest_positive(0.5).custom_formatter(|v, _| format!("{v:.1} lx")))
+                        .on_hover_text("Luz del recinto sin el show (luna, pantallas de servicio, rebote). 0: negro total; 3: noche de festival; 50+: pabellón con luz. Doble clic: 3 lx.");
+                    reset(&r, &mut self.rview.house_lux, 3.0);
+                });
             });
             if path {
                 theme::hint(ui, "En fotorrealista la exposición es manual: un cambio no reinicia el cálculo.");
@@ -408,8 +521,9 @@ impl App {
             ui.add_space(4.0);
             theme::props(ui, "render-color", |ui| {
                 theme::prop(ui, "Balance blancos", |ui| {
-                    ui.add(egui::Slider::new(&mut self.rview.look.white_balance_k, 2500.0..=10000.0).step_by(50.0).custom_formatter(|v, _| format!("{v:.0} K")))
-                        .on_hover_text("La luz de esta temperatura se ve blanca. 3200 K: el tungsteno se ve blanco y los LED fríos azules. 6500 K: neutro.");
+                    let r = ui.add(egui::Slider::new(&mut self.rview.look.white_balance_k, 2500.0..=10000.0).step_by(50.0).custom_formatter(|v, _| format!("{v:.0} K")))
+                        .on_hover_text("La luz de esta temperatura se ve blanca. 3200 K: el tungsteno se ve blanco y los LED fríos azules. 6500 K: neutro. Doble clic: 6500 K.");
+                    reset(&r, &mut self.rview.look.white_balance_k, 6500.0);
                 });
                 theme::prop(ui, "", |ui| {
                     for (k, name) in [(3200.0, "Tungsteno"), (5600.0, "Día"), (6500.0, "Neutro")] {
@@ -418,12 +532,20 @@ impl App {
                         }
                     }
                 });
-                theme::prop(ui, "Contraste", |ui| ui.add(egui::Slider::new(&mut self.rview.look.contrast, 0.5..=2.0).step_by(0.01)));
+                theme::prop(ui, "Contraste", |ui| {
+                    let r = ui
+                        .add(egui::Slider::new(&mut self.rview.look.contrast, 0.5..=2.0).step_by(0.01))
+                        .on_hover_text("Separa sombras y luces alrededor del gris medio; el blanco sigue siendo blanco. Doble clic: 1.");
+                    reset(&r, &mut self.rview.look.contrast, 1.0);
+                });
                 theme::prop(ui, "Saturación", |ui| {
-                    ui.add(
-                        egui::Slider::new(&mut self.rview.look.saturation, 0.0..=2.0)
-                            .custom_formatter(|v, _| format!("{:.0} %", v * 100.0)),
-                    )
+                    let r = ui
+                        .add(
+                            egui::Slider::new(&mut self.rview.look.saturation, 0.0..=2.0)
+                                .custom_formatter(|v, _| format!("{:.0} %", v * 100.0)),
+                        )
+                        .on_hover_text("Intensidad del color. Doble clic: 100 %.");
+                    reset(&r, &mut self.rview.look.saturation, 1.0);
                 });
                 theme::prop(ui, "Altas luces", |ui| {
                     egui::ComboBox::from_id_salt("render-curve").selected_text(curve_name(self.rview.tone)).width(170.0).show_ui(
@@ -439,43 +561,20 @@ impl App {
         });
         theme::section(ui, "Lente", true, |ui| {
             theme::props(ui, "render-lens", |ui| {
-                theme::prop(ui, "Halo (bloom)", |ui| ui.add(theme::percent(&mut self.rview.bloom)))
-                    .on_hover_text("Brillo que se abre alrededor de lentes y puntos calientes, como en una lente real");
-                theme::prop(ui, "Viñeta", |ui| ui.add(theme::percent(&mut self.rview.look.vignette)));
+                theme::prop(ui, "Halo (bloom)", |ui| {
+                    let r = ui.add(theme::percent(&mut self.rview.bloom)).on_hover_text(
+                        "Brillo que se abre alrededor de lentes y puntos calientes, como en una lente real. Doble clic: 25 %.",
+                    );
+                    reset(&r, &mut self.rview.bloom, 0.25);
+                });
+                theme::prop(ui, "Viñeta", |ui| {
+                    let r = ui
+                        .add(theme::percent(&mut self.rview.look.vignette))
+                        .on_hover_text("Oscurece las esquinas como un objetivo real. Doble clic: 0.");
+                    reset(&r, &mut self.rview.look.vignette, 0.0);
+                });
             });
         });
-        if path {
-            theme::section(ui, "Fotorrealista", true, |ui| {
-                let s = self.rview.stats.samples;
-                ui.add(
-                    egui::ProgressBar::new(s as f32 / self.rview.max_samples as f32)
-                        .text(format!("{s} / {} muestras", self.rview.max_samples)),
-                );
-                theme::props(ui, "render-path", |ui| {
-                    theme::prop(ui, "Muestras", |ui| {
-                        for n in [64, 256, 1024] {
-                            ui.selectable_value(&mut self.rview.max_samples, n, n.to_string());
-                        }
-                    });
-                    theme::prop(ui, "Quitar ruido", |ui| {
-                        theme::toggle(ui, &mut self.rview.denoise, "Activado").on_hover_text(
-                            "Filtro que respeta bordes: imagen limpia desde las primeras muestras; se retira solo al refinarse",
-                        );
-                    });
-                });
-                if ui
-                    .button("Capturar el show ahora")
-                    .on_hover_text("Vuelve a tomar la escena (DMX, vídeo, haze) tal como está en este momento")
-                    .clicked()
-                {
-                    self.rview.refreeze = true;
-                }
-                theme::hint(
-                    ui,
-                    "La escena se congela al empezar para que el show en marcha no reinicie el cálculo. Editar el documento la vuelve a tomar.",
-                );
-            });
-        }
         theme::section(ui, "Rendimiento", !path, |ui| {
             theme::props(ui, "render-perf", |ui| {
                 theme::prop(ui, "Resolución", |ui| {
@@ -489,8 +588,9 @@ impl App {
                     }
                 });
                 theme::prop(ui, "Luz de trabajo", |ui| {
-                    theme::toggle(ui, &mut self.work_light, "Encendida")
-                        .on_hover_text("Luz blanca cenital para ver la escena sin show. No es DMX y no brilla en el haze.");
+                    theme::toggle(ui, &mut self.rview.work_light, "Encendida").on_hover_text(
+                        "Luz blanca cenital solo en esta ventana, para ver la escena sin show. No es DMX y no brilla en el haze.",
+                    );
                 });
             });
             theme::hint(ui, "Con la escena quieta la ventana deja de dibujar y no gasta GPU.");
@@ -499,8 +599,8 @@ impl App {
         if ui.button("Restablecer ajustes de cámara").clicked() {
             let d = RenderView::default();
             let rv = &mut self.rview;
-            (rv.focal_mm, rv.ev, rv.auto_exposure, rv.tone, rv.look, rv.bloom) =
-                (d.focal_mm, d.ev, d.auto_exposure, d.tone, d.look, d.bloom);
+            (rv.focal_mm, rv.ev, rv.auto_exposure, rv.ae_comp, rv.tone, rv.look, rv.bloom, rv.house_lux) =
+                (d.focal_mm, d.ev, d.auto_exposure, d.ae_comp, d.tone, d.look, d.bloom, d.house_lux);
         }
     }
 
@@ -510,20 +610,23 @@ impl App {
         let ppp = ui.ctx().pixels_per_point();
         self.rview.size = (((rect.width() * ppp) as u32).max(16), ((rect.height() * ppp) as u32).max(16));
 
-        // Navigation: left-drag orbit, right/middle-drag pan, wheel zoom. Moving a camera that
-        // follows the viewport or a show camera turns it into the free camera from that spot.
+        // Navigation: drag orbits, middle-drag or Shift+drag pans, wheel zooms. Moving a camera
+        // that follows the viewport or a show camera turns it into the free camera from that spot.
         let delta = resp.drag_delta();
         let scroll = if resp.hovered() { ui.input(|i| i.smooth_scroll_delta.y) } else { 0.0 };
         let navigating = (resp.dragged() && delta != egui::Vec2::ZERO) || scroll != 0.0;
         if navigating && self.rview.source != Source::Free {
-            let cam = self.render_camera(&self.view_camera());
-            self.rview.orbit = orbit_from(&cam);
+            let cam = self.render_camera_from(self.rview.source);
+            self.rview.focal_mm = focal_mm(cam.fov_y_deg).clamp(12.0, 200.0);
+            self.rview.orbit = orbit_from(&cam, fov_deg(self.rview.focal_mm));
             self.rview.source = Source::Free;
         }
-        if resp.dragged_by(egui::PointerButton::Primary) {
-            self.rview.orbit.rotate(Vec2::new(delta.x, delta.y));
-        } else if resp.dragged_by(egui::PointerButton::Secondary) || resp.dragged_by(egui::PointerButton::Middle) {
+        self.rview.orbit.fov_y_deg = fov_deg(self.rview.focal_mm);
+        let shift = ui.input(|i| i.modifiers.shift);
+        if resp.dragged_by(egui::PointerButton::Middle) || (resp.dragged() && shift) {
             self.rview.orbit.pan(Vec2::new(delta.x, delta.y), rect.height());
+        } else if resp.dragged() {
+            self.rview.orbit.rotate(Vec2::new(delta.x, delta.y));
         }
         if scroll != 0.0 {
             self.rview.orbit.zoom(scroll);
@@ -565,6 +668,13 @@ impl App {
             Ok(()) => format!("Guardado {}", p.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned())),
             Err(e) => format!("Error: no se pudo guardar: {e}"),
         };
+    }
+}
+
+/// Double click puts a slider back to its default.
+fn reset(r: &egui::Response, v: &mut f32, default: f32) {
+    if r.double_clicked() {
+        *v = default;
     }
 }
 

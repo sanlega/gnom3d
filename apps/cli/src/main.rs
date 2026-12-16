@@ -228,8 +228,8 @@ fn run(args: &[String]) -> Result<(), String> {
                     contrast: num(args, "--contrast", 1.0)?,
                     saturation: num(args, "--saturation", 1.0)?,
                     vignette: num(args, "--vignette", 0.0)?,
-                    ae_compensation_ev: num(args, "--ae-comp", 0.0)?,
                 },
+                ae_compensation_ev: num(args, "--ae-comp", 0.0)?,
                 ..Default::default()
             };
             let mut r = Renderer::headless()?;

@@ -95,11 +95,6 @@ fn fs_tonemap(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     // Lens vignette: darker towards the corners, measured on the frame's diagonal.
     let r = length((uv - 0.5) * vec2<f32>(g.viewport.x * g.viewport.w, 1.0)) / length(vec2<f32>(0.5 * g.viewport.x * g.viewport.w, 0.5));
     x *= 1.0 - g.grade2.y * smoothstep(0.25, 1.0, r);
-    // Contrast pivots on mid grey and scales the luminance only, so hues stay put; then saturation.
-    let l = dot(x, vec3<f32>(0.2126, 0.7152, 0.0722));
-    if l > 1e-6 {
-        x *= pow(l / 0.18, g.grade.w - 1.0);
-    }
     let l2 = dot(x, vec3<f32>(0.2126, 0.7152, 0.0722));
     x = max(mix(vec3<f32>(l2), x, g.grade2.x), vec3<f32>(0.0));
     var mapped = aces(x);
@@ -109,6 +104,16 @@ fn fs_tonemap(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         mapped = neutral(x);
     }
     mapped = clamp(mapped, vec3<f32>(0.0), vec3<f32>(1.0));
+    // Contrast on the displayed image: an S-curve in stops around mid grey on the luminance (hues
+    // stay put). Shadows spread by the contrast factor; the stops above grey are squeezed so white
+    // stays white, instead of blowing the beams out as a gain before the curve would.
+    let lm = dot(mapped, vec3<f32>(0.2126, 0.7152, 0.0722));
+    if lm > 1e-5 && g.grade.w != 1.0 {
+        let top = log2(1.0 / 0.18);
+        let s = log2(lm / 0.18);
+        let t = select(s * g.grade.w, top * s * g.grade.w / (top + (g.grade.w - 1.0) * s), s > 0.0);
+        mapped = clamp(mapped * (0.18 * exp2(t) / lm), vec3<f32>(0.0), vec3<f32>(1.0));
+    }
     if g.post.z != 0u {
         // Triangular dither of one 8-bit step, added in the encoded domain the target quantises in,
         // so dark haze gradients do not band. Noise moves with the frame: TAA and the eye average it.

@@ -226,14 +226,14 @@ fn fs_gbuf(in: VsOut) -> GbufOut {
         rough = 0.3;
         albedo = vec3<f32>(0.06);
     }
+    if in.material.z > 0.0 {
+        rough = in.material.z;
+    }
     // shortcut: parts carry no roughness yet, so dark horizontal matte surfaces (stage decks) read as
     // glossy; drop this once Instance.material.z is filled from the part's material.
     let n = normalize(in.normal);
     if kind == 0u && n.y > 0.97 && max(albedo.r, max(albedo.g, albedo.b)) < 0.15 {
         rough = 0.3;
-    }
-    if in.material.z > 0.0 {
-        rough = in.material.z;
     }
     if in.material.w > 0.0 {
         metal = in.material.w;

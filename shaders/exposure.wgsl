@@ -9,7 +9,7 @@
 // Display value the metered luminance is exposed to; stage looks are low-key.
 const AE_KEY: f32 = 0.09;
 // Automatic exposure stays within this many stops of the manual exposure setting.
-const AE_STOPS: f32 = 4.0;
+const AE_STOPS: f32 = 6.0;
 const BINS: u32 = 48u;
 const LOG_MIN: f32 = -16.0;
 const LOG_MAX: f32 = 8.0;

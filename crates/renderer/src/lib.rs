@@ -81,10 +81,13 @@ impl Quality {
         }
     }
     /// Shadow atlas budget: `(tile size, tile count)` per importance tier, most important first.
-    /// Medium holds 112 maps in 46 MB.
-    fn shadow_tiers(self) -> [(u32, u32); 4] {
+    /// The last tier gives small maps to the rest of a big rig (from Medium up): a light without a
+    /// map shines through walls and people and washes the set out. Its maps are refreshed in turn
+    /// (`DEFERRED_TIER`). Medium holds 368 maps in 50 MB.
+    fn shadow_tiers(self) -> [(u32, u32); 5] {
         let s = self.shadow_size();
-        [(4 * s, 4), (2 * s, 12), (s, 32), (s / 2, 64)]
+        let rest = if matches!(self, Quality::UltraLow | Quality::Low) { 0 } else { 256 };
+        [(4 * s, 4), (2 * s, 12), (s, 32), (s / 2, 64), (s / 4, rest)]
     }
     /// Samples per beam segment in the volumetric pass.
     pub fn volume_samples(self) -> u32 {
@@ -243,6 +246,8 @@ pub struct RenderOptions {
     pub path_denoise: bool,
     /// Camera colour and lens settings applied before the tone curve.
     pub look: Look,
+    /// Auto exposure: stops brighter (+) or darker (-) than the metered value.
+    pub ae_compensation_ev: f32,
 }
 
 /// What the camera does with the light after the lens: colour balance, grade and lens shading.
@@ -257,50 +262,27 @@ pub struct Look {
     pub saturation: f32,
     /// Lens darkening towards the corners, 0..1.
     pub vignette: f32,
-    /// Auto exposure: stops brighter (+) or darker (-) than the metered value.
-    pub ae_compensation_ev: f32,
 }
 
 impl Default for Look {
     fn default() -> Self {
-        Self { white_balance_k: 6500.0, contrast: 1.0, saturation: 1.0, vignette: 0.0, ae_compensation_ev: 0.0 }
+        Self { white_balance_k: 6500.0, contrast: 1.0, saturation: 1.0, vignette: 0.0 }
     }
-}
-
-/// Linear sRGB colour of a blackbody at `k` kelvin, unit luminance (Helland's fit, linearised).
-fn blackbody(k: f32) -> glam::Vec3 {
-    let t = k.clamp(1000.0, 40000.0) / 100.0;
-    let r = if t <= 66.0 { 255.0 } else { 329.699 * (t - 60.0).powf(-0.133_205) };
-    let g = if t <= 66.0 { 99.470_8 * t.ln() - 161.119_57 } else { 288.122 * (t - 60.0).powf(-0.075_514_85) };
-    let b = if t >= 66.0 {
-        255.0
-    } else if t <= 19.0 {
-        0.0
-    } else {
-        138.517_73 * (t - 10.0).ln() - 305.044_8
-    };
-    let lin = |c: f32| {
-        let c = (c / 255.0).clamp(0.0, 1.0);
-        if c <= 0.040_45 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
-    };
-    let v = glam::Vec3::new(lin(r), lin(g), lin(b)).max(glam::Vec3::splat(1e-4));
-    v / v.dot(glam::Vec3::new(0.2126, 0.7152, 0.0722))
 }
 
 impl Look {
     /// Per-channel gains that turn a `white_balance_k` light neutral, unit luminance.
     pub fn white_balance_gains(&self) -> [f32; 3] {
-        let g = blackbody(6500.0) / blackbody(self.white_balance_k);
+        // The same colour of a light at a colour temperature as the fixtures use.
+        let bb = |k: f32| glam::Vec3::from(gnom3d_core::photometry::cct_to_rgb(k)).max(glam::Vec3::splat(1e-4));
+        let g = bb(6500.0) / bb(self.white_balance_k);
         (g / g.dot(glam::Vec3::new(0.2126, 0.7152, 0.0722))).to_array()
     }
 
     /// `Globals::grade` and `grade2` (the last value is the auto exposure blend of this frame).
-    fn rows(&self, ae_blend: f32) -> [[f32; 4]; 2] {
+    fn rows(&self, ae_compensation_ev: f32, ae_blend: f32) -> [[f32; 4]; 2] {
         let [r, g, b] = self.white_balance_gains();
-        [
-            [r, g, b, self.contrast.max(0.05)],
-            [self.saturation.max(0.0), self.vignette.clamp(0.0, 1.0), self.ae_compensation_ev.exp2(), ae_blend],
-        ]
+        [[r, g, b, self.contrast.max(0.05)], [self.saturation.max(0.0), self.vignette.clamp(0.0, 1.0), ae_compensation_ev.exp2(), ae_blend]]
     }
 }
 
@@ -329,6 +311,7 @@ impl Default for RenderOptions {
             path_max_samples: 1024,
             path_denoise: true,
             look: Look::default(),
+            ae_compensation_ev: 0.0,
         }
     }
 }
@@ -496,8 +479,10 @@ fn make_instance(p: &Part, kind: f32, selected: bool) -> Instance {
         // value in `Part` (and the project file) is the upgrade.
         material: match kind as u32 {
             1 => [kind, if selected { 1.0 } else { 0.0 }, 0.35, 1.0],
-            3 => [kind, 0.0, 0.4, 0.0],
-            _ => [kind, if selected { 1.0 } else { 0.0 }, 0.6, 0.0],
+            // Stage floors, grass and painted set pieces are matte (the path tracer treats them as
+            // Lambert): a glossy floor streaked every stage light across the audience.
+            3 => [kind, 0.0, 0.85, 0.0],
+            _ => [kind, if selected { 1.0 } else { 0.0 }, 0.8, 0.0],
         },
     }
 }
@@ -522,7 +507,15 @@ struct ShadowSlot {
     owner: u32,
     /// Hash of what the tile holds (light matrix and casters); a map is only redrawn when it changes.
     hash: u64,
+    /// Light the map was last drawn for, with the matrix and parameters it was drawn with: a
+    /// deferred map is read with these until its turn to redraw comes.
+    drawn: Option<(u32, ShadowInfo)>,
 }
+
+/// Maps of this tier and below are redrawn one frame in `DEFERRED_TURNS` (a quarter each frame):
+/// the least important lights' shadows trail a moving head by up to 3 frames, for a quarter of the cost.
+const DEFERRED_TIER: u8 = 4;
+const DEFERRED_TURNS: u32 = 4;
 
 struct Shadows {
     /// The quality the atlas was sized for (None: the 1×1 placeholder).
@@ -1235,7 +1228,8 @@ impl Renderer {
         let caster_ids_buf = Self::u32_buffer(&device, "caster ids", 1024);
         let shadow_uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("shadow matrices (uniform)"),
-            size: SHADOW_STRIDE * 112,
+            // One dynamic-offset slot per shadow map of the largest atlas.
+            size: SHADOW_STRIDE * Quality::Ultra.shadow_tiers().iter().map(|t| t.1 as u64).sum::<u64>(),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -1546,6 +1540,7 @@ impl Renderer {
                         tier: tier as u8,
                         owner: u32::MAX,
                         hash: 0,
+                        drawn: None,
                     });
                 }
                 h += count.div_ceil(per_row) * size;
@@ -2381,6 +2376,7 @@ impl Renderer {
         // Shadow maps go to the most important lights; each keeps its tile while it stays in its tier.
         let mut shadow_info = vec![ShadowInfo::default(); self.lights.len()];
         let mut jobs: Vec<(usize, usize)> = Vec::new(); // (light, tile)
+        let mut deferred = 0; // maps kept from an earlier frame (DEFERRED_TIER)
         if !work {
             if self.shadows.quality != Some(opts.quality) {
                 self.shadows = Self::shadow_atlas(&self.device, Some(opts.quality));
@@ -2392,7 +2388,15 @@ impl Renderer {
             let atlas = self.shadows.view.texture().size();
             for (i, t) in tiles.iter().enumerate() {
                 let Some(t) = *t else { continue };
-                let slot = &self.shadows.slots[t];
+                let slot = &mut self.shadows.slots[t];
+                if slot.tier >= DEFERRED_TIER
+                    && !(t as u32 + opts.frame).is_multiple_of(DEFERRED_TURNS)
+                    && let Some((_, info)) = slot.drawn.filter(|d| d.0 == i as u32)
+                {
+                    shadow_info[i] = info;
+                    deferred += 1;
+                    continue;
+                }
                 let (mat, texel, near, far) = Self::light_view_proj(&self.lights[i], slot.size);
                 shadow_info[i] = ShadowInfo {
                     view_proj: mat.to_cols_array_2d(),
@@ -2402,8 +2406,10 @@ impl Renderer {
                         slot.size as f32 / atlas.width as f32,
                         slot.size as f32 / atlas.height as f32,
                     ],
-                    params: [texel, near, far, LENS_RADIUS],
+                    // Negative lens radius: the shaders take the cheap single-compare path.
+                    params: [texel, near, far, if slot.tier >= DEFERRED_TIER { -LENS_RADIUS } else { LENS_RADIUS }],
                 };
+                slot.drawn = Some((i as u32, shadow_info[i]));
                 jobs.push((i, t));
             }
         }
@@ -2483,16 +2489,17 @@ impl Renderer {
         let volume_samples = if taa_on { (opts.quality.volume_samples() / 2).max(2) } else { opts.quality.volume_samples() };
         // Auto exposure eases with time, not frames: about 63% of the way in 0.5 s at any frame rate.
         let now = std::time::Instant::now();
-        let dt = self.ae_clock.map_or(1.0 / 30.0, |t| now.duration_since(t).as_secs_f32().min(0.5));
+        // After a pause (an idle window draws nothing) count one frame, not the whole gap.
+        let dt = self.ae_clock.map(|t| now.duration_since(t).as_secs_f32()).filter(|&d| d < 0.25).unwrap_or(1.0 / 30.0);
         self.ae_clock = Some(now);
         // Work shading is calibrated in display terms: no grade.
-        let grade = if work { Look::default() } else { opts.look }.rows(1.0 - (-dt / 0.5).exp());
+        let grade = if work { Look::default() } else { opts.look }.rows(opts.ae_compensation_ev, 1.0 - (-dt / 0.5).exp());
         let globals = Globals {
             view_proj: jittered.to_cols_array_2d(),
             inv_view_proj: jittered.inverse().to_cols_array_2d(),
             cam_pos: camera.eye.extend(if bloom_on { opts.bloom.clamp(0.0, 1.0) } else { 0.0 }).to_array(),
             viewport: [w as f32, h as f32, 1.0 / w as f32, 1.0 / h as f32],
-            atmos: [if haze_on { room_density } else { 0.0 }, scene.atmosphere.anisotropy, 1.0, jobs.len() as f32],
+            atmos: [if haze_on { room_density } else { 0.0 }, scene.atmosphere.anisotropy, 1.0, (jobs.len() + deferred) as f32],
             params: [opts.ambient_lux, opts.exposure, volume_samples as f32, opts.frame as f32],
             counts: [self.lights.len() as u32, opts.grid as u32, self.beam_lights, camera.ortho_height.is_some() as u32],
             haze,
@@ -2600,7 +2607,7 @@ impl Renderer {
             internal_height: h,
             lights_per_pixel: global as f32 + per_tile,
             global_lights: global,
-            shadow_maps: jobs.len() as u32,
+            shadow_maps: (jobs.len() + deferred) as u32,
             shadow_redrawn: redraw.len() as u32,
             ..Default::default()
         };
@@ -2896,7 +2903,9 @@ impl Renderer {
 
     /// Render and read the frame back as an RGBA8 (sRGB) image of the internal resolution.
     pub fn capture(&mut self, scene: &Scene, camera: &Camera, opts: &RenderOptions) -> Result<(image::RgbaImage, FrameStats), String> {
-        // A still has no previous frame: restart the history and let TAA accumulate jitters.
+        // A still has no previous frame: restart the history and let TAA accumulate jitters,
+        // and meter its exposure from scratch.
+        self.taa.exposure_valid = false;
         if opts.taa && opts.mode == RenderMode::Realistic {
             self.taa.age = 0;
             for i in 0..TAA_STILL_FRAMES - 1 {
@@ -3102,7 +3111,7 @@ mod tests {
 
     #[test]
     fn shadow_tiles_go_to_the_most_important_lights_and_stay_put() {
-        let slot = |tier| ShadowSlot { x: 0, y: 0, size: 64, tier, owner: u32::MAX, hash: 0 };
+        let slot = |tier| ShadowSlot { x: 0, y: 0, size: 64, tier, owner: u32::MAX, hash: 0, drawn: None };
         let mut slots = vec![slot(0), slot(1)];
         let first = assign_slots(&mut slots, &[1.0, 0.0, 9.0, 7.0]);
         assert_eq!(first[1], None, "a light off screen gets no map");
@@ -3603,6 +3612,10 @@ mod tests {
         doc.execute(Command::Insert { object: SceneObject::new("wash", side, wash), index: None }).unwrap();
         let wall = ObjectKind::Block { size: Vec3::new(0.2, 5.0, 9.0), color: [0.8; 3] };
         doc.execute(Command::Insert { object: SceneObject::new("w", Transform::at(Vec3::new(5.0, 2.5, 0.0)), wall), index: None }).unwrap();
+        // A black stage deck in front of it: the ground is matte, decks are glossy.
+        let deck = ObjectKind::Block { size: Vec3::new(6.0, 0.1, 8.0), color: [0.04; 3] };
+        doc.execute(Command::Insert { object: SceneObject::new("d", Transform::at(Vec3::new(1.5, 0.05, 0.0)), deck), index: None })
+            .unwrap();
         doc.scene.atmosphere.density = 0.0;
         let cam = Camera { eye: Vec3::new(-1.5, 1.6, 6.0), target: Vec3::new(1.5, 0.8, 0.0), fov_y_deg: 50.0, ortho_height: None };
         let opts = RenderOptions { width: 320, height: 180, ambient_lux: 0.0, grid: false, bloom: 0.0, ..Default::default() };

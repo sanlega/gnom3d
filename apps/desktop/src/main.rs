@@ -363,6 +363,7 @@ struct App {
     rview: render_window::RenderView,
     /// What the viewport drew last (camera, options, document revision).
     view_key: String,
+    view_dynamic: bool,
     view_drawn: Instant,
     window_title: String,
     frame_ms: f32,
@@ -459,6 +460,7 @@ impl App {
             stats: FrameStats::default(),
             rview: Default::default(),
             view_key: String::new(),
+            view_dynamic: false,
             view_drawn: Instant::now(),
             window_title: String::new(),
             frame_ms: 0.0,
@@ -1075,7 +1077,8 @@ impl App {
                 egui::FontId::proportional(11.0),
                 theme::MUTED,
             );
-            ui.ctx().request_repaint();
+            // The turntable spins smoothly at 30 fps; more only heats the GPU.
+            ui.ctx().request_repaint_after(Duration::from_millis(33));
         }
         let (title, sub) = library::caption(self.scene(), &item);
         ui.add_space(6.0);
@@ -3616,6 +3619,9 @@ impl App {
         let mut view_scene = self.scene().clone();
         self.prof.mark("clone");
         let mut live = false;
+        // Fingerprint of the DMX driving the view: a paused playback scrubbed, or the last look a
+        // console left, changes the picture without anything else changing.
+        let mut show = 0u64;
         if let Some(Ok(rx)) = &self.input.sacn
             && let Err(e) = rx.join(dmx::scene_universes(self.scene()))
         {
@@ -3650,9 +3656,11 @@ impl App {
                 }
             }
             dmx::decode_into(&mut view_scene, &pb.player.universes);
+            show = hash_of(&pb.player.universes);
         } else if !st.universes.is_empty() {
             // The last look stays after the network goes quiet, like a DMX-GNOME node.
             dmx::decode_into(&mut view_scene, &st.universes);
+            show = hash_of(&st.universes);
             live |= st.is_live();
         }
         if let Some(a) = &self.audio {
@@ -3695,18 +3703,23 @@ impl App {
         let t0 = Instant::now();
         // A still scene seen from the same place looks the same: skip the draw (egui repaints on
         // every hover, and the render window repaints this window while it refines).
-        let key = format!("{cam:?}{:?}{}", RenderOptions { frame: 0, time_s: 0.0, ..opts.clone() }, self.mcp.session.doc.revision);
+        let key = format!("{cam:?}{:?}{}/{show}", RenderOptions { frame: 0, time_s: 0.0, ..opts.clone() }, self.mcp.session.doc.revision);
         // A show that animates is drawn at most at MAX_SCENE_FPS: a 240 Hz display would otherwise
         // run the GPU flat out for frames the eye and the DMX (44 Hz) cannot tell apart.
         let since = self.view_drawn.elapsed();
         let due = since >= Duration::from_secs_f32(1.0 / MAX_SCENE_FPS);
-        if (dynamic && due) || key != self.view_key {
+        // The last step of a motion or a fade may have fallen between two capped frames: draw it.
+        let ended = self.view_dynamic && !dynamic;
+        self.view_dynamic = dynamic;
+        // Minimised, nobody sees the viewport (the render window may still be open and drawing).
+        let hidden = ui.input(|i| i.viewport().minimized == Some(true)) && self.renderer.output_view().is_some();
+        if !hidden && ((dynamic && due) || ended || key != self.view_key) {
             self.stats = self.renderer.render(&view_scene, &cam, &opts);
             self.view_key = key;
             self.view_drawn = Instant::now();
         }
         self.prof.mark("render cpu");
-        let realistic_next = self.render_realistic(&view_scene, &cam, dynamic);
+        let realistic_next = self.render_realistic(&view_scene, &cam, dynamic || ended, show);
         self.prof.mark("render realistic");
         if self.prof.gpu_wait() {
             self.renderer.wait_idle();
@@ -4206,6 +4219,13 @@ impl eframe::App for App {
 /// m:ss.d for recording times.
 fn clock(ms: u32) -> String {
     format!("{}:{:02}.{}", ms / 60_000, ms / 1000 % 60, ms / 100 % 10)
+}
+
+fn hash_of(v: &impl std::hash::Hash) -> u64 {
+    use std::hash::Hasher;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    v.hash(&mut h);
+    h.finish()
 }
 
 #[cfg(test)]
