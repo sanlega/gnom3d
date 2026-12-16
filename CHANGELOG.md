@@ -7,6 +7,37 @@
   instancias solo se sube si algo cambió), la cámara solo dibuja las instancias dentro de su frustum
   (las sombras siguen viendo todas) y una pantalla LED sin píxeles ya no reserva una textura oscura
   por frame.
+- Render realista: sombreado PBR (GGX, Smith, Fresnel de Schlick, difuso con conservación de energía) con rugosidad/metalicidad por superficie, ambiente de cielo/suelo con especular aproximado (split-sum) y pantallas LED que iluminan la escena como luces de área (color medio de sus píxeles, sin sombras).
+- Modos de render de análisis (`--mode lux_map|clay|wireframe|beams_only` en la CLI; selector en la
+  ventana de render realista del escritorio): mapa de iluminancia en falso color con escala fija
+  de 10 a 10 000 lx y leyenda, arcilla gris con luz y sombras sin haze, alambre sobre relleno
+  oscuro (necesita `POLYGON_MODE_LINE`; sin él cae al sombreado de trabajo) y solo haces y lentes
+  sobre negro.
+- Render realista: TAA (jitter Halton, historia reproyectada con recorte de vecindad en YCoCg, reinicio
+  en cortes de cámara y cambios de tamaño) que además acumula el haze en el tiempo, de modo que el
+  volumen usa la mitad de muestras por frame con menos ruido; tonemapper seleccionable (`ToneMapper`:
+  ACES, AgX, Khronos PBR Neutral, por defecto Neutral), dither triangular antes del 8 bit sRGB y
+  autoexposición opcional (`RenderOptions::auto_exposure`, apagada por defecto). Las capturas fijas
+  acumulan 16 frames jitterizados. CLI: `--tonemap`, `--auto-exposure`, `--no-taa`; ventana de render
+  realista: selector de tonos y «Exposición auto».
+- Modo Realista: iluminación global en espacio de pantalla (`screen_space.rs`, `screen_space.wgsl`).
+  GTAO sobre el término ambiente (los focos no se ocluyen), rebote difuso de un paso (el punto caliente
+  del suelo tiñe lo que tiene cerca) y reflejos en suelo, tarimas oscuras y metales. Media resolución y
+  filtro bilateral, ~0,4 ms de GPU a 1080p en el show de Tomorrowland; activado en Medium o más
+  (`RenderOptions::{ssao, ssgi, ssr}` para apagarlos). El prepase de profundidad escribe un G-buffer
+  pequeño (normal, albedo, rugosidad); el modo Trabajo no cambia.
+- Render fotorrealista por path tracing progresivo (`RenderMode::PathTraced`): compute shader con BVH de dos
+  niveles construido en CPU, luz directa de los focos fotométricos y pantallas LED, rebotes, haze de
+  dispersión simple y acumulación que se reinicia al cambiar cámara, escena u opciones. CLI:
+  `gnom3d-cli render … --mode path_traced --spp N` (256 por defecto); escritorio: botón «Fotorrealista» en la
+  ventana de render (tope de 1024 muestras). Límites en `FEATURES.md`.
+- Sombras del modo realista: atlas de sombras con presupuesto por calidad (Medium: 112 mapas en 46 MB,
+  tiles de 1024 a 128 px) para las luces más importantes (intensidad × cobertura en pantalla ÷
+  distancia, con histéresis) en lugar de las primeras 48 de la escena; un mapa solo se redibuja si
+  cambió su luz o los casters de su frustum; filtro PCSS (penumbra por el radio de la lente, 8 taps
+  rotados) con sesgo adaptado a la pendiente en lugar del offset fijo de 3 cm; los cuerpos de foco
+  proyectan sombra como su caja envolvente (salvo para la luz que sale de ellos); el descarte de
+  casters usa una rejilla en planta.
 - Escenografía, rigging y sonido genéricos (paramétricos, sin marcas ni pesos inventados): truss
   triangular, plano y tubo, truss curvo y círculos (`arc_radius`); torre de ground support con sleeve
   block, motor de cadena, trípode; tarima modular (faldón, ruedas), rampa, barandilla, valla

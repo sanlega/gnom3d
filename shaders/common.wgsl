@@ -15,6 +15,13 @@ struct Globals {
     // sync with gnom3d_core::MAX_HAZE_VOLUMES.
     haze: array<vec4<f32>, 32>,
     misc: vec4<u32>, // haze volume count, light tiles across, tile size (px), whole-screen lights
+    // LED screens as area lights: x = count; per screen 4 rows: centre + half width, right axis +
+    // half height, normal, radiance (cd/m²). Keep the size in sync with MAX_SCREEN_LIGHTS.
+    screen_count: vec4<u32>,
+    screens: array<vec4<f32>, 64>,
+    prev_view_proj: mat4x4<f32>, // previous frame's view-projection without jitter (TAA reprojection)
+    taa: vec4<f32>,  // xy = sub-pixel jitter in NDC (already inside view_proj), z = history weight of the current frame (0 = no history)
+    post: vec4<u32>, // tone mapper, auto exposure on, dither on, exposure history reset
 };
 
 struct Light {
@@ -24,11 +31,18 @@ struct Light {
     cone: vec4<f32>,  // x = half beam angle (rad), y = gobo slot (0 open), z = gobo turn (rad), w = edge softness
 };
 
+// Per light (indexed like `lights`): where its shadow map sits in the atlas.
+struct ShadowInfo {
+    view_proj: mat4x4<f32>,
+    rect: vec4<f32>,   // atlas uv origin xy and size zw of the light's tile; size 0 = no shadow map
+    params: vec4<f32>, // x = world size of one shadow texel per metre of depth, y = near, z = far, w = lens radius (m)
+};
+
 @group(0) @binding(0) var<uniform> g: Globals;
 @group(0) @binding(1) var<storage, read> lights: array<Light>;
-@group(0) @binding(2) var shadow_maps: texture_depth_2d_array;
+@group(0) @binding(2) var shadow_atlas: texture_depth_2d;
 @group(0) @binding(3) var shadow_sampler: sampler_comparison;
-@group(0) @binding(4) var<storage, read> shadow_mats: array<mat4x4<f32>>;
+@group(0) @binding(4) var<storage, read> shadow_info: array<ShadowInfo>;
 @group(0) @binding(5) var<storage, read> profiles: array<f32>;
 @group(0) @binding(6) var gobo_images: texture_2d_array<f32>;
 @group(0) @binding(7) var gobo_sampler: sampler;
@@ -57,21 +71,90 @@ const GOBO_IMAGE_ID: u32 = 16u;
 const PROFILE_SAMPLES: u32 = 64u;
 const CUTOFF_TO_BEAM: f32 = 2.2782688;
 
-// 1 = lit, 0 = occluded, for light `i` at world point `p` (lights past the shadowed count are always lit).
-fn shadow(i: u32, p: vec3<f32>) -> f32 {
-    if i >= u32(g.atmos.w) {
-        return 1.0;
-    }
-    let c = shadow_mats[i] * vec4<f32>(p, 1.0);
+// Atlas uv and light-space depth of world point `p` in the tile of light `s`; z = 2 outside its frustum.
+fn shadow_project(s: ShadowInfo, p: vec3<f32>) -> vec3<f32> {
+    let c = s.view_proj * vec4<f32>(p, 1.0);
     if c.w <= 0.0 {
-        return 1.0;
+        return vec3<f32>(0.0, 0.0, 2.0);
     }
     let n = c.xyz / c.w;
     if abs(n.x) > 1.0 || abs(n.y) > 1.0 || n.z > 1.0 {
+        return vec3<f32>(0.0, 0.0, 2.0);
+    }
+    return vec3<f32>(s.rect.xy + vec2<f32>(n.x * 0.5 + 0.5, 0.5 - n.y * 0.5) * s.rect.zw, n.z);
+}
+
+// 1 = lit, 0 = occluded, for light `i` at world point `p`: one hardware-filtered tap, cheap enough
+// for the volumetric samples (lights without a shadow map are always lit).
+fn shadow_point(i: u32, p: vec3<f32>) -> f32 {
+    let s = shadow_info[i];
+    if s.rect.z == 0.0 {
         return 1.0;
     }
-    let uv = vec2<f32>(n.x * 0.5 + 0.5, 0.5 - n.y * 0.5);
-    return textureSampleCompareLevel(shadow_maps, shadow_sampler, uv, i32(i), n.z);
+    let u = shadow_project(s, p);
+    if u.z > 1.0 {
+        return 1.0;
+    }
+    return textureSampleCompareLevel(shadow_atlas, shadow_sampler, u.xy, u.z);
+}
+
+// Distance along the light axis for a stored depth.
+fn shadow_linear(s: ShadowInfo, z: f32) -> f32 {
+    return s.params.y * s.params.z / (s.params.z - z * (s.params.z - s.params.y));
+}
+
+// Surface shadow with a penumbra from the lens size (PCSS): a blocker search sets the filter width,
+// then rotated Vogel-disc taps filter it. The receiver is pushed along its normal by a few shadow
+// texels, more at grazing angles (`ndl` = n·l), and the depth compare allows for the receiver's
+// slope across the filter disc, instead of a fixed offset.
+fn shadow_surface(i: u32, p: vec3<f32>, n: vec3<f32>, ndl: f32, frag: vec2<f32>) -> f32 {
+    let s = shadow_info[i];
+    if s.rect.z == 0.0 {
+        return 1.0;
+    }
+    let texel_w = s.params.x * distance(p, lights[i].pos.xyz);
+    let sin_t = sqrt(max(1.0 - ndl * ndl, 0.0));
+    let u = shadow_project(s, p + n * texel_w * (1.5 + 2.0 * sin_t));
+    if u.z > 1.0 {
+        return 1.0;
+    }
+    let size = vec2<f32>(textureDimensions(shadow_atlas));
+    let tx = 1.0 / size;
+    let lo = s.rect.xy + tx * 1.5;
+    let hi = s.rect.xy + s.rect.zw - tx * 1.5;
+    let zr = shadow_linear(s, u.z);
+    let slope = min(sin_t / max(ndl, 0.05), 8.0);
+    let a = fract(52.9829189 * fract(dot(frag, vec2<f32>(0.06711056, 0.00583715)))) * 2.0 * PI;
+    let rot = vec2<f32>(cos(a), sin(a));
+    // Blocker search over a fixed 4-texel disc.
+    var blockers = 0.0;
+    var depth = 0.0;
+    for (var k = 0u; k < 4u; k++) {
+        let r = sqrt((f32(k) + 0.5) / 4.0) * 4.0;
+        let t = f32(k) * 2.399963;
+        let o = vec2<f32>(cos(t) * rot.x - sin(t) * rot.y, cos(t) * rot.y + sin(t) * rot.x) * r;
+        let uv = clamp(u.xy + o * tx, lo, hi);
+        let zb = shadow_linear(s, textureLoad(shadow_atlas, vec2<i32>(uv * size), 0));
+        if zb < zr - texel_w * (1.0 + 4.0 * slope) {
+            blockers += 1.0;
+            depth += zb;
+        }
+    }
+    if blockers == 0.0 {
+        return 1.0;
+    }
+    let zb = depth / blockers;
+    let radius = clamp(s.params.w * (zr - zb) / (zb * zr * s.params.x), 1.0, 7.0);
+    // Depth tolerance over the disc, from metres to the map's depth units.
+    let zc = u.z - texel_w * (1.0 + radius * slope) * s.params.y * s.params.z / ((s.params.z - s.params.y) * zr * zr);
+    var lit = 0.0;
+    for (var k = 0u; k < 8u; k++) {
+        let r = sqrt((f32(k) + 0.5) / 8.0) * radius;
+        let t = f32(k) * 2.399963;
+        let o = vec2<f32>(cos(t) * rot.x - sin(t) * rot.y, cos(t) * rot.y + sin(t) * rot.x) * r;
+        lit += textureSampleCompareLevel(shadow_atlas, shadow_sampler, clamp(u.xy + o * tx, lo, hi), zc);
+    }
+    return lit * 0.125;
 }
 
 // Same distribution as gnom3d_core::photometry::shaped_intensity.

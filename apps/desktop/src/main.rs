@@ -25,7 +25,7 @@ use gnom3d_core::{
     templates,
 };
 use gnom3d_mcp::{Config, Server, Session, http};
-use gnom3d_renderer::{FrameStats, Quality, RenderMode, RenderOptions, Renderer};
+use gnom3d_renderer::{FrameStats, LUX_STOPS, Quality, RenderMode, RenderOptions, Renderer, ToneMapper};
 use orbit::{Orbit, View};
 use std::collections::{BTreeMap, HashMap};
 use std::net::Ipv4Addr;
@@ -36,11 +36,21 @@ use std::time::{Duration, Instant};
 use theme::{ACCENT, WARN};
 /// Default exposure (scale from HDR radiance to display). The toolbar shows offsets from it in EV.
 const DEFAULT_EXPOSURE: f32 = 0.02;
+/// Samples per pixel at which the path-traced render window stops refining.
+const PATH_MAX_SAMPLES: u32 = 1024;
 const DEFAULT_MCP_ADDR: &str = "127.0.0.1:7431";
 
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // The renderer's Wireframe mode needs line fill mode, which eframe does not request by itself.
+    let mut setup = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
+    let base = setup.device_descriptor.clone();
+    setup.device_descriptor = std::sync::Arc::new(move |adapter| eframe::wgpu::DeviceDescriptor {
+        required_features: adapter.features() & eframe::wgpu::Features::POLYGON_MODE_LINE,
+        ..base(adapter)
+    });
     let options = eframe::NativeOptions {
+        wgpu_options: egui_wgpu::WgpuConfiguration { wgpu_setup: setup.into(), ..Default::default() },
         viewport: egui::ViewportBuilder::default()
             .with_title("GNOM3D")
             .with_inner_size([1400.0, 820.0])
@@ -50,6 +60,41 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native("GNOM3D", options, Box::new(move |cc| Ok(Box::new(App::new(cc, &args)?))))
+}
+
+/// Colour bar for the lux map, bottom left of `rect`: the renderer's stops, log-spaced like the map.
+fn lux_legend(p: &egui::Painter, rect: egui::Rect) {
+    let (w, h) = (260.0, 14.0);
+    let bar = egui::Rect::from_min_size(egui::pos2(rect.left() + 16.0, rect.bottom() - 40.0), egui::vec2(w, h));
+    let panel = egui::Rect::from_min_max(bar.min - egui::vec2(10.0, 24.0), bar.max + egui::vec2(10.0, 20.0));
+    p.rect_filled(panel, theme::RADIUS, Color32::from_black_alpha(180));
+    let col = |c: [u8; 3]| Color32::from_rgb(c[0], c[1], c[2]);
+    let (lo, hi) = (LUX_STOPS[0].0.log10(), LUX_STOPS[LUX_STOPS.len() - 1].0.log10());
+    let x_of = |lux: f32| bar.left() + (lux.log10() - lo) / (hi - lo) * w;
+    for pair in LUX_STOPS.windows(2) {
+        let seg = egui::Rect::from_x_y_ranges(x_of(pair[0].0)..=x_of(pair[1].0), bar.y_range());
+        let mut mesh = egui::Mesh::default();
+        for (x, c) in [(seg.left(), col(pair[0].1)), (seg.right(), col(pair[1].1))] {
+            mesh.colored_vertex(egui::pos2(x, seg.top()), c);
+            mesh.colored_vertex(egui::pos2(x, seg.bottom()), c);
+        }
+        mesh.add_triangle(0, 1, 2);
+        mesh.add_triangle(1, 3, 2);
+        p.add(mesh);
+    }
+    for (lux, _) in LUX_STOPS {
+        let x = x_of(lux);
+        p.vline(x, bar.bottom()..=bar.bottom() + 3.0, egui::Stroke::new(1.0, theme::MUTED));
+        let label = if lux >= 1000.0 { format!("{}k", lux / 1000.0) } else { format!("{lux}") };
+        p.text(egui::pos2(x, bar.bottom() + 4.0), egui::Align2::CENTER_TOP, label, egui::FontId::proportional(10.0), theme::MUTED);
+    }
+    p.text(
+        bar.left_top() - egui::vec2(0.0, 4.0),
+        egui::Align2::LEFT_BOTTOM,
+        "Iluminancia (lux)",
+        egui::FontId::proportional(11.0),
+        theme::TEXT,
+    );
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -287,6 +332,8 @@ struct App {
     quality: Quality,
     exposure: f32,
     work_light: bool,
+    tone_mapper: ToneMapper,
+    auto_exposure: bool,
     units: Units,
     explorer_filter: String,
     mode: Mode,
@@ -316,6 +363,7 @@ struct App {
     stats: FrameStats,
     /// Realistic render window: open, its renderer (created on first open), egui texture, size in px.
     render_open: bool,
+    render_mode: RenderMode,
     render_renderer: Option<Renderer>,
     render_tex: Option<(egui::TextureId, u64)>,
     render_size: (u32, u32),
@@ -391,6 +439,8 @@ impl App {
             quality: Quality::Medium,
             exposure: DEFAULT_EXPOSURE,
             work_light: true,
+            tone_mapper: ToneMapper::default(),
+            auto_exposure: false,
             units: Units::M,
             explorer_filter: String::new(),
             mode: Mode::Design,
@@ -414,6 +464,7 @@ impl App {
             stats: FrameStats::default(),
             render_open: false,
             render_renderer: None,
+            render_mode: RenderMode::Realistic,
             render_tex: None,
             render_size: (1280, 720),
             render_stats: FrameStats::default(),
@@ -841,16 +892,44 @@ impl App {
                         }
                     }
                     ui.separator();
+                    theme::segmented(
+                        ui,
+                        &mut self.render_mode,
+                        &[
+                            (RenderMode::Realistic, "Realista", "Simulación fotométrica completa"),
+                            (RenderMode::LuxMap, "Lux", "Iluminancia sobre las superficies, solo con la luz del show"),
+                            (RenderMode::Clay, "Arcilla", "Luz y sombras sobre material gris neutro, sin haze"),
+                            (RenderMode::Wireframe, "Alambre", "Aristas sobre relleno oscuro"),
+                            (RenderMode::BeamsOnly, "Haces", "Solo los haces y las lentes sobre negro"),
+                            (
+                                RenderMode::PathTraced,
+                                "Fotorrealista",
+                                "Path tracing progresivo: se refina mientras la cámara y la escena no cambian",
+                            ),
+                        ],
+                    );
+                    ui.separator();
+                    ui.label("Tonos");
+                    for t in ToneMapper::ALL {
+                        if ui.selectable_label(self.tone_mapper == t, t.label()).clicked() {
+                            self.tone_mapper = t;
+                        }
+                    }
+                    theme::toggle(ui, &mut self.auto_exposure, "Exposición auto")
+                        .on_hover_text("Mide la imagen y ajusta la exposición (hasta ±3 pasos sobre el valor manual).");
+                    ui.separator();
                     theme::toggle(ui, &mut self.work_light, "Luz de trabajo")
                         .on_hover_text("Luz blanca cenital para ver la escena sin show. No es DMX y no brilla en el haze.");
                     ui.separator();
                     let s = &self.render_stats;
+                    let detail = if self.render_mode == RenderMode::PathTraced {
+                        format!("{} / {PATH_MAX_SAMPLES} muestras", s.samples)
+                    } else {
+                        format!("CPU {:.1} ms", s.cpu_ms)
+                    };
                     ui.label(
-                        RichText::new(format!(
-                            "{}×{} · {} luces · CPU {:.1} ms",
-                            s.internal_width, s.internal_height, s.active_lights, s.cpu_ms
-                        ))
-                        .color(theme::MUTED),
+                        RichText::new(format!("{}×{} · {} luces · {detail}", s.internal_width, s.internal_height, s.active_lights))
+                            .color(theme::MUTED),
                     );
                 });
             });
@@ -879,6 +958,9 @@ impl App {
                 };
                 self.render_tex = Some((tid, generation));
                 ui.painter().image(tid, rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+                if self.render_mode == RenderMode::LuxMap {
+                    lux_legend(ui.painter(), rect);
+                }
             });
         });
         if !self.render_open {
@@ -1260,6 +1342,8 @@ impl App {
             selected: self.selection.clone(),
             frame: self.frame,
             time_s: self.started.elapsed().as_secs_f32(),
+            tone_mapper: self.tone_mapper,
+            auto_exposure: self.auto_exposure,
             ..Default::default()
         }
     }
@@ -3715,13 +3799,20 @@ impl App {
         let t0 = Instant::now();
         self.stats = self.renderer.render(&view_scene, &cam, &opts);
         self.prof.mark("render cpu");
+        let mut converging = false;
         if self.render_open {
             // The realistic window shows the same scene state and camera; its size is from last frame.
             let (rw, rh) = self.render_size;
-            let ropts = RenderOptions { width: rw, height: rh, ..self.render_options() };
+            let mut ropts = RenderOptions { mode: self.render_mode, width: rw, height: rh, ..self.render_options() };
+            if self.render_mode == RenderMode::PathTraced {
+                // The selection tint is not drawn by the path tracer and would restart it on every click.
+                ropts = RenderOptions { selected: Vec::new(), path_spp: 2, path_max_samples: PATH_MAX_SAMPLES, ..ropts };
+            }
             let rs = &self.render_state;
             let r = self.render_renderer.get_or_insert_with(|| Renderer::new(rs.device.clone(), rs.queue.clone()));
             self.render_stats = r.render(&view_scene, &cam, &ropts);
+            // Keep drawing while the TAA history or the path tracer settles on a still view.
+            converging = r.taa_converging() || (self.render_mode == RenderMode::PathTraced && self.render_stats.samples < PATH_MAX_SAMPLES);
             self.prof.mark("render realistic");
         }
         if self.prof.gpu_wait() {
@@ -3734,7 +3825,7 @@ impl App {
             let s = &f.state;
             s.dimmer > 0.0 && (s.strobe_hz > 0.0 || s.gobo_rpm != 0.0 || (s.prism && s.prism_rpm > 0.0))
         });
-        if moving || live || animated || hazing {
+        if moving || live || animated || hazing || converging {
             // Repaint right away; vsync paces it to the display. A 16 ms delay is counted from the
             // end of this frame, so with vsync it halved the rate to about 30 fps.
             ui.ctx().request_repaint();
