@@ -25,7 +25,7 @@ use gnom3d_core::{
     templates,
 };
 use gnom3d_mcp::{Config, Server, Session, http};
-use gnom3d_renderer::{FrameStats, LUX_STOPS, Quality, RenderMode, RenderOptions, Renderer};
+use gnom3d_renderer::{FrameStats, LUX_STOPS, Quality, RenderMode, RenderOptions, Renderer, ToneMapper};
 use orbit::{Orbit, View};
 use std::collections::{BTreeMap, HashMap};
 use std::net::Ipv4Addr;
@@ -330,6 +330,8 @@ struct App {
     quality: Quality,
     exposure: f32,
     work_light: bool,
+    tone_mapper: ToneMapper,
+    auto_exposure: bool,
     units: Units,
     explorer_filter: String,
     mode: Mode,
@@ -435,6 +437,8 @@ impl App {
             quality: Quality::Medium,
             exposure: DEFAULT_EXPOSURE,
             work_light: true,
+            tone_mapper: ToneMapper::default(),
+            auto_exposure: false,
             units: Units::M,
             explorer_filter: String::new(),
             mode: Mode::Design,
@@ -898,6 +902,15 @@ impl App {
                         ],
                     );
                     ui.separator();
+                    ui.label("Tonos");
+                    for t in ToneMapper::ALL {
+                        if ui.selectable_label(self.tone_mapper == t, t.label()).clicked() {
+                            self.tone_mapper = t;
+                        }
+                    }
+                    theme::toggle(ui, &mut self.auto_exposure, "Exposición auto")
+                        .on_hover_text("Mide la imagen y ajusta la exposición (hasta ±3 pasos sobre el valor manual).");
+                    ui.separator();
                     theme::toggle(ui, &mut self.work_light, "Luz de trabajo")
                         .on_hover_text("Luz blanca cenital para ver la escena sin show. No es DMX y no brilla en el haze.");
                     ui.separator();
@@ -1320,6 +1333,8 @@ impl App {
             selected: self.selection.clone(),
             frame: self.frame,
             time_s: self.started.elapsed().as_secs_f32(),
+            tone_mapper: self.tone_mapper,
+            auto_exposure: self.auto_exposure,
             ..Default::default()
         }
     }
@@ -3782,6 +3797,9 @@ impl App {
             let rs = &self.render_state;
             let r = self.render_renderer.get_or_insert_with(|| Renderer::new(rs.device.clone(), rs.queue.clone()));
             self.render_stats = r.render(&view_scene, &cam, &ropts);
+            if r.taa_converging() {
+                ui.ctx().request_repaint(); // keep drawing while the TAA history settles on a still view
+            }
             self.prof.mark("render realistic");
         }
         if self.prof.gpu_wait() {

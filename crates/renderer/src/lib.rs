@@ -6,7 +6,9 @@
 //!    tile evaluated per pixel, shadowed),
 //! 3. volumetric single-scattering pass at half resolution (analytic cone segments, adaptive
 //!    shadowed samples), added back with a depth-aware upsample,
-//! 4. bloom (HDR mip chain) + exposure + ACES tone mapping.
+//! 4. temporal anti-aliasing (realistic mode): jittered projection resolved against the
+//!    reprojected previous frame,
+//! 5. bloom (HDR mip chain) + exposure (manual or metered) + tone mapping + dither.
 //!
 //! The same code path serves the desktop viewport (shared egui device), headless captures for
 //! MCP/CLI and the benchmarks.
@@ -29,6 +31,7 @@ pub use wgpu;
 
 const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+const EXPOSURE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 pub const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 // shortcut: lights after the first 48 in scene order are unshadowed; pick the most visible ones if shows outgrow it.
 const MAX_SHADOWED_LIGHTS: usize = 48;
@@ -88,6 +91,48 @@ impl Quality {
             Quality::Ultra => "Ultra",
         }
     }
+}
+
+/// Display transform from scene radiance to the 8-bit output.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToneMapper {
+    /// Narkowicz fit of the ACES filmic curve (per channel: saturated colours skew in hue).
+    Aces,
+    /// AgX: highlights roll off to white without hue skew, at the price of a greyer, flatter image.
+    Agx,
+    /// Khronos PBR Neutral: colours below the knee stay as authored (LED colours keep their
+    /// saturation and hue), the top of the range rolls off to white. Default for stage looks.
+    #[default]
+    Neutral,
+}
+
+impl ToneMapper {
+    pub const ALL: [ToneMapper; 3] = [ToneMapper::Aces, ToneMapper::Agx, ToneMapper::Neutral];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ToneMapper::Aces => "ACES",
+            ToneMapper::Agx => "AgX",
+            ToneMapper::Neutral => "Neutral",
+        }
+    }
+}
+
+/// Frames a still capture accumulates through TAA (the history weight ramps to its 1/10 floor).
+const TAA_STILL_FRAMES: u32 = 16;
+/// Frames of an unchanged view after which TAA has converged (e^-2.4 of the old image is left).
+const TAA_SETTLE_FRAMES: u32 = 24;
+
+/// Halton sequence value `i` (1-based) in `base`, in [0, 1).
+fn halton(mut i: u32, base: u32) -> f32 {
+    let (mut f, mut r) = (1.0, 0.0);
+    while i > 0 {
+        f /= base as f32;
+        r += f * (i % base) as f32;
+        i /= base;
+    }
+    r
 }
 
 /// Fraction of each strobe period the light is on (estimate for an LED strobe flash).
@@ -160,6 +205,11 @@ pub struct RenderOptions {
     pub frame: u32,
     /// Show clock in seconds: drives strobes and gobo/prism rotation.
     pub time_s: f32,
+    pub tone_mapper: ToneMapper,
+    /// Meter the exposure from the image (within a few stops of `exposure`) instead of fixing it.
+    pub auto_exposure: bool,
+    /// Temporal anti-aliasing and temporally accumulated haze (realistic mode only).
+    pub taa: bool,
 }
 
 impl Default for RenderOptions {
@@ -177,6 +227,9 @@ impl Default for RenderOptions {
             selected: Vec::new(),
             frame: 0,
             time_s: 0.0,
+            tone_mapper: ToneMapper::default(),
+            auto_exposure: false,
+            taa: true,
         }
     }
 }
@@ -215,6 +268,12 @@ struct Globals {
     /// half height, normal, radiance (rgb, cd/m²).
     screen_count: [u32; 4],
     screens: [[f32; 4]; 4 * MAX_SCREEN_LIGHTS],
+    /// Previous frame's view-projection without jitter.
+    prev_view_proj: [[f32; 4]; 4],
+    /// xy = jitter in NDC (already in `view_proj`), z = weight of the current frame in the TAA blend (0 = no history).
+    taa: [f32; 4],
+    /// x = tone mapper, y = auto exposure, z = dither, w = restart the exposure history.
+    post: [u32; 4],
 }
 
 /// Most lit LED screens that cast light on the scene (keep in sync with `scene.wgsl` loops).
@@ -295,6 +354,33 @@ struct Targets {
     /// integrated to) and the group the upsample reads it through, with the full depth.
     vol_view: wgpu::TextureView,
     upsample_group: wgpu::BindGroup,
+    /// TAA history, ping-pong: `taa_groups[i]` resolves into `history_views[i]` reading the other one.
+    history: [wgpu::Texture; 2],
+    history_views: [wgpu::TextureView; 2],
+    taa_groups: [wgpu::BindGroup; 2],
+    /// Metered exposure (1×1), ping-pong: `exposure_ae[i]` writes `exposure_views[i]`, `exposure_groups[i]` reads it.
+    exposure_views: [wgpu::TextureView; 2],
+    exposure_ae: [wgpu::BindGroup; 2],
+    exposure_groups: [wgpu::BindGroup; 2],
+}
+
+/// What the TAA and auto exposure carry from frame to frame.
+#[derive(Default)]
+struct TaaState {
+    /// Frames resolved into the history since it was last reset (0 = nothing to blend with).
+    age: u32,
+    /// Index of the history texture written last frame; likewise the exposure texture.
+    written: usize,
+    exposure_written: usize,
+    exposure_valid: bool,
+    prev_vp: Mat4,
+    prev_eye: Vec3,
+    prev_forward: Vec3,
+    prev_ortho: bool,
+    lights_hash: u64,
+    /// Frames since the view or the lights last changed.
+    settle: u32,
+    active: bool,
 }
 
 pub struct Renderer {
@@ -314,6 +400,8 @@ pub struct Renderer {
     volume_pipeline: wgpu::RenderPipeline,
     upsample_pipeline: wgpu::RenderPipeline,
     tonemap_pipeline: wgpu::RenderPipeline,
+    taa_pipeline: wgpu::RenderPipeline,
+    exposure_pipeline: wgpu::RenderPipeline,
     downsample_pipeline: wgpu::RenderPipeline,
     linear_sampler: wgpu::Sampler,
     shadow_pipeline: wgpu::RenderPipeline,
@@ -345,6 +433,10 @@ pub struct Renderer {
     depth_layout: wgpu::BindGroupLayout,
     upsample_layout: wgpu::BindGroupLayout,
     hdr_layout: wgpu::BindGroupLayout,
+    taa_layout: wgpu::BindGroupLayout,
+    ae_layout: wgpu::BindGroupLayout,
+    exposure_layout: wgpu::BindGroupLayout,
+    taa: TaaState,
     meshes: [mesh::GpuMesh; 2],
     instance_buf: wgpu::Buffer,
     instance_cap: usize,
@@ -408,6 +500,8 @@ impl Renderer {
         let volume_sm = module("volume.wgsl", include_str!("../../../shaders/volume.wgsl"));
         let tonemap_sm = module("tonemap.wgsl", include_str!("../../../shaders/tonemap.wgsl"));
         let downsample_sm = module("downsample.wgsl", include_str!("../../../shaders/downsample.wgsl"));
+        let taa_sm = module("taa.wgsl", include_str!("../../../shaders/taa.wgsl"));
+        let exposure_sm = module("exposure.wgsl", include_str!("../../../shaders/exposure.wgsl"));
         let shadow_sm = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("shadow.wgsl"),
             source: wgpu::ShaderSource::Wgsl(include_str!("../../../shaders/shadow.wgsl").into()),
@@ -582,6 +676,26 @@ impl Renderer {
                 },
             ],
         });
+        let unfiltered = wgpu::TextureSampleType::Float { filterable: false };
+        let exposure_layout = tex_layout("exposure", unfiltered);
+        let ae_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("auto exposure"),
+            entries: &[tex_entry(0, unfiltered), tex_entry(1, unfiltered)],
+        });
+        let taa_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("taa"),
+            entries: &[
+                tex_entry(0, unfiltered),
+                tex_entry(1, wgpu::TextureSampleType::Float { filterable: true }),
+                tex_entry(2, wgpu::TextureSampleType::Depth),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
         let screen_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("led screen"),
             entries: &[
@@ -621,7 +735,9 @@ impl Renderer {
         let screen_pipeline_layout = layout(&[Some(&group0_layout), Some(&screen_layout)]);
         let volume_layout = layout(&[Some(&group0_layout), Some(&depth_layout)]);
         let upsample_pipeline_layout = layout(&[Some(&group0_layout), Some(&upsample_layout)]);
-        let tonemap_layout = layout(&[Some(&group0_layout), Some(&hdr_layout)]);
+        let tonemap_layout = layout(&[Some(&group0_layout), Some(&hdr_layout), Some(&exposure_layout)]);
+        let taa_pipeline_layout = layout(&[Some(&group0_layout), Some(&taa_layout)]);
+        let ae_pipeline_layout = layout(&[Some(&group0_layout), Some(&ae_layout)]);
         let shadow_pipeline_layout = layout(&[Some(&shadow_layout)]);
         let downsample_layout = layout(&[Some(&group0_layout), Some(&hdr_layout)]);
 
@@ -866,6 +982,8 @@ impl Renderer {
             fullscreen("volume upsample", &upsample_pipeline_layout, &volume_sm, "fs_upsample", HDR_FORMAT, Some(additive));
         let tonemap_pipeline = fullscreen("tonemap", &tonemap_layout, &tonemap_sm, "fs_tonemap", OUTPUT_FORMAT, None);
         let tonemap_raw_pipeline = fullscreen("lux passthrough", &tonemap_layout, &tonemap_sm, "fs_passthrough", OUTPUT_FORMAT, None);
+        let taa_pipeline = fullscreen("taa", &taa_pipeline_layout, &taa_sm, "fs_taa", HDR_FORMAT, None);
+        let exposure_pipeline = fullscreen("exposure", &ae_pipeline_layout, &exposure_sm, "fs_exposure", EXPOSURE_FORMAT, None);
         let downsample_pipeline = fullscreen("downsample", &downsample_layout, &downsample_sm, "fs_down", HDR_FORMAT, None);
         let linear_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("linear clamp"),
@@ -938,6 +1056,8 @@ impl Renderer {
             volume_pipeline,
             upsample_pipeline,
             tonemap_pipeline,
+            taa_pipeline,
+            exposure_pipeline,
             downsample_pipeline,
             linear_sampler,
             shadow_pipeline,
@@ -964,6 +1084,10 @@ impl Renderer {
             depth_layout,
             upsample_layout,
             hdr_layout,
+            taa_layout,
+            ae_layout,
+            exposure_layout,
+            taa: TaaState::default(),
             meshes,
             instance_buf,
             instance_cap,
@@ -1200,7 +1324,7 @@ impl Renderer {
             })
         };
         let attach_and_bind = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
-        let hdr = tex("hdr", HDR_FORMAT, attach_and_bind, mips);
+        let hdr = tex("hdr", HDR_FORMAT, attach_and_bind | wgpu::TextureUsages::COPY_DST, mips);
         let depth = tex("depth", DEPTH_FORMAT, attach_and_bind, 1);
         let output = tex("output", OUTPUT_FORMAT, attach_and_bind | wgpu::TextureUsages::COPY_SRC, 1);
         let mip_view =
@@ -1247,6 +1371,47 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&vol_view) },
             ],
         });
+        let history = [0, 1].map(|_| tex("taa history", HDR_FORMAT, attach_and_bind | wgpu::TextureUsages::COPY_SRC, 1));
+        let history_views = [0, 1].map(|i| history[i].create_view(&Default::default()));
+        let taa_groups = [0, 1].map(|i| {
+            self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("taa"),
+                layout: &self.taa_layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&hdr_view) },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&history_views[1 - i]) },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&depth_view) },
+                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&self.linear_sampler) },
+                ],
+            })
+        });
+        let exposure_tex = [0, 1].map(|_| {
+            self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("exposure"),
+                size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: EXPOSURE_FORMAT,
+                usage: attach_and_bind,
+                view_formats: &[],
+            })
+        });
+        let exposure_views = [0, 1].map(|i| exposure_tex[i].create_view(&Default::default()));
+        let smallest = mip_view(mips - 1);
+        let exposure_ae = [0, 1].map(|i| {
+            self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("auto exposure"),
+                layout: &self.ae_layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&smallest) },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&exposure_views[1 - i]) },
+                ],
+            })
+        });
+        let exposure_groups = [0, 1].map(|i| group(&self.exposure_layout, &exposure_views[i]));
+        self.taa.age = 0;
+        self.taa.exposure_valid = false;
         self.targets = Some(Targets {
             size: (w, h),
             hdr_view,
@@ -1258,6 +1423,12 @@ impl Renderer {
             hdr_group,
             vol_view,
             upsample_group,
+            history,
+            history_views,
+            taa_groups,
+            exposure_views,
+            exposure_ae,
+            exposure_groups,
         });
         self.output_generation += 1;
     }
@@ -1600,6 +1771,30 @@ impl Renderer {
             self.queue.write_buffer(&self.profiles_buf, 0, bytemuck::cast_slice(&self.profiles));
         }
         let vp = camera.view_proj(w as f32 / h as f32);
+        // TAA: sub-pixel jitter of the projection, and a restart of the history at a camera cut.
+        let taa_on = opts.taa && !work;
+        let forward = (camera.target - camera.eye).normalize_or_zero();
+        let cut = (camera.eye - self.taa.prev_eye).length() > 10.0
+            || forward.dot(self.taa.prev_forward) < 0.5
+            || camera.ortho_height.is_some() != self.taa.prev_ortho;
+        if !taa_on || cut {
+            self.taa.age = 0;
+        }
+        let lights_hash = {
+            use std::hash::Hasher;
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            hasher.write(bytemuck::cast_slice(&self.lights));
+            hasher.finish()
+        };
+        self.taa.settle = if vp == self.taa.prev_vp && lights_hash == self.taa.lights_hash { self.taa.settle + 1 } else { 0 };
+        let weight = if self.taa.age == 0 { 0.0 } else { (1.0 / (self.taa.age + 1) as f32).max(0.1) };
+        let jitter = if taa_on {
+            let i = opts.frame % 8 + 1;
+            Vec3::new((halton(i, 2) - 0.5) * 2.0 / w as f32, (halton(i, 3) - 0.5) * 2.0 / h as f32, 0.0)
+        } else {
+            Vec3::ZERO
+        };
+        let jittered = Mat4::from_translation(jitter) * vp;
         let (haze, haze_count) = Self::haze_volumes(scene);
         // Running haze machines thicken the whole room on top of the scene's haze setting.
         let room_density = scene.atmosphere.density + gnom3d_core::haze::room_density(scene);
@@ -1628,13 +1823,15 @@ impl Renderer {
         if !tile_lights.is_empty() {
             self.queue.write_buffer(&self.tile_lights_buf, 0, bytemuck::cast_slice(&tile_lights));
         }
+        // TAA averages the per-pixel jitter of the haze over frames, so each frame needs fewer samples.
+        let volume_samples = if taa_on { (opts.quality.volume_samples() / 2).max(2) } else { opts.quality.volume_samples() };
         let globals = Globals {
-            view_proj: vp.to_cols_array_2d(),
-            inv_view_proj: vp.inverse().to_cols_array_2d(),
+            view_proj: jittered.to_cols_array_2d(),
+            inv_view_proj: jittered.inverse().to_cols_array_2d(),
             cam_pos: camera.eye.extend(if bloom_on { opts.bloom.clamp(0.0, 1.0) } else { 0.0 }).to_array(),
             viewport: [w as f32, h as f32, 1.0 / w as f32, 1.0 / h as f32],
             atmos: [if haze_on { room_density } else { 0.0 }, scene.atmosphere.anisotropy, 1.0, self.shadow_count as f32],
-            params: [opts.ambient_lux, opts.exposure, opts.quality.volume_samples() as f32, opts.frame as f32],
+            params: [opts.ambient_lux, opts.exposure, volume_samples as f32, opts.frame as f32],
             counts: [self.lights.len() as u32, opts.grid as u32, self.beam_lights, camera.ortho_height.is_some() as u32],
             haze,
             misc: [haze_count, w.div_ceil(tiles::TILE_PX), tiles::TILE_PX, global],
@@ -1644,6 +1841,15 @@ impl Renderer {
                 rows[..self.screen_lights.len()].copy_from_slice(&self.screen_lights);
                 rows
             },
+            prev_view_proj: self.taa.prev_vp.to_cols_array_2d(),
+            taa: [jitter.x, jitter.y, weight, 0.0],
+            // Work shading is calibrated in display terms: it keeps the ACES curve and no dither.
+            post: [
+                if work { 0 } else { opts.tone_mapper as u32 },
+                (opts.auto_exposure && !work) as u32,
+                !work as u32,
+                !self.taa.exposure_valid as u32,
+            ],
         };
         self.queue.write_buffer(&self.globals_buf, 0, bytemuck::bytes_of(&globals));
 
@@ -1859,6 +2065,36 @@ impl Renderer {
             pass.draw(0..3, 0..1);
             stats.draw_calls += 2;
         }
+        let taa_write = 1 - self.taa.written;
+        written[5] = taa_on;
+        if taa_on {
+            {
+                let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("taa"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &targets.history_views[taa_write],
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: timer.and_then(|t| t.writes(5, true, true)),
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                pass.set_pipeline(&self.taa_pipeline);
+                pass.set_bind_group(0, &self.group0, &[]);
+                pass.set_bind_group(1, &targets.taa_groups[taa_write], &[]);
+                pass.draw(0..3, 0..1);
+                stats.draw_calls += 1;
+            }
+            // Bloom and the tone map read the resolved image from the HDR target.
+            enc.copy_texture_to_texture(
+                targets.history[taa_write].as_image_copy(),
+                targets.hdr_view.texture().as_image_copy(),
+                wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            );
+        }
         let n_bloom = if bloom_on { targets.bloom_chain.len() } else { 0 };
         written[3] = n_bloom > 0;
         for (bi, (target, source)) in targets.bloom_chain.iter().take(n_bloom).enumerate() {
@@ -1881,6 +2117,28 @@ impl Renderer {
             pass.draw(0..3, 0..1);
             stats.draw_calls += 1;
         }
+        let metering = opts.auto_exposure && !work && n_bloom > 0;
+        let ae_write = 1 - self.taa.exposure_written;
+        if metering {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("auto exposure"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &targets.exposure_views[ae_write],
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.exposure_pipeline);
+            pass.set_bind_group(0, &self.group0, &[]);
+            pass.set_bind_group(1, &targets.exposure_ae[ae_write], &[]);
+            pass.draw(0..3, 0..1);
+            stats.draw_calls += 1;
+        }
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("tonemap"),
@@ -1898,6 +2156,7 @@ impl Renderer {
             pass.set_pipeline(if opts.mode == RenderMode::LuxMap { &self.tonemap_raw_pipeline } else { &self.tonemap_pipeline });
             pass.set_bind_group(0, &self.group0, &[]);
             pass.set_bind_group(1, &targets.hdr_group, &[]);
+            pass.set_bind_group(2, &targets.exposure_groups[if metering { ae_write } else { self.taa.exposure_written }], &[]);
             pass.draw(0..3, 0..1);
             stats.draw_calls += 1;
         }
@@ -1909,8 +2168,28 @@ impl Renderer {
         if let Some(t) = &mut self.gpu_timer {
             t.written = written;
         }
+        if metering {
+            self.taa.exposure_written = ae_write;
+        }
+        self.taa.exposure_valid = metering;
+        if taa_on {
+            self.taa.written = taa_write;
+            self.taa.age += 1;
+        }
+        self.taa.active = taa_on;
+        self.taa.lights_hash = lights_hash;
+        self.taa.prev_vp = vp;
+        self.taa.prev_eye = camera.eye;
+        self.taa.prev_forward = forward;
+        self.taa.prev_ortho = camera.ortho_height.is_some();
         stats.cpu_ms = t0.elapsed().as_secs_f32() * 1000.0;
         stats
+    }
+
+    /// True while the last frame still changes noticeably if drawn again with the same view, as the
+    /// TAA history converges: a caller that only redraws on change should keep drawing.
+    pub fn taa_converging(&self) -> bool {
+        self.taa.active && self.taa.settle < TAA_SETTLE_FRAMES
     }
 
     /// GPU milliseconds per pass of the last frame (`gpu_timer::STAGES`), when the device can time
@@ -1926,7 +2205,14 @@ impl Renderer {
 
     /// Render and read the frame back as an RGBA8 (sRGB) image of the internal resolution.
     pub fn capture(&mut self, scene: &Scene, camera: &Camera, opts: &RenderOptions) -> Result<(image::RgbaImage, FrameStats), String> {
-        let stats = self.render(scene, camera, opts);
+        // A still has no previous frame: restart the history and let TAA accumulate jitters.
+        if opts.taa && opts.mode == RenderMode::Realistic {
+            self.taa.age = 0;
+            for i in 0..TAA_STILL_FRAMES - 1 {
+                self.render(scene, camera, &RenderOptions { frame: opts.frame.wrapping_add(i), ..opts.clone() });
+            }
+        }
+        let stats = self.render(scene, camera, &RenderOptions { frame: opts.frame.wrapping_add(TAA_STILL_FRAMES - 1), ..opts.clone() });
         let t = self.targets.as_ref().expect("rendered");
         let (w, h) = t.size;
         let row = (w * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
@@ -2428,7 +2714,15 @@ mod tests {
         doc.execute(Command::Insert { object: screen, index: None }).unwrap();
 
         let cam = Camera { eye: Vec3::new(0.0, 2.0, 4.0), target: Vec3::new(0.0, 2.0, 0.0), fov_y_deg: 45.0, ortho_height: None };
-        let opts = RenderOptions { width: 128, height: 64, ambient_lux: 0.0, grid: false, bloom: 0.0, ..Default::default() };
+        let opts = RenderOptions {
+            width: 128,
+            height: 64,
+            ambient_lux: 0.0,
+            grid: false,
+            bloom: 0.0,
+            tone_mapper: ToneMapper::Aces,
+            ..Default::default()
+        };
 
         // Frame 1: initial dark upload.
         let (dark, _) = r.capture(&doc.scene, &cam, &opts).unwrap();
@@ -2495,7 +2789,15 @@ mod tests {
         doc.scene.atmosphere.density = 0.0;
 
         let cam = Camera { eye: Vec3::new(0.0, 1.5, 1.2), target: Vec3::new(0.0, 1.5, 0.0), fov_y_deg: 40.0, ortho_height: None };
-        let opts = RenderOptions { width: 160, height: 80, ambient_lux: 0.0, grid: false, bloom: 0.0, ..Default::default() };
+        let opts = RenderOptions {
+            width: 160,
+            height: 80,
+            ambient_lux: 0.0,
+            grid: false,
+            bloom: 0.0,
+            tone_mapper: ToneMapper::Aces,
+            ..Default::default()
+        };
         let (img, stats) = r.capture(&doc.scene, &cam, &opts).unwrap();
         assert_eq!(stats.active_lights, 8, "each lit cell emits its own light");
         // Cells have gaps between them: look along the bar's middle row, half by half.
@@ -2503,5 +2805,41 @@ mod tests {
         let (left, right) = (half(20..78), half(82..140));
         assert!(left.iter().any(|p| p[0] > 150) && left.iter().all(|p| p[2] < 30), "left cells must glow red only");
         assert!(right.iter().any(|p| p[2] > 150) && right.iter().all(|p| p[0] < 30), "right cells must glow blue only");
+    }
+
+    /// The realistic post chain: TAA stills, tone mappers, auto exposure.
+    #[test]
+    fn taa_tone_mappers_and_auto_exposure() {
+        let mut r = match Renderer::headless() {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("SKIPPED: {e}");
+                return;
+            }
+        };
+        let scene = gnom3d_core::templates::concert(12);
+        let cam = Camera::default();
+        let opts = RenderOptions { width: 160, height: 90, ambient_lux: 0.0, ..Default::default() };
+        // A still restarts the history, so it does not depend on what was drawn before it.
+        let (a, _) = r.capture(&scene, &cam, &opts).unwrap();
+        let cut = Camera { eye: Vec3::new(0.0, 30.0, -20.0), ..cam };
+        r.render(&scene, &cut, &opts);
+        let (b, _) = r.capture(&scene, &cam, &opts).unwrap();
+        assert_eq!(a.as_raw(), b.as_raw(), "TAA stills are reproducible");
+        // A resize recreates the targets and the history with them.
+        let (small, _) = r.capture(&scene, &cam, &RenderOptions { width: 96, height: 54, ..opts.clone() }).unwrap();
+        assert_eq!((small.width(), small.height()), (96, 54));
+        let mut seen = Vec::new();
+        for t in ToneMapper::ALL {
+            let (img, _) = r.capture(&scene, &cam, &RenderOptions { tone_mapper: t, ..opts.clone() }).unwrap();
+            assert!(mean_luma(&img) > 1.0, "{t:?} must show the lit scene");
+            let raw = img.into_raw();
+            assert!(!seen.contains(&raw), "{t:?} must differ from the other tone mappers");
+            seen.push(raw);
+        }
+        let dim = RenderOptions { exposure: 0.0005, ..opts };
+        let fixed = mean_luma(&r.capture(&scene, &cam, &dim).unwrap().0);
+        let auto = mean_luma(&r.capture(&scene, &cam, &RenderOptions { auto_exposure: true, ..dim }).unwrap().0);
+        assert!(auto > fixed * 2.0, "auto exposure must lift an underexposed frame: {auto} vs {fixed}");
     }
 }

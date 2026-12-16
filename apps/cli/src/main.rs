@@ -4,7 +4,7 @@ use glam::Vec3;
 use gnom3d_core::camera::Camera;
 use gnom3d_core::project::{self, ProjectFile};
 use gnom3d_core::{ObjectKind, dmx, fixtures, templates};
-use gnom3d_renderer::{Quality, RenderMode, RenderOptions, Renderer};
+use gnom3d_renderer::{Quality, RenderMode, RenderOptions, Renderer, ToneMapper};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -16,6 +16,7 @@ USAGE:
   gnom3d-cli validate <file.g3d>
   gnom3d-cli render <file.g3d> <out.png> [--width W] [--height H] [--quality Q] [--mode work|realistic|lux_map|clay|wireframe|beams_only]
                     [--eye x,y,z] [--target x,y,z] [--exposure E]
+                    [--tonemap aces|agx|neutral] [--auto-exposure] [--no-taa]   (also on bench)
   gnom3d-cli bench [--fixtures 100,500] [--frames N] [--width W] [--height H] [--quality Q] [--mode M]
   gnom3d-cli bench --show <file.g3d> [--camera NAME] [--frames N] [--width W] [--height H] [--quality Q] [--mode M] [--out PNG]
   gnom3d-cli artnet-test <file.g3d> [--sacn] [--target 127.0.0.1:6454|5568] [--seconds S]
@@ -59,6 +60,12 @@ fn quality(args: &[String]) -> Result<Quality, String> {
 fn mode(args: &[String]) -> Result<RenderMode, String> {
     flag(args, "--mode").map_or(Ok(RenderMode::Realistic), |m| {
         serde_json::from_value(serde_json::Value::String(m.into())).map_err(|_| format!("unknown mode '{m}'"))
+    })
+}
+
+fn tone_mapper(args: &[String]) -> Result<ToneMapper, String> {
+    flag(args, "--tonemap").map_or(Ok(ToneMapper::default()), |m| {
+        serde_json::from_value(serde_json::Value::String(m.into())).map_err(|_| format!("unknown tone mapper '{m}' (aces | agx | neutral)"))
     })
 }
 
@@ -199,6 +206,9 @@ fn run(args: &[String]) -> Result<(), String> {
                 height: num(args, "--height", 1080)?,
                 quality: quality(args)?,
                 mode: mode(args)?,
+                tone_mapper: tone_mapper(args)?,
+                auto_exposure: args.iter().any(|a| a == "--auto-exposure"),
+                taa: !args.iter().any(|a| a == "--no-taa"),
                 exposure: num(args, "--exposure", RenderOptions::default().exposure)?,
                 ..Default::default()
             };
@@ -241,6 +251,9 @@ fn bench(args: &[String]) -> Result<(), String> {
         height: num(args, "--height", 1080)?,
         quality: quality(args)?,
         mode: mode(args)?,
+        tone_mapper: tone_mapper(args)?,
+        auto_exposure: args.iter().any(|a| a == "--auto-exposure"),
+        taa: !args.iter().any(|a| a == "--no-taa"),
         ..Default::default()
     };
     let mut r = Renderer::headless()?;
@@ -343,6 +356,9 @@ fn bench_show(path: &str, args: &[String]) -> Result<(), String> {
         height: num(args, "--height", 1080)?,
         quality: quality(args)?,
         mode: mode(args)?,
+        tone_mapper: tone_mapper(args)?,
+        auto_exposure: args.iter().any(|a| a == "--auto-exposure"),
+        taa: !args.iter().any(|a| a == "--no-taa"),
         exposure: num(args, "--exposure", 0.02)?,
         ..Default::default()
     };

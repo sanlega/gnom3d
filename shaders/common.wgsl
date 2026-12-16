@@ -19,6 +19,9 @@ struct Globals {
     // half height, normal, radiance (cd/m²). Keep the size in sync with MAX_SCREEN_LIGHTS.
     screen_count: vec4<u32>,
     screens: array<vec4<f32>, 64>,
+    prev_view_proj: mat4x4<f32>, // previous frame's view-projection without jitter (TAA reprojection)
+    taa: vec4<f32>,  // xy = sub-pixel jitter in NDC (already inside view_proj), z = history weight of the current frame (0 = no history)
+    post: vec4<u32>, // tone mapper, auto exposure on, dither on, exposure history reset
 };
 
 struct Light {

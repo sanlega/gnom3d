@@ -8,6 +8,13 @@
   de 10 a 10 000 lx y leyenda, arcilla gris con luz y sombras sin haze, alambre sobre relleno
   oscuro (necesita `POLYGON_MODE_LINE`; sin él cae al sombreado de trabajo) y solo haces y lentes
   sobre negro.
+- Render realista: TAA (jitter Halton, historia reproyectada con recorte de vecindad en YCoCg, reinicio
+  en cortes de cámara y cambios de tamaño) que además acumula el haze en el tiempo, de modo que el
+  volumen usa la mitad de muestras por frame con menos ruido; tonemapper seleccionable (`ToneMapper`:
+  ACES, AgX, Khronos PBR Neutral, por defecto Neutral), dither triangular antes del 8 bit sRGB y
+  autoexposición opcional (`RenderOptions::auto_exposure`, apagada por defecto). Las capturas fijas
+  acumulan 16 frames jitterizados. CLI: `--tonemap`, `--auto-exposure`, `--no-taa`; ventana de render
+  realista: selector de tonos y «Exposición auto».
 - Escenografía, rigging y sonido genéricos (paramétricos, sin marcas ni pesos inventados): truss
   triangular, plano y tubo, truss curvo y círculos (`arc_radius`); torre de ground support con sleeve
   block, motor de cadena, trípode; tarima modular (faldón, ruedas), rampa, barandilla, valla
