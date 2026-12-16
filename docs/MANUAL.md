@@ -140,7 +140,7 @@ Además trae **focos reales**: 479 tipos de 98 marcas tomados de Open Fixture Li
 
 Cada foco se dibuja con el modelo de su familia (spot, beam, wash LED, barra móvil, PAR LED, PAR64, barra LED, panel, cegadora, estrobo o recorte) estirado a sus medidas. Sus LEDs se dibujan en la cara frontal en anillos, rejilla o línea según el foco, y cada celda toma el color de su píxel cuando llega DMX. Los canales **Ámbar**, **Lima** y **UV** tiñen el haz de forma aproximada.
 
-En el panel izquierdo, debajo de **Añadir desde la biblioteca**, también tienes botones directos para insertar **Escenario**, **Truss**, **Esquina de truss**, **Bloque**, **Pared**, **Escalera**, **Gradas**, **Pantalla LED**, **Público**, **Haze local**, **Máquina de haze**, **Máquina de humo bajo**, **Cámara** (crea una cámara fija desde el punto de vista actual) y **GLB…**.
+Las estructuras (escenario, truss, bloques, escaleras, pantalla LED, público, haze…) se añaden desde la **Biblioteca** (filtro **Estructuras**). Para crear una cámara fija con el encuadre actual usa **Ver** → **Guardar cámara desde esta vista**; para importar un modelo, **Archivo** → **Importar modelo GLB…**.
 
 Además hay piezas genéricas de rigging, escenografía y sonido (medidas representativas, sin marca ni peso; son solo visuales y no calculan cargas). Todas se editan en el inspector:
 

@@ -1348,6 +1348,12 @@ impl App {
                 if ui.button("Biblioteca   L").clicked() {
                     self.library_open = true;
                 }
+                if ui.button("Guardar cámara desde esta vista").on_hover_text("Añade una cámara fija con el encuadre actual").clicked() {
+                    let c = self.view_camera();
+                    let n = self.scene().objects.iter().filter(|o| matches!(o.kind, ObjectKind::Camera { .. })).count() + 1;
+                    self.add_object(format!("Cámara {n}"), c.object_transform(), ObjectKind::Camera { fov_y_deg: c.fov_y_deg });
+                    ui.close();
+                }
             });
             ui.add_space(12.0);
             let mut m = self.mode;
@@ -1433,22 +1439,6 @@ impl App {
         if theme::primary_wide(ui, "Añadir desde la biblioteca   L").on_hover_text("Focos, estructuras y modelos con vista 3D").clicked() {
             self.library_open = true;
         }
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
-            for (i, st) in library::STRUCTURES.iter().enumerate() {
-                if ui.small_button(st.name).on_hover_text(st.hint).clicked() {
-                    self.library_add(&library::Item::Structure(i));
-                }
-            }
-            if ui.small_button("Cámara").on_hover_text("Cámara fija desde la vista actual").clicked() {
-                let c = self.view_camera();
-                let n = self.scene().objects.iter().filter(|o| matches!(o.kind, ObjectKind::Camera { .. })).count() + 1;
-                self.add_object(format!("Cámara {n}"), c.object_transform(), ObjectKind::Camera { fov_y_deg: c.fov_y_deg });
-            }
-            if ui.small_button("GLB…").on_hover_text("Importar un modelo 3D (.glb)").clicked() {
-                self.import_dialog();
-            }
-        });
         ui.add_space(6.0);
         ui.separator();
         let count = self.scene().objects.len();
