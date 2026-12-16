@@ -89,20 +89,39 @@ fn tile_rect(l: &GpuLight, view_proj: Mat4, width: u32, height: u32, tx: u32, ty
     let radius = reach * (1.0 - cos_cut * cos_cut).sqrt() / cos_cut * 1.0824;
     let u = axis.any_orthonormal_vector();
     let v = axis.cross(u);
+    // The cone's hull is a pyramid: apex + 8 base corners, edges apex→corner and corner→corner.
+    // Clip it against the near plane (clip w = NEAR_W) so a beam that reaches behind the eye only
+    // widens its rectangle as far as it really covers, instead of giving up to the whole screen.
+    const NEAR_W: f32 = 0.05;
+    let clip = |p: Vec3| -> Vec4 { view_proj * p.extend(1.0) };
+    let a = clip(apex);
+    let ring: [Vec4; 8] = std::array::from_fn(|k| {
+        let t = k as f32 * std::f32::consts::FRAC_PI_4;
+        clip(base + (u * t.cos() + v * t.sin()) * radius)
+    });
     let (mut lo, mut hi) = (glam::Vec2::splat(f32::MAX), glam::Vec2::splat(f32::MIN));
-    let points = std::iter::once(apex).chain((0..8).map(|k| {
-        let a = k as f32 * std::f32::consts::FRAC_PI_4;
-        base + (u * a.cos() + v * a.sin()) * radius
-    }));
-    for p in points {
-        let c: Vec4 = view_proj * p.extend(1.0);
-        if c.w < 0.05 {
-            return full; // part of the cone is behind (or at) the eye
-        }
+    let mut add = |c: Vec4| {
         let ndc = c.truncate().truncate() / c.w;
         let px = glam::Vec2::new((ndc.x + 1.0) / 2.0 * width as f32, (1.0 - ndc.y) / 2.0 * height as f32);
         lo = lo.min(px);
         hi = hi.max(px);
+    };
+    let mut edge = |p: Vec4, q: Vec4| {
+        if (p.w < NEAR_W) != (q.w < NEAR_W) {
+            add(p + (q - p) * ((NEAR_W - p.w) / (q.w - p.w)));
+        }
+    };
+    for k in 0..8 {
+        edge(a, ring[k]);
+        edge(ring[k], ring[(k + 1) % 8]);
+    }
+    for c in std::iter::once(a).chain(ring) {
+        if c.w >= NEAR_W {
+            add(c);
+        }
+    }
+    if lo.x > hi.x {
+        return None; // wholly behind the eye
     }
     if hi.x < 0.0 || hi.y < 0.0 || lo.x >= width as f32 || lo.y >= height as f32 {
         return None;

@@ -1,8 +1,11 @@
 //! GNOM3D Engine. Renders a `gnom3d_core::Scene` into an offscreen sRGB texture:
 //!
-//! 1. shadow pass: one depth map per luminaire (up to `MAX_SHADOWED_LIGHTS`),
-//! 2. forward HDR pass (instanced primitives, every luminaire evaluated per pixel, shadowed),
-//! 3. volumetric single-scattering pass (analytic cone segments, shadowed per sample, additive),
+//! 1. shadow pass: one depth map per luminaire (up to `MAX_SHADOWED_LIGHTS`), drawing only the
+//!    set pieces inside its frustum,
+//! 2. depth prepass, then the forward HDR pass (instanced primitives, the luminaires of each screen
+//!    tile evaluated per pixel, shadowed),
+//! 3. volumetric single-scattering pass at half resolution (analytic cone segments, adaptive
+//!    shadowed samples), added back with a depth-aware upsample,
 //! 4. bloom (HDR mip chain) + exposure + ACES tone mapping.
 //!
 //! The same code path serves the desktop viewport (shared egui device), headless captures for
@@ -18,6 +21,7 @@ use gnom3d_core::{ObjectId, Scene};
 use serde::{Deserialize, Serialize};
 use std::time::Instant;
 
+pub mod gpu_timer;
 mod mesh;
 mod tiles;
 
@@ -155,6 +159,9 @@ pub struct FrameStats {
     pub internal_height: u32,
     /// CPU time spent building and encoding the frame (excludes GPU execution).
     pub cpu_ms: f32,
+    /// Lights a pixel walks on average (whole-screen ones plus its tile's), and the whole-screen ones.
+    pub lights_per_pixel: f32,
+    pub global_lights: u32,
 }
 
 #[repr(C)]
@@ -226,12 +233,17 @@ struct Targets {
     output_view: wgpu::TextureView,
     depth_group: wgpu::BindGroup,
     hdr_group: wgpu::BindGroup,
+    /// Half-resolution volumetric target (rgb = in-scattered light, a = view distance it was
+    /// integrated to) and the group the upsample reads it through, with the full depth.
+    vol_view: wgpu::TextureView,
+    upsample_group: wgpu::BindGroup,
 }
 
 pub struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
     scene_pipeline: wgpu::RenderPipeline,
+    depth_pipeline: wgpu::RenderPipeline,
     screen_pipeline: wgpu::RenderPipeline,
     screen_layout: wgpu::BindGroupLayout,
     screen_sampler: wgpu::Sampler,
@@ -240,12 +252,15 @@ pub struct Renderer {
     /// Number of RGBA texture uploads performed for LED screens (increases only when pixels change).
     pub screen_texture_uploads: u64,
     volume_pipeline: wgpu::RenderPipeline,
+    upsample_pipeline: wgpu::RenderPipeline,
     tonemap_pipeline: wgpu::RenderPipeline,
     downsample_pipeline: wgpu::RenderPipeline,
     linear_sampler: wgpu::Sampler,
     shadow_pipeline: wgpu::RenderPipeline,
     shadow_uniform: wgpu::Buffer,
-    shadow_group: wgpu::BindGroup,
+    shadow_layout: wgpu::BindGroupLayout,
+    /// Per shadowed light, the caster instances inside its frustum (indices into the instances).
+    caster_ids_buf: wgpu::Buffer,
     shadow_mats_buf: wgpu::Buffer,
     shadow_sampler: wgpu::Sampler,
     shadows: Shadows,
@@ -268,6 +283,7 @@ pub struct Renderer {
     group0_layout: wgpu::BindGroupLayout,
     group0: wgpu::BindGroup,
     depth_layout: wgpu::BindGroupLayout,
+    upsample_layout: wgpu::BindGroupLayout,
     hdr_layout: wgpu::BindGroupLayout,
     meshes: [mesh::GpuMesh; 2],
     instance_buf: wgpu::Buffer,
@@ -286,6 +302,7 @@ pub struct Renderer {
     /// Lights[..beam_lights] are show fixtures (also scattered in haze); the rest are work lights.
     beam_lights: u32,
     pub adapter_info: Option<wgpu::AdapterInfo>,
+    gpu_timer: Option<gpu_timer::GpuTimer>,
 }
 
 impl Renderer {
@@ -297,9 +314,13 @@ impl Renderer {
             ..Default::default()
         }))
         .map_err(|e| format!("no GPU adapter available: {e}"))?;
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { label: Some("gnom3d-headless"), ..Default::default() }))
-                .map_err(|e| format!("cannot open GPU device: {e}"))?;
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("gnom3d-headless"),
+            // Pass timing for benchmarks, where the adapter has it.
+            required_features: adapter.features() & wgpu::Features::TIMESTAMP_QUERY,
+            ..Default::default()
+        }))
+        .map_err(|e| format!("cannot open GPU device: {e}"))?;
         let mut r = Self::new(device, queue);
         r.adapter_info = Some(adapter.get_info());
         Ok(r)
@@ -421,18 +442,32 @@ impl Renderer {
                 },
             ],
         });
+        let ro_storage = |binding, visibility| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
         let shadow_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("shadow matrix"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: true,
-                    min_binding_size: wgpu::BufferSize::new(64),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: true,
+                        min_binding_size: wgpu::BufferSize::new(64),
+                    },
+                    count: None,
                 },
-                count: None,
-            }],
+                ro_storage(1, wgpu::ShaderStages::VERTEX),
+                ro_storage(2, wgpu::ShaderStages::VERTEX),
+            ],
         });
         let tex_layout = |label: &str, sample_type| {
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -446,6 +481,16 @@ impl Renderer {
             })
         };
         let depth_layout = tex_layout("depth", wgpu::TextureSampleType::Depth);
+        let tex_entry = |binding, sample_type| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture { sample_type, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
+            count: None,
+        };
+        let upsample_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("volume upsample"),
+            entries: &[tex_entry(0, wgpu::TextureSampleType::Depth), tex_entry(1, wgpu::TextureSampleType::Float { filterable: false })],
+        });
         // HDR with its mip chain + a linear sampler: read by the tone map and by each downsample step.
         let hdr_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("hdr"),
@@ -506,6 +551,7 @@ impl Renderer {
         let scene_layout = layout(&[Some(&group0_layout)]);
         let screen_pipeline_layout = layout(&[Some(&group0_layout), Some(&screen_layout)]);
         let volume_layout = layout(&[Some(&group0_layout), Some(&depth_layout)]);
+        let upsample_pipeline_layout = layout(&[Some(&group0_layout), Some(&upsample_layout)]);
         let tonemap_layout = layout(&[Some(&group0_layout), Some(&hdr_layout)]);
         let shadow_pipeline_layout = layout(&[Some(&shadow_layout)]);
         let downsample_layout = layout(&[Some(&group0_layout), Some(&hdr_layout)]);
@@ -522,33 +568,40 @@ impl Renderer {
                 attributes: &wgpu::vertex_attr_array![2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4],
             }),
         ];
-        let scene_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("scene"),
-            layout: Some(&scene_layout),
-            vertex: wgpu::VertexState {
-                module: &scene_sm,
-                entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &vertex_layouts,
-            },
-            primitive: wgpu::PrimitiveState { cull_mode: Some(wgpu::Face::Back), ..Default::default() },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Less),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &scene_sm,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &[Some(HDR_FORMAT.into())],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+        // Depth prepass, then shading at `LessEqual` without depth writes: each pixel runs the light
+        // loop once, for the surface that is actually visible, instead of once per overlapping layer.
+        let hdr_target = [Some(wgpu::ColorTargetState::from(HDR_FORMAT))];
+        let scene_pipe = |label, shade: bool| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&scene_layout),
+                vertex: wgpu::VertexState {
+                    module: &scene_sm,
+                    entry_point: Some("vs_main"),
+                    compilation_options: Default::default(),
+                    buffers: &vertex_layouts,
+                },
+                primitive: wgpu::PrimitiveState { cull_mode: Some(wgpu::Face::Back), ..Default::default() },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(!shade),
+                    depth_compare: Some(if shade { wgpu::CompareFunction::LessEqual } else { wgpu::CompareFunction::Less }),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: shade.then(|| wgpu::FragmentState {
+                    module: &scene_sm,
+                    entry_point: Some("fs_main"),
+                    compilation_options: Default::default(),
+                    targets: &hdr_target,
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let depth_pipeline = scene_pipe("depth prepass", false);
+        let scene_pipeline = scene_pipe("scene", true);
         let screen_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("led screen"),
             layout: Some(&screen_pipeline_layout),
@@ -590,7 +643,7 @@ impl Renderer {
                 module: &shadow_sm,
                 entry_point: Some("vs_shadow"),
                 compilation_options: Default::default(),
-                buffers: &vertex_layouts,
+                buffers: &vertex_layouts[..1],
             },
             // Thin parts (truss tubes, decks seen edge-on) must cast from both sides.
             primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
@@ -606,23 +659,12 @@ impl Renderer {
             multiview_mask: None,
             cache: None,
         });
+        let caster_ids_buf = Self::u32_buffer(&device, "caster ids", 1024);
         let shadow_uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("shadow matrices (uniform)"),
             size: SHADOW_STRIDE * MAX_SHADOWED_LIGHTS as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
-        });
-        let shadow_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("shadow matrix"),
-            layout: &shadow_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                    buffer: &shadow_uniform,
-                    offset: 0,
-                    size: wgpu::BufferSize::new(64),
-                }),
-            }],
         });
         let shadow_mats_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("shadow matrices (storage)"),
@@ -669,7 +711,9 @@ impl Renderer {
             },
             alpha: wgpu::BlendComponent::REPLACE,
         };
-        let volume_pipeline = fullscreen("volume", &volume_layout, &volume_sm, "fs_volume", HDR_FORMAT, Some(additive));
+        let volume_pipeline = fullscreen("volume", &volume_layout, &volume_sm, "fs_volume", HDR_FORMAT, None);
+        let upsample_pipeline =
+            fullscreen("volume upsample", &upsample_pipeline_layout, &volume_sm, "fs_upsample", HDR_FORMAT, Some(additive));
         let tonemap_pipeline = fullscreen("tonemap", &tonemap_layout, &tonemap_sm, "fs_tonemap", OUTPUT_FORMAT, None);
         let downsample_pipeline = fullscreen("downsample", &downsample_layout, &downsample_sm, "fs_down", HDR_FORMAT, None);
         let linear_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -719,11 +763,14 @@ impl Renderer {
         let instance_cap = 1024;
         let instance_buf = Self::instance_buffer(&device, instance_cap);
         let meshes = [mesh::GpuMesh::new(&device, &mesh::cube()), mesh::GpuMesh::new(&device, &mesh::cylinder(24))];
+        let gpu_timer = gpu_timer::GpuTimer::new(&device, &queue);
 
         Self {
+            gpu_timer,
             device,
             queue,
             scene_pipeline,
+            depth_pipeline,
             screen_pipeline,
             screen_layout,
             screen_sampler,
@@ -731,12 +778,14 @@ impl Renderer {
             screen_draws: Vec::new(),
             screen_texture_uploads: 0,
             volume_pipeline,
+            upsample_pipeline,
             tonemap_pipeline,
             downsample_pipeline,
             linear_sampler,
             shadow_pipeline,
             shadow_uniform,
-            shadow_group,
+            shadow_layout,
+            caster_ids_buf,
             shadow_mats_buf,
             shadow_sampler,
             shadows,
@@ -755,6 +804,7 @@ impl Renderer {
             group0_layout,
             group0,
             depth_layout,
+            upsample_layout,
             hdr_layout,
             meshes,
             instance_buf,
@@ -804,8 +854,27 @@ impl Renderer {
         device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("instances"),
             size: (cap * std::mem::size_of::<Instance>()) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
+        })
+    }
+
+    fn shadow_group(&self) -> wgpu::BindGroup {
+        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("shadow matrix"),
+            layout: &self.shadow_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: &self.shadow_uniform,
+                        offset: 0,
+                        size: wgpu::BufferSize::new(64),
+                    }),
+                },
+                wgpu::BindGroupEntry { binding: 1, resource: self.instance_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: self.caster_ids_buf.as_entire_binding() },
+            ],
         })
     }
 
@@ -881,6 +950,57 @@ impl Renderer {
         Shadows { size, layers, array_view, layer_views }
     }
 
+    /// For each shadow matrix, the non-emissive caster instances whose bounding sphere touches its
+    /// frustum: one flat id list, and per light the `(caster, range in the list)` draws.
+    #[allow(clippy::type_complexity)]
+    fn cull_casters(
+        &self,
+        casters: &[(&mesh::GpuMesh, std::ops::Range<u32>)],
+        mats: &[Mat4],
+    ) -> (Vec<u32>, Vec<Vec<(usize, std::ops::Range<u32>)>>) {
+        // World bounding spheres once per frame; emissive parts (lenses, LED faces) block no light.
+        let spheres: Vec<Vec<(u32, glam::Vec4)>> = casters
+            .iter()
+            .map(|(m, range)| {
+                range
+                    .clone()
+                    .filter_map(|k| {
+                        let inst = &self.instances[k as usize];
+                        if (inst.material[0] - 2.0).abs() < 0.5 {
+                            return None;
+                        }
+                        let model = Mat4::from_cols_array_2d(&inst.model);
+                        let scale =
+                            model.x_axis.truncate().length().max(model.y_axis.truncate().length()).max(model.z_axis.truncate().length());
+                        Some((k, model.transform_point3(m.bounds.truncate()).extend(m.bounds.w * scale)))
+                    })
+                    .collect()
+            })
+            .collect();
+        let mut ids = Vec::new();
+        let draws = mats
+            .iter()
+            .map(|vp| {
+                let (r0, r1, r2, r3) = (vp.row(0), vp.row(1), vp.row(2), vp.row(3));
+                let planes = [r3 + r0, r3 - r0, r3 + r1, r3 - r1, r2, r3 - r2].map(|p| p / p.truncate().length().max(1e-12));
+                let mut list = Vec::new();
+                for (c, group) in spheres.iter().enumerate() {
+                    let start = ids.len() as u32;
+                    for &(k, s) in group {
+                        if planes.iter().all(|p| p.truncate().dot(s.truncate()) + p.w >= -s.w) {
+                            ids.push(k);
+                        }
+                    }
+                    if ids.len() as u32 > start {
+                        list.push((c, start..ids.len() as u32));
+                    }
+                }
+                list
+            })
+            .collect();
+        (ids, draws)
+    }
+
     /// View-projection of a luminaire's shadow map: a square frustum covering its whole cone.
     fn light_view_proj(l: &GpuLight) -> Mat4 {
         let (pos, dir) = (Vec3::from_slice(&l.pos[..3]), Vec3::from_slice(&l.dir[..3]));
@@ -946,7 +1066,37 @@ impl Renderer {
             })
         };
         let depth_group = group(&self.depth_layout, &depth_view);
-        self.targets = Some(Targets { size: (w, h), hdr_view, bloom_chain, depth_view, output, output_view, depth_group, hdr_group });
+        let vol = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("volume"),
+            size: wgpu::Extent3d { width: w.div_ceil(2), height: h.div_ceil(2), depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: HDR_FORMAT,
+            usage: attach_and_bind,
+            view_formats: &[],
+        });
+        let vol_view = vol.create_view(&Default::default());
+        let upsample_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("volume upsample"),
+            layout: &self.upsample_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&depth_view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&vol_view) },
+            ],
+        });
+        self.targets = Some(Targets {
+            size: (w, h),
+            hdr_view,
+            bloom_chain,
+            depth_view,
+            output,
+            output_view,
+            depth_group,
+            hdr_group,
+            vol_view,
+            upsample_group,
+        });
         self.output_generation += 1;
     }
 
@@ -1266,6 +1416,7 @@ impl Renderer {
         let max_entries = self.device.limits().max_storage_buffer_binding_size as usize / 4;
         let tiles::Binned { ranges: tile_ranges, list: tile_lights, global } = tiles::bin(&self.lights, vp, w, h, max_entries);
         let (ranges_len, lights_len) = (tile_ranges.len() * 2, tile_lights.len());
+        let per_tile = tile_ranges.iter().map(|r| r[1] as f32).sum::<f32>() / tile_ranges.len().max(1) as f32;
         let mut regroup = false;
         if (self.tile_ranges_buf.size() as usize) < ranges_len * 4 {
             self.tile_ranges_buf = Self::u32_buffer(&self.device, "light tiles", ranges_len.next_power_of_two());
@@ -1305,7 +1456,30 @@ impl Renderer {
             .chain(self.model_batches.iter().map(|(a, r)| (&self.model_meshes[a], r.clone())))
             .filter(|(_, r)| !r.is_empty())
             .collect();
-        for i in 0..self.shadow_count as usize {
+        // Fixture bodies are most of the triangles and would be redrawn into every shadow map; the
+        // set, trusses and stage cast the shadows that read in haze, so only they are casters.
+        fn casters(r: &Renderer, builtin_end: u32) -> Vec<(&mesh::GpuMesh, std::ops::Range<u32>)> {
+            r.meshes
+                .iter()
+                .zip([0..r.cube_count, r.cube_count..builtin_end])
+                .chain(r.model_batches.iter().filter(|(a, _)| !a.starts_with("family:")).map(|(a, r2)| (&r.model_meshes[a], r2.clone())))
+                .filter(|(_, r)| !r.is_empty())
+                .collect()
+        }
+        let (caster_ids, shadow_draws) = self.cull_casters(&casters(self, builtin_end), &shadow_mats);
+        if (self.caster_ids_buf.size() as usize) < caster_ids.len() * 4 {
+            self.caster_ids_buf = Self::u32_buffer(&self.device, "caster ids", caster_ids.len().next_power_of_two());
+        }
+        if !caster_ids.is_empty() {
+            self.queue.write_buffer(&self.caster_ids_buf, 0, bytemuck::cast_slice(&caster_ids));
+        }
+        let shadow_group = self.shadow_group();
+        let casters = casters(self, builtin_end);
+        let timer = self.gpu_timer.as_ref();
+        let mut written = [false; gpu_timer::STAGES.len()];
+        let n_shadows = self.shadow_count as usize;
+        written[0] = n_shadows > 0;
+        for (i, draws) in shadow_draws.iter().enumerate() {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("shadow"),
                 color_attachments: &[],
@@ -1314,17 +1488,17 @@ impl Renderer {
                     depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
                     stencil_ops: None,
                 }),
-                timestamp_writes: None,
+                timestamp_writes: timer.and_then(|t| t.writes(0, i == 0, i + 1 == n_shadows)),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
             pass.set_pipeline(&self.shadow_pipeline);
-            pass.set_bind_group(0, &self.shadow_group, &[(i as u64 * SHADOW_STRIDE) as u32]);
-            pass.set_vertex_buffer(1, self.instance_buf.slice(..));
-            for (m, range) in &draws {
+            pass.set_bind_group(0, &shadow_group, &[(i as u64 * SHADOW_STRIDE) as u32]);
+            for (c, ids) in draws {
+                let m = casters[*c].0;
                 pass.set_vertex_buffer(0, m.vertices.slice(..));
                 pass.set_index_buffer(m.indices.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..m.index_count, 0, range.clone());
+                pass.draw_indexed(0..m.index_count, 0, ids.clone());
             }
         }
         let mut stats = FrameStats {
@@ -1333,8 +1507,33 @@ impl Renderer {
             instances: self.instances.len() as u32,
             internal_width: w,
             internal_height: h,
+            lights_per_pixel: global as f32 + per_tile,
+            global_lights: global,
             ..Default::default()
         };
+        written[1] = true;
+        {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("depth prepass"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &targets.depth_view,
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: timer.and_then(|t| t.writes(1, true, false)),
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.depth_pipeline);
+            pass.set_bind_group(0, &self.group0, &[]);
+            pass.set_vertex_buffer(1, self.instance_buf.slice(..));
+            for (m, range) in draws.iter().cloned() {
+                pass.set_vertex_buffer(0, m.vertices.slice(..));
+                pass.set_index_buffer(m.indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..m.index_count, 0, range);
+            }
+        }
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("scene"),
@@ -1349,10 +1548,10 @@ impl Renderer {
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &targets.depth_view,
-                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
                     stencil_ops: None,
                 }),
-                timestamp_writes: None,
+                timestamp_writes: timer.and_then(|t| t.writes(1, false, true)),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
@@ -1380,8 +1579,28 @@ impl Renderer {
             }
         }
         if (room_density > 0.0 || haze_count > 0) && self.beam_lights > 0 {
+            written[2] = true;
+            {
+                let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("volume"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &targets.vol_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: timer.and_then(|t| t.writes(2, true, false)),
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                pass.set_pipeline(&self.volume_pipeline);
+                pass.set_bind_group(0, &self.group0, &[]);
+                pass.set_bind_group(1, &targets.depth_group, &[]);
+                pass.draw(0..3, 0..1);
+            }
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("volume"),
+                label: Some("volume upsample"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &targets.hdr_view,
                     depth_slice: None,
@@ -1389,17 +1608,19 @@ impl Renderer {
                     ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
                 })],
                 depth_stencil_attachment: None,
-                timestamp_writes: None,
+                timestamp_writes: timer.and_then(|t| t.writes(2, false, true)),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&self.volume_pipeline);
+            pass.set_pipeline(&self.upsample_pipeline);
             pass.set_bind_group(0, &self.group0, &[]);
-            pass.set_bind_group(1, &targets.depth_group, &[]);
+            pass.set_bind_group(1, &targets.upsample_group, &[]);
             pass.draw(0..3, 0..1);
-            stats.draw_calls += 1;
+            stats.draw_calls += 2;
         }
-        for (target, source) in &targets.bloom_chain {
+        let n_bloom = targets.bloom_chain.len();
+        written[3] = n_bloom > 0;
+        for (bi, (target, source)) in targets.bloom_chain.iter().enumerate() {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("bloom downsample"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1409,7 +1630,7 @@ impl Renderer {
                     ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
                 })],
                 depth_stencil_attachment: None,
-                timestamp_writes: None,
+                timestamp_writes: timer.and_then(|t| t.writes(3, bi == 0, bi + 1 == n_bloom)),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
@@ -1429,7 +1650,7 @@ impl Renderer {
                     ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
                 })],
                 depth_stencil_attachment: None,
-                timestamp_writes: None,
+                timestamp_writes: timer.and_then(|t| t.writes(4, true, true)),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
@@ -1439,9 +1660,22 @@ impl Renderer {
             pass.draw(0..3, 0..1);
             stats.draw_calls += 1;
         }
+        written[4] = true;
+        if let Some(t) = timer {
+            t.resolve(&mut enc);
+        }
         self.queue.submit([enc.finish()]);
+        if let Some(t) = &mut self.gpu_timer {
+            t.written = written;
+        }
         stats.cpu_ms = t0.elapsed().as_secs_f32() * 1000.0;
         stats
+    }
+
+    /// GPU milliseconds per pass of the last frame (`gpu_timer::STAGES`), when the device can time
+    /// passes. Waits for the GPU: for benchmarks and profiling only.
+    pub fn gpu_pass_ms(&self) -> Option<[f32; gpu_timer::STAGES.len()]> {
+        self.gpu_timer.as_ref().map(|t| t.read(&self.device))
     }
 
     /// Block until the GPU has finished all submitted work.

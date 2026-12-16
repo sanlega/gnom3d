@@ -1,25 +1,19 @@
-// Shadow pass: depth of every instance as seen from one luminaire (one layer per light).
-// Standalone (does not include common.wgsl): its group 0 is only the light matrix.
+// Shadow pass: depth of the casters inside one luminaire's frustum (one layer per light).
+// Standalone (does not include common.wgsl): its group 0 is the light matrix, the instances and the
+// per-light list of instances that survived CPU culling (`instance_index` walks that list).
 
 @group(0) @binding(0) var<uniform> light_view_proj: mat4x4<f32>;
 
-struct VsIn {
-    @location(0) pos: vec3<f32>,
-    @location(1) normal: vec3<f32>,
-    @location(2) m0: vec4<f32>,
-    @location(3) m1: vec4<f32>,
-    @location(4) m2: vec4<f32>,
-    @location(5) m3: vec4<f32>,
-    @location(6) color: vec4<f32>,
-    @location(7) material: vec4<f32>,
+struct Instance {
+    model: mat4x4<f32>,
+    color: vec4<f32>,
+    material: vec4<f32>,
 };
 
+@group(0) @binding(1) var<storage, read> instances: array<Instance>;
+@group(0) @binding(2) var<storage, read> caster_ids: array<u32>;
+
 @vertex
-fn vs_shadow(v: VsIn) -> @builtin(position) vec4<f32> {
-    // Lenses and LED faces (emissive) do not block light: push them outside the clip volume.
-    if v.material.x > 1.5 && v.material.x < 2.5 {
-        return vec4<f32>(0.0, 0.0, 2.0, 1.0);
-    }
-    let m = mat4x4<f32>(v.m0, v.m1, v.m2, v.m3);
-    return light_view_proj * m * vec4<f32>(v.pos, 1.0);
+fn vs_shadow(@location(0) pos: vec3<f32>, @builtin(instance_index) k: u32) -> @builtin(position) vec4<f32> {
+    return light_view_proj * instances[caster_ids[k]].model * vec4<f32>(pos, 1.0);
 }

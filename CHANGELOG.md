@@ -2,6 +2,14 @@
 
 ## Sin publicar
 
+- Rendimiento: el show de estadio (407 focos, 1101 haces, DMX en directo) pasa de 8–12 fps a 100–240
+  fps en la app. Volumen a media resolución con reescalado bilateral, muestras adaptativas por tramo de
+  haz, haze local evaluado solo donde lo cruza el rayo, sombras sin cuerpos de focos y con descarte por
+  frustum, prepase de profundidad, culling de conos que pasan detrás de la cámara, y repintado en cada
+  vsync (antes se quedaba en ~30 fps). Misma imagen (brillo medio 140,48 → 140,55).
+- `gnom3d-cli bench --show <archivo.g3d> [--camera NOMBRE] [--out PNG]`: benchmark de un show real con
+  tiempo de GPU por pase; `GNOM3D_PROFILE=1` (o `=gpu`) en el escritorio imprime fps y tiempos por etapa.
+
 - Biblioteca de focos reales: 479 tipos de 98 marcas (Clay Paky, Robe, Martin, ARRI, Chauvet, Shehds…)
   convertidos de Open Fixture Library (MIT) con sus modos DMX, ruedas de color, gobos, prismas y celdas de
   píxel. Selector de marca en la Biblioteca. Sin láseres, humo ni pirotecnia.

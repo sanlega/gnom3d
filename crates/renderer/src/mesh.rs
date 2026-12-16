@@ -12,6 +12,8 @@ pub struct GpuMesh {
     pub vertices: wgpu::Buffer,
     pub indices: wgpu::Buffer,
     pub index_count: u32,
+    /// Bounding sphere in mesh space: centre xyz, radius w.
+    pub bounds: glam::Vec4,
 }
 
 impl GpuMesh {
@@ -22,8 +24,23 @@ impl GpuMesh {
             vertices: init("mesh vertices", bytemuck::cast_slice(&m.vertices), wgpu::BufferUsages::VERTEX),
             indices: init("mesh indices", bytemuck::cast_slice(&m.indices), wgpu::BufferUsages::INDEX),
             index_count: m.indices.len() as u32,
+            bounds: bounds(m),
         }
     }
+}
+
+/// Bounding sphere around the vertices' box: centre and radius.
+fn bounds(m: &MeshData) -> glam::Vec4 {
+    let (mut lo, mut hi) = (glam::Vec3::splat(f32::MAX), glam::Vec3::splat(f32::MIN));
+    for v in &m.vertices {
+        let p = glam::Vec3::new(v[0], v[1], v[2]);
+        lo = lo.min(p);
+        hi = hi.max(p);
+    }
+    if m.vertices.is_empty() {
+        return glam::Vec4::ZERO;
+    }
+    ((lo + hi) / 2.0).extend((hi - lo).length() / 2.0)
 }
 
 pub fn from_model(m: &gnom3d_core::model::ModelMesh) -> MeshData {

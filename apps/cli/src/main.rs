@@ -17,6 +17,7 @@ USAGE:
   gnom3d-cli render <file.g3d> <out.png> [--width W] [--height H] [--quality Q]
                     [--eye x,y,z] [--target x,y,z] [--exposure E]
   gnom3d-cli bench [--fixtures 100,500] [--frames N] [--width W] [--height H] [--quality Q]
+  gnom3d-cli bench --show <file.g3d> [--camera NAME] [--frames N] [--width W] [--height H] [--quality Q] [--out PNG]
   gnom3d-cli artnet-test <file.g3d> [--sacn] [--target 127.0.0.1:6454|5568] [--seconds S]
   gnom3d-cli report <file.g3d> <out_dir>
   gnom3d-cli logo <logo.png|.jpg|.svg> | --remove   (logo printed on every report)
@@ -219,6 +220,9 @@ fn run(args: &[String]) -> Result<(), String> {
 }
 
 fn bench(args: &[String]) -> Result<(), String> {
+    if let Some(path) = flag(args, "--show") {
+        return bench_show(path, args);
+    }
     let counts: Vec<usize> = flag(args, "--fixtures")
         .unwrap_or("100,500")
         .split(',')
@@ -293,52 +297,7 @@ fn artnet_test(args: &[String]) -> Result<(), String> {
     let mut seq = 1u8;
     while start.elapsed().as_secs_f32() < seconds {
         let t = start.elapsed().as_secs_f32();
-        for (i, o) in scene.objects.iter_mut().enumerate() {
-            match &mut o.kind {
-                ObjectKind::Fixture(f) => {
-                    let ph = t * 0.6 + i as f32 * 0.35;
-                    f.state.pan_deg = 60.0 * ph.sin();
-                    f.state.tilt_deg = -30.0 + 25.0 * (ph * 0.7).cos();
-                    f.state.dimmer = 1.0;
-                    f.state.shutter_open = true;
-                    f.state.color = [0.5 + 0.5 * ph.sin(), 0.5 + 0.5 * (ph + 2.1).sin(), 0.5 + 0.5 * (ph + 4.2).sin()];
-                    if let Some(ft) = fixtures::find(&f.type_id) {
-                        let cells = ft.mode_cell_count(f.mode);
-                        if cells > 0 {
-                            f.state.cell_colors = (0..cells)
-                                .map(|c| {
-                                    let cph = t * 2.4 + i as f32 * 0.4 + c as f32 * 0.65;
-                                    [
-                                        (0.5 + 0.5 * cph.sin()).powf(1.8),
-                                        (0.5 + 0.5 * (cph + 2.094).sin()).powf(1.8),
-                                        (0.5 + 0.5 * (cph + 4.189).sin()).powf(1.8),
-                                    ]
-                                })
-                                .collect();
-                        }
-                    }
-                }
-                ObjectKind::LedScreen { pixels_x, pixels_y, patch: Some(_), pixels, .. } => {
-                    let (w, h) = (*pixels_x as usize, *pixels_y as usize);
-                    pixels.resize(w * h * 4, 255);
-                    for y in 0..h {
-                        for x in 0..w {
-                            let u = x as f32 / w.max(1) as f32;
-                            let v = y as f32 / h.max(1) as f32;
-                            let wave = (u * std::f32::consts::TAU + t * 2.0).sin() + (v * 4.5 - t * 1.4).cos();
-                            let hue = u * std::f32::consts::TAU + v * 2.2 + t * 1.5;
-                            let glow = (0.65 + 0.35 * (wave * 0.5)).clamp(0.15, 1.0);
-                            let idx = (y * w + x) * 4;
-                            pixels[idx] = ((0.5 + 0.5 * hue.sin()) * glow * 255.0) as u8;
-                            pixels[idx + 1] = ((0.5 + 0.5 * (hue + 2.094).sin()) * glow * 255.0) as u8;
-                            pixels[idx + 2] = ((0.5 + 0.5 * (hue + 4.189).sin()) * glow * 255.0) as u8;
-                            pixels[idx + 3] = 255;
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
+        animate(&mut scene, t);
         for (u, data) in dmx::encode(&scene) {
             let packet = if sacn {
                 gnom3d_artnet::sacn::encode(u, 100, seq, "gnom3d-cli", false, &data)
@@ -363,6 +322,140 @@ fn artnet_test(args: &[String]) -> Result<(), String> {
         std::thread::sleep(Duration::from_millis(25)); // ~40 Hz, typical DMX refresh
     }
     Ok(())
+}
+
+/// Renders a saved show with every fixture moving (see `animate`) and reports frame time and, where
+/// the GPU can time passes, the milliseconds of each pass.
+fn bench_show(path: &str, args: &[String]) -> Result<(), String> {
+    let mut scene = project::load(Path::new(path))?.scene;
+    gnom3d_core::haze::settle(&mut scene);
+    let frames: usize = num(args, "--frames", 120)?;
+    let opts = RenderOptions {
+        width: num(args, "--width", 1920)?,
+        height: num(args, "--height", 1080)?,
+        quality: quality(args)?,
+        exposure: num(args, "--exposure", 0.02)?,
+        ..Default::default()
+    };
+    let mut cam = Camera { eye: Vec3::new(0.0, 6.0, 32.0), target: Vec3::new(0.0, 6.0, -4.0), ..Default::default() };
+    if let Some(name) = flag(args, "--camera") {
+        let worlds = scene.world_transforms();
+        let o = scene
+            .objects
+            .iter()
+            .find(|o| o.name == name && matches!(o.kind, ObjectKind::Camera { .. }))
+            .ok_or(format!("no camera named '{name}'"))?;
+        let m = worlds.get(&o.id).copied().unwrap_or(o.transform).matrix();
+        cam.eye = m.transform_point3(Vec3::ZERO);
+        cam.target = cam.eye + m.transform_vector3(Vec3::NEG_Z);
+        if let ObjectKind::Camera { fov_y_deg } = o.kind {
+            cam.fov_y_deg = fov_y_deg;
+        }
+    }
+    let mut r = Renderer::headless()?;
+    if let Some(i) = &r.adapter_info {
+        println!("adapter: {} ({:?}, {:?})", i.name, i.device_type, i.backend);
+    }
+    let mut times = Vec::with_capacity(frames);
+    let (mut cpu, mut gpu) = (0.0, [0.0f64; gnom3d_renderer::gpu_timer::STAGES.len()]);
+    let mut stats = Default::default();
+    for f in 0..frames + 5 {
+        let t = f as f32 / 60.0;
+        animate(&mut scene, t);
+        gnom3d_core::media::apply(&mut scene, t as f64);
+        let start = Instant::now();
+        stats = r.render(&scene, &cam, &RenderOptions { frame: f as u32, time_s: t, ..opts.clone() });
+        r.wait_idle();
+        if f < 5 {
+            continue; // warm-up: pipelines, buffers, model uploads
+        }
+        times.push(start.elapsed().as_secs_f64() * 1000.0);
+        cpu += stats.cpu_ms as f64;
+        if let Some(p) = r.gpu_pass_ms() {
+            for (g, v) in gpu.iter_mut().zip(p) {
+                *g += v as f64;
+            }
+        }
+    }
+    times.sort_by(f64::total_cmp);
+    let n = frames as f64;
+    println!(
+        "{} lights ({:.0} per pixel, {} whole-screen), {} instances, {} triangles, {} draw calls, {}x{} internal",
+        stats.active_lights,
+        stats.lights_per_pixel,
+        stats.global_lights,
+        stats.instances,
+        stats.triangles,
+        stats.draw_calls,
+        stats.internal_width,
+        stats.internal_height
+    );
+    println!(
+        "frame avg {:.2} ms, p95 {:.2} ms, cpu {:.2} ms",
+        times.iter().sum::<f64>() / n,
+        times[((n * 0.95) as usize).min(frames - 1)],
+        cpu / n
+    );
+    if let Some(out) = flag(args, "--out") {
+        let t = frames as f32 / 60.0;
+        let (img, _) = r.capture(&scene, &cam, &RenderOptions { frame: frames as u32, time_s: t, ..opts.clone() })?;
+        img.save(out).map_err(|e| e.to_string())?;
+        println!("wrote {out}");
+    }
+    let passes: Vec<String> = gnom3d_renderer::gpu_timer::STAGES.iter().zip(gpu).map(|(k, v)| format!("{k} {:.2}", v / n)).collect();
+    println!("gpu ms: {}", passes.join(" | "));
+    Ok(())
+}
+
+/// Show-like motion on every fixture (pan/tilt sweeps, colour, pixel chases) and patched LED screens
+/// at time `t`: what `artnet-test` sends and `bench --show` renders.
+fn animate(scene: &mut gnom3d_core::Scene, t: f32) {
+    for (i, o) in scene.objects.iter_mut().enumerate() {
+        match &mut o.kind {
+            ObjectKind::Fixture(f) => {
+                let ph = t * 0.6 + i as f32 * 0.35;
+                f.state.pan_deg = 60.0 * ph.sin();
+                f.state.tilt_deg = -30.0 + 25.0 * (ph * 0.7).cos();
+                f.state.dimmer = 1.0;
+                f.state.shutter_open = true;
+                f.state.color = [0.5 + 0.5 * ph.sin(), 0.5 + 0.5 * (ph + 2.1).sin(), 0.5 + 0.5 * (ph + 4.2).sin()];
+                if let Some(ft) = fixtures::find(&f.type_id) {
+                    let cells = ft.mode_cell_count(f.mode);
+                    if cells > 0 {
+                        f.state.cell_colors = (0..cells)
+                            .map(|c| {
+                                let cph = t * 2.4 + i as f32 * 0.4 + c as f32 * 0.65;
+                                [
+                                    (0.5 + 0.5 * cph.sin()).powf(1.8),
+                                    (0.5 + 0.5 * (cph + 2.094).sin()).powf(1.8),
+                                    (0.5 + 0.5 * (cph + 4.189).sin()).powf(1.8),
+                                ]
+                            })
+                            .collect();
+                    }
+                }
+            }
+            ObjectKind::LedScreen { pixels_x, pixels_y, patch: Some(_), pixels, .. } => {
+                let (w, h) = (*pixels_x as usize, *pixels_y as usize);
+                pixels.resize(w * h * 4, 255);
+                for y in 0..h {
+                    for x in 0..w {
+                        let u = x as f32 / w.max(1) as f32;
+                        let v = y as f32 / h.max(1) as f32;
+                        let wave = (u * std::f32::consts::TAU + t * 2.0).sin() + (v * 4.5 - t * 1.4).cos();
+                        let hue = u * std::f32::consts::TAU + v * 2.2 + t * 1.5;
+                        let glow = (0.65 + 0.35 * (wave * 0.5)).clamp(0.15, 1.0);
+                        let idx = (y * w + x) * 4;
+                        pixels[idx] = ((0.5 + 0.5 * hue.sin()) * glow * 255.0) as u8;
+                        pixels[idx + 1] = ((0.5 + 0.5 * (hue + 2.094).sin()) * glow * 255.0) as u8;
+                        pixels[idx + 2] = ((0.5 + 0.5 * (hue + 4.189).sin()) * glow * 255.0) as u8;
+                        pixels[idx + 3] = 255;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Write the printed paperwork into `out_dir`: dossier, plan and elevation (PDF) and patch (CSV).

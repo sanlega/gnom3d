@@ -2,6 +2,7 @@
 
 mod library;
 mod orbit;
+mod profile;
 mod theme;
 
 use eframe::egui::{self, Color32, Key, KeyboardShortcut, Modifiers, RichText, Sense};
@@ -311,6 +312,7 @@ struct App {
     frame: u32,
     stats: FrameStats,
     frame_ms: f32,
+    prof: profile::Profiler,
     input: Input,
     /// Recording what arrives from the network.
     recorder: Option<Recorder>,
@@ -402,6 +404,7 @@ impl App {
             frame: 0,
             stats: FrameStats::default(),
             frame_ms: 0.0,
+            prof: profile::Profiler::new(),
             input: Input::new(),
             recorder: None,
             playback: None,
@@ -3444,7 +3447,9 @@ impl App {
         // Build the frame: document state, then live DMX input, then mechanical motion.
         let dt = self.last_frame.elapsed().as_secs_f32().min(0.1);
         self.last_frame = Instant::now();
+        self.prof.mark("viewport input");
         let mut view_scene = self.scene().clone();
+        self.prof.mark("clone");
         let mut live = false;
         if let Some(Ok(rx)) = &self.input.sacn
             && let Err(e) = rx.join(dmx::scene_universes(self.scene()))
@@ -3499,7 +3504,9 @@ impl App {
                 a.out.sync(false, a.out.position_s(), f64::INFINITY);
             }
         }
+        self.prof.mark("dmx");
         gnom3d_core::media::apply(&mut view_scene, self.media_clock.elapsed().as_secs_f64());
+        self.prof.mark("media");
         live |= view_scene.objects.iter().any(|o| {
             matches!(&o.kind, ObjectKind::LedScreen { pixels_x, pixels_y, media: Some(m), .. } if o.visible && m.fps > 0.0 && m.frames(*pixels_x, *pixels_y) > 1)
         });
@@ -3514,8 +3521,14 @@ impl App {
             })
             .collect();
         let opts = RenderOptions { width: w, height: h, ..self.render_options() };
+        self.prof.mark("motion");
         let t0 = Instant::now();
         self.stats = self.renderer.render(&view_scene, &cam, &opts);
+        self.prof.mark("render cpu");
+        if self.prof.gpu_wait() {
+            self.renderer.wait_idle();
+            self.prof.mark("gpu wait");
+        }
         self.frame_ms = self.frame_ms * 0.9 + t0.elapsed().as_secs_f32() * 1000.0 * 0.1;
         self.frame = self.frame.wrapping_add(1);
         let animated = view_scene.fixtures().any(|(_, f)| {
@@ -3523,7 +3536,9 @@ impl App {
             s.dimmer > 0.0 && (s.strobe_hz > 0.0 || s.gobo_rpm != 0.0 || (s.prism && s.prism_rpm > 0.0))
         });
         if moving || live || animated || hazing {
-            ui.ctx().request_repaint_after(Duration::from_millis(16));
+            // Repaint right away; vsync paces it to the display. A 16 ms delay is counted from the
+            // end of this frame, so with vsync it halved the rate to about 30 fps.
+            ui.ctx().request_repaint();
         } else if self.input.listening() || self.input.timecode.listening() {
             // Idle but listening: wake up often enough to notice a console or timecode starting.
             ui.ctx().request_repaint_after(Duration::from_millis(250));
@@ -3922,6 +3937,7 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.prof.begin_frame();
         let ctx = ui.ctx().clone();
         self.shortcuts(&ctx);
         if ctx.input(|i| i.viewport().close_requested()) {
@@ -3954,7 +3970,9 @@ impl eframe::App for App {
         if self.mode == Mode::Patch {
             egui::Panel::bottom("patch").resizable(true).default_size(300.0).show(ui, |ui| self.patch_panel(ui));
         }
+        self.prof.mark("panels");
         egui::CentralPanel::no_frame().show(ui, |ui| self.viewport(ui));
+        self.prof.mark("overlay");
         self.library_window(&ctx);
         self.confirm_window(&ctx);
         self.recovery_window(&ctx);
