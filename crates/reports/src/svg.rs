@@ -519,13 +519,16 @@ pub fn drawing_svg(info: &DocInfo, scene: &Scene, view: PlotView) -> String {
             ObjectKind::Truss { length, arc_radius, .. } => {
                 let l = geometry::truss_length(*length, *arc_radius);
                 let at = |x: f32| to_page(view.proj(m.transform_point3(geometry::truss_point(*arc_radius, Vec3::X * x))));
-                let (pa, pb) = (at(-l * 0.5), at(l * 0.5));
+                // An arc is labelled along the chord of its middle half: a closed ring's ends meet.
+                let (pa, pb) = if *arc_radius > 0.0 { (at(-l * 0.25), at(l * 0.25)) } else { (at(-l * 0.5), at(l * 0.5)) };
                 let thick = (0.29 * ppm).max(2.4);
+                // shortcut: only the chord is kept clear for labels, not the arc itself; reserve the
+                // outline if labels start landing on curved trusses.
+                let reserved = [pa.x.min(pb.x), pa.y.min(pb.y), pa.x.max(pb.x), pa.y.max(pb.y)];
                 if *arc_radius > 0.0 {
                     let n = ((l / arc_radius).to_degrees() / 5.0).ceil().max(2.0) as usize;
-                    let pts: Vec<String> =
-                        (0..=n).map(|i| at(-l * 0.5 + l * i as f32 / n as f32)).map(|p| format!("{:.2},{:.2}", p.x, p.y)).collect();
-                    let pts = pts.join(" ");
+                    let pts: Vec<_> = (0..=n).map(|i| at(-l * 0.5 + l * i as f32 / n as f32)).collect();
+                    let pts = pts.iter().map(|p| format!("{:.2},{:.2}", p.x, p.y)).collect::<Vec<_>>().join(" ");
                     let _ = writeln!(
                         out,
                         "<polyline points=\"{pts}\" fill=\"none\" stroke=\"#222\" stroke-width=\"{thick:.2}\"/>\
@@ -566,10 +569,10 @@ pub fn drawing_svg(info: &DocInfo, scene: &Scene, view: PlotView) -> String {
                     truss_runs.push((series(&obj.name), (w.position.y * 100.0).round() as i32));
                 }
                 placer.taken.push([
-                    pa.x.min(pb.x) - thick / 2.0,
-                    pa.y.min(pb.y) - thick / 2.0,
-                    pa.x.max(pb.x) + thick / 2.0,
-                    pa.y.max(pb.y) + thick / 2.0,
+                    reserved[0] - thick / 2.0,
+                    reserved[1] - thick / 2.0,
+                    reserved[2] + thick / 2.0,
+                    reserved[3] + thick / 2.0,
                 ]);
             }
             _ => {

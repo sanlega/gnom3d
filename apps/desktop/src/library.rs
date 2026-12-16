@@ -423,15 +423,16 @@ pub fn frame(bounds: (Vec3, Vec3), azimuth_deg: f32, elevation_deg: f32, zoom: f
 /// slot (from stage left) with no fixture already within 30 cm. `None` when the truss is full.
 pub fn truss_slot(scene: &Scene, truss: ObjectId) -> Option<Transform> {
     let t = scene.get(truss)?;
-    let ObjectKind::Truss { length, .. } = t.kind else { return None };
+    let ObjectKind::Truss { length, arc_radius, .. } = t.kind else { return None };
     let worlds = scene.world_transforms();
     let tw = worlds.get(&truss).copied().unwrap_or(t.transform);
-    let axis = tw.rotation() * Vec3::X;
-    let under = tw.position - Vec3::Y * 0.18;
+    let length = geometry::truss_length(length, arc_radius);
+    // Along the truss's own line (an arc follows its circle), 18 cm under it.
+    let on_truss = |x: f32| tw.position + tw.rotation() * geometry::truss_point(arc_radius, Vec3::X * x) - Vec3::Y * 0.18;
     let slots = ((length / 0.6).floor() as usize).max(1);
     let taken = |p: Vec3| scene.fixtures().any(|(o, _)| worlds.get(&o.id).copied().unwrap_or(o.transform).position.distance(p) < 0.3);
     (0..slots)
-        .map(|k| under + axis * ((k as f32 + 0.5) * length / slots as f32 - length / 2.0))
+        .map(|k| on_truss((k as f32 + 0.5) * length / slots as f32 - length / 2.0))
         .find(|&p| !taken(p))
         .map(|position| Transform { position, rotation_deg: Vec3::new(180.0, tw.rotation_deg.y, 0.0) })
 }
@@ -481,5 +482,23 @@ mod tests {
             doc.execute(gnom3d_core::Command::Insert { object: o, index: None }).unwrap();
         }
         assert_eq!(xs, vec![-0.3, 0.3], "two 60 cm slots, then full");
+    }
+
+    #[test]
+    fn slots_on_a_truss_circle_follow_the_ring() {
+        let mut doc = gnom3d_core::Document::default();
+        let kind = ObjectKind::Truss { length: 100.0, profile: TrussProfile::Box, arc_radius: 2.0 };
+        let truss = SceneObject::new("ring", Transform::at(Vec3::new(1.0, 6.0, -1.0)), kind);
+        let id = doc.execute(gnom3d_core::Command::Insert { object: truss, index: None }).unwrap().affected[0];
+        let mut n = 0;
+        while let Some(at) = truss_slot(&doc.scene, id) {
+            let r = (at.position - Vec3::new(1.0, 5.82, -1.0)).length();
+            assert!((r - 2.0).abs() < 1e-4, "slot {n} off the ring: r = {r}");
+            let mut o = object(&doc.scene, &Item::Fixture(&fixtures::library()[0].id)).unwrap();
+            o.transform = at;
+            doc.execute(gnom3d_core::Command::Insert { object: o, index: None }).unwrap();
+            n += 1;
+        }
+        assert_eq!(n, 20, "one turn (12.57 m) holds 20 slots of 60 cm, not the 100 m asked");
     }
 }

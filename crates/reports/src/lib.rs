@@ -650,7 +650,9 @@ pub(crate) fn truss_loads(scene: &Scene) -> Vec<TrussLoad> {
     loads
         .into_iter()
         .filter_map(|(id, (count, kg, estimated, unknown))| match scene.get(id).map(|o| &o.kind) {
-            Some(ObjectKind::Truss { length, .. }) => Some(TrussLoad { id, length: *length, count, kg, estimated, unknown }),
+            Some(ObjectKind::Truss { length, arc_radius, .. }) => {
+                Some(TrussLoad { id, length: geometry::truss_length(*length, *arc_radius), count, kg, estimated, unknown })
+            }
             _ => None,
         })
         .collect()
@@ -1134,7 +1136,12 @@ mod tests {
         let mut o = SceneObject::new("Ring", Transform::at(glam::Vec3::Y * 6.0), kind);
         o.id = ObjectId(1);
         ring.objects.push(o);
-        assert!(plot_svg(&ring).contains("<polyline"));
-        assert!(equipment(&ring)[0].model.contains("curvo"));
+        // A stage around it gives the sheet a realistic scale (a lone 4 m ring fills the page).
+        let mut stage = SceneObject::new("Stage", Transform::default(), ObjectKind::Stage { width: 16.0, depth: 10.0, height: 1.5 });
+        stage.id = ObjectId(2);
+        ring.objects.push(stage);
+        let svg = plot_svg(&ring);
+        assert!(svg.contains("<polyline") && svg.contains("Ring · +6 m"), "a closed ring is drawn and labelled");
+        assert!(equipment(&ring).iter().any(|l| l.model.contains("curvo")));
     }
 }

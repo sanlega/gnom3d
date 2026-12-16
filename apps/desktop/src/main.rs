@@ -1812,9 +1812,11 @@ impl App {
                         kind_changed |= pick(ui, ("profile", id), profile, &TrussProfile::ALL, TrussProfile::label)
                     });
                     theme::prop(ui, "Radio de curva", |ui| {
+                        let before = *arc_radius;
                         kind_changed |= self.len_edit(ui, arc_radius);
-                        if *arc_radius != 0.0 && *arc_radius < 0.5 {
-                            *arc_radius = 0.5;
+                        // Below 0.5 m snaps: up from straight jumps to 0.5, down from a curve goes straight.
+                        if *arc_radius < 0.5 {
+                            *arc_radius = if *arc_radius > before { 0.5 } else { 0.0 };
                         }
                     });
                 });
