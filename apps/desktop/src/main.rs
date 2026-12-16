@@ -361,7 +361,11 @@ impl App {
             }),
             None => Session::new("Show sin título", templates::concert(24)),
         };
-        let root = file.as_ref().and_then(|p| p.parent().map(PathBuf::from)).unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+        // A bare file name ("show.g3d") has an empty parent: that means the current directory.
+        let root = file
+            .as_ref()
+            .and_then(|p| p.parent().filter(|d| !d.as_os_str().is_empty()).map(PathBuf::from))
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
         let mut mcp = Server::new(Config { root, read_only: false }, session);
         mcp.set_renderer(Renderer::new(rs.device.clone(), rs.queue.clone()));
         let renderer = Renderer::new(rs.device.clone(), rs.queue.clone());
