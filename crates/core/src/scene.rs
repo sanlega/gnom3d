@@ -480,6 +480,10 @@ pub struct SceneObject {
     /// Layer name (as in MVR); empty for none. Layers group objects to show, hide or lock together.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub layer: String,
+    /// `Some` for an object standing on the ground (see `ground`): how far each of its
+    /// `geometry::feet` reaches below its origin, in metres; empty for one without feet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feet: Option<Vec<f32>>,
 }
 
 fn yes() -> bool {
@@ -492,7 +496,17 @@ fn one() -> f32 {
 
 impl SceneObject {
     pub fn new(name: impl Into<String>, transform: Transform, kind: ObjectKind) -> Self {
-        Self { id: ObjectId(0), name: name.into(), parent: None, transform, kind, visible: true, locked: false, layer: String::new() }
+        Self {
+            id: ObjectId(0),
+            name: name.into(),
+            parent: None,
+            transform,
+            kind,
+            visible: true,
+            locked: false,
+            layer: String::new(),
+            feet: None,
+        }
     }
     pub fn fixture(&self) -> Option<&Fixture> {
         match &self.kind {

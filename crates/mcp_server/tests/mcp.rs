@@ -159,7 +159,14 @@ fn splat_captures() {
     ok(&mut s, "scene_calibrate_splat", json!({ "id": id, "a": [-3, 0, 0], "b": [3, 0, 0], "metres": 12 }));
     let o = ok(&mut s, "scene_get_object", json!({ "id": id }));
     assert!((o["kind"]["scale"].as_f64().unwrap() - 2.0).abs() < 1e-4, "{o}");
+    let deck = ok(&mut s, "venue_create_stage", json!({ "width": 2, "depth": 1, "height": 0.4, "position": [0, 2, 3] }));
+    let deck = deck["affected"][0].clone();
+    ok(&mut s, "scene_rest_on_ground", json!({ "ids": [deck] }));
+    let o = ok(&mut s, "scene_get_object", json!({ "id": deck }));
+    assert!(o["transform"]["position"][1].as_f64().unwrap().abs() < 0.05, "on the captured floor: {o}");
+    assert!(o["feet"].as_array().unwrap().iter().all(|f| f.as_f64().unwrap() < 0.05), "{o}");
     for (tool, args) in [
+        ("scene_rest_on_ground", json!({ "ids": [] })),
         ("scene_import_splat", json!({ "path": "bad.spz" })),
         ("scene_import_splat", json!({ "path": "../room.splat" })),
         ("scene_import_splat", json!({ "path": "room.glb" })),

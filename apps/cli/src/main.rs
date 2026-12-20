@@ -31,6 +31,7 @@ USAGE:
   gnom3d-cli export-gdtf <type-id> <out.gdtf> [--project file.g3d]
   gnom3d-cli import-mvr <file.g3d> <in.mvr>
   gnom3d-cli import-splat <file.g3d> <capture.ply|.splat|.spz> [--scale METRES_PER_UNIT] [--at x,y,z]
+  gnom3d-cli rest <file.g3d> [--only NAME_OR_LAYER_PART] [--together]   (stand objects on the ground under them)
 
 Quality: ultra_low | low | medium | high | ultra";
 
@@ -176,6 +177,20 @@ fn run(args: &[String]) -> Result<(), String> {
             doc.execute(gnom3d_core::Command::Batch { commands }).map_err(|e| e.to_string())?;
             project::save(path, &ProjectFile::new(p.name, doc.scene))?;
             println!("imported {splats} splats, proxy of {triangles} triangles, in {:.1} s", start.elapsed().as_secs_f32());
+            Ok(())
+        }
+        Some("rest") => {
+            let path = Path::new(positional(args, 1)?);
+            let p = project::load(path)?;
+            let only = flag(args, "--only").unwrap_or("");
+            let ids: Vec<_> = p.scene.objects.iter().filter(|o| o.name.contains(only) || o.layer.contains(only)).map(|o| o.id).collect();
+            let start = Instant::now();
+            let commands = gnom3d_core::ground::rest_commands(&p.scene, &ids, has(args, "--together"))?;
+            let mut doc = gnom3d_core::Document::new(p.scene);
+            let out = doc.execute(gnom3d_core::Command::Batch { commands }).map_err(|e| e.to_string())?;
+            project::save(path, &ProjectFile::new(p.name, doc.scene))?;
+            let n = out.affected.iter().collect::<std::collections::BTreeSet<_>>().len();
+            println!("{n} objects on the ground, in {:.2} s", start.elapsed().as_secs_f32());
             Ok(())
         }
         Some("info") => {

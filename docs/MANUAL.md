@@ -173,7 +173,7 @@ En los informes aparecen en las familias **Rigging**, **Escenografía** y **Soni
 
 Una captura 3D del sitio (Scaniverse, Polycam, Luma, Postshot…) exportada como `.ply`, `.splat` o `.spz` sirve de escenario.
 
-1. **Archivo** → **Importar captura del recinto…**. Tarda unos segundos: nivela el suelo y crea la malla que da sombras y corta los haces. La vista entra en la sala.
+1. **Archivo** → **Importar captura del recinto…**. Tarda unos segundos: la nivela (por sus paredes si las hay, así una cuesta real sigue en cuesta) y crea la malla que da sombras y corta los haces. La vista entra en la sala.
 2. **Ajusta la medida:** en el inspector, **Marcar dos puntos**, haz clic en dos puntos cuya distancia conozcas (cuanto más separados, más preciso), escribe la **Distancia real** y pulsa **Ajustar escala**.
 3. Si la sala quedó tumbada, usa **Girar en X** o **Girar en Z**: gira 90° y vuelve a nivelar.
 4. Para moverla o girarla sobre el suelo, quita **Bloqueado**. Vuelve a ponerlo para no arrastrarla sin querer.
@@ -183,6 +183,19 @@ Una captura 3D del sitio (Scaniverse, Polycam, Luma, Postshot…) exportada como
 **Ver en vez de la captura** muestra la malla aproximada. También la usan los modos de lux, arcilla y el trazado de rayos. En CLI: `gnom3d-cli import-splat show.g3d sala.ply --scale 1.0`.
 
 Límites: la captura conserva las sombras y brillos del día en que se hizo, no tiene reflejos según el ángulo y la malla redondea detalles de unos pocos centímetros.
+
+### Apoyar en el suelo
+
+Selecciona objetos y pulsa `G` (o clic derecho → **Apoyar en el suelo**). Funciona sobre capturas, escenarios, tarimas, rampas y escaleras.
+
+- **Tarimas, torres, mesas y carpas** quedan niveladas en el punto más alto que pisan, y cada pata baja hasta su suelo. El inspector muestra **Patas de X a Y m**.
+- **Subgraves, cuñas, máquinas de humo, vallas y barandillas** se inclinan con la cuesta (hasta 25°).
+- **Público:** cada persona pisa su propio suelo.
+- **Apoyar juntos, a la misma altura:** para un montaje entero. Todo sube lo mismo, trusses y focos incluidos, y solo cambian las patas.
+
+Un objeto apoyado (**Suelo** → **Apoyado** en el inspector) se vuelve a apoyar solo al moverlo. Si lo subes o bajas a mano, queda libre. En CLI: `gnom3d-cli rest show.g3d --only Tarima --together`.
+
+Si la captura tiene un hueco, se usa el suelo de alrededor. Si tiene ruido por debajo y algo se hunde, quita ese ruido con un **Recorte**.
 
 ### Capas
 
@@ -539,12 +552,12 @@ GNOM3D incluye un servidor Model Context Protocol (`gnom3d-mcp`) que permite a c
 - **Red HTTP:** por defecto solo acepta direcciones loopback (`127.*`, `localhost:*`, `[::1]:*`); escuchar en otra dirección exige `--token` (`Authorization: Bearer <token>`). Valida la cabecera `Origin` permitiendo solo orígenes locales.
 - **Sin salida física ni ejecución de órdenes:** no existe ninguna herramienta para ejecutar comandos del sistema ni para emitir DMX a equipos reales. El texto contenido en archivos importados se declara como dato, nunca como instrucción.
 
-### Herramientas disponibles (46)
+### Herramientas disponibles (47)
 
 | Grupo | Herramientas (`tools.rs`) | Para qué sirven |
 | --- | --- | --- |
 | Proyecto | `project_create`, `project_open`, `project_save`, `project_get_info`, `project_validate` | Crear (con plantillas), abrir y guardar `.g3d`, consultar resumen y comprobar conflictos de patch. |
-| Escena y edición | `scene_list_objects`, `scene_get_object`, `scene_create_object`, `scene_update_object`, `scene_set_parent`, `scene_delete_objects`, `scene_duplicate_object`, `scene_arrange`, `scene_array`, `scene_batch_execute`, `scene_undo`, `scene_redo` | Listar, consultar, crear, editar, colgar/soltar jerarquía (`scene_set_parent`), borrar (`confirm:true`), duplicar, alinear/repartir, crear matrices lineales o circulares, ejecutar lotes atómicos y deshacer/rehacer. |
+| Escena y edición | `scene_list_objects`, `scene_get_object`, `scene_create_object`, `scene_update_object`, `scene_set_parent`, `scene_delete_objects`, `scene_duplicate_object`, `scene_arrange`, `scene_array`, `scene_rest_on_ground`, `scene_batch_execute`, `scene_undo`, `scene_redo` | Listar, consultar, crear, editar, colgar/soltar jerarquía (`scene_set_parent`), borrar (`confirm:true`), duplicar, alinear/repartir, crear matrices lineales o circulares, apoyar en el suelo, ejecutar lotes atómicos y deshacer/rehacer. |
 | Transacciones | `transaction_begin`, `transaction_diff`, `transaction_commit`, `transaction_rollback` | Agrupar varios pasos, inspeccionar qué cambió y confirmar o revertir todo el bloque. |
 | Recinto | `venue_create_stage`, `venue_create_truss`, `venue_create_led_screen`, `venue_set_screen_media` | Crear un escenario rectangular, un truss recto genérico o una pantalla LED DMX, y ponerle una imagen o clip PNG. |
 | Focos, luz y DMX | `fixture_search_library`, `fixture_get_specifications`, `fixture_add`, `fixture_set_attributes`, `fixture_set_patch`, `fixture_auto_patch`, `fixture_get_dmx_state`, `lighting_calculate_illuminance`, `atmosphere_set` | Buscar y consultar la biblioteca, añadir/colgar focos, ajustar luz y óptica, patchear, leer canales DMX, calcular lux en puntos y configurar haze. |

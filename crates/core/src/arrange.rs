@@ -24,7 +24,7 @@ impl Axis {
 
 /// Unlocked objects of `ids`, without those whose ancestor is also in `ids`: they ride along with
 /// it, and moving both would move the child twice.
-fn movable<'a>(scene: &'a Scene, ids: &[ObjectId]) -> Result<Vec<&'a SceneObject>, String> {
+pub(crate) fn movable<'a>(scene: &'a Scene, ids: &[ObjectId]) -> Result<Vec<&'a SceneObject>, String> {
     let picked: Vec<&SceneObject> = ids
         .iter()
         .map(|&id| scene.get(id).ok_or_else(|| format!("object {id} not found")))

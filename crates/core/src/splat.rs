@@ -9,9 +9,9 @@
 //! content, as `splats/<id>.g3dsplat`.
 
 use bytemuck::{Pod, Zeroable};
-use glam::{Mat3, Quat, Vec3};
+use glam::{Mat3, Quat, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -51,8 +51,23 @@ pub struct Splat {
     pub normal: [i8; 2],
 }
 
+/// Eigenvector of the smallest eigenvalue of a symmetric, positive matrix, that eigenvalue and the
+/// next one, by inverse iteration from `start`.
+fn least_axis(m: Mat3, start: Vec3) -> (Vec3, f32, f32) {
+    let trace = m.x_axis.x + m.y_axis.y + m.z_axis.z;
+    let inv = (m + Mat3::from_diagonal(Vec3::splat(trace * 1e-4 + 1e-12))).inverse();
+    let axis = (0..12).fold(start.normalize(), |v, _| (inv * v).normalize_or(v));
+    let (u, v) = axis.any_orthonormal_pair();
+    let (a, b, c) = (u.dot(m * u), u.dot(m * v), v.dot(m * v));
+    (axis, axis.dot(m * axis), (a + c) / 2.0 - ((a - c) / 2.0).hypot(b))
+}
+
 fn encode_scale(s: f32) -> u16 {
     (((s.max(1e-6).log2() + 20.0) / 32.0).clamp(0.0, 1.0) * 65535.0).round() as u16
+}
+
+fn decode_scale(s: u16) -> f32 {
+    (s as f32 / 65535.0 * 32.0 - 20.0).exp2()
 }
 
 impl Splat {
@@ -67,7 +82,7 @@ impl Splat {
         Quat::from_xyzw(x, y, z, w).normalize()
     }
     pub fn scale(&self) -> Vec3 {
-        Vec3::from(self.scale.map(|s| (s as f32 / 65535.0 * 32.0 - 20.0).exp2()))
+        self.scale.map(decode_scale).into()
     }
     pub fn normal(&self) -> Vec3 {
         let (x, y) = (self.normal[0] as f32 / 127.0, self.normal[1] as f32 / 127.0);
@@ -170,7 +185,8 @@ pub fn load_file(path: &Path) -> Result<SplatCloud, String> {
 
 /// `scale` holds standard deviations; `None` for a splat nobody could see or that is corrupt.
 fn splat(pos: [f32; 3], rgb: [f32; 3], opacity: f32, scale: [f32; 3], rot: Quat) -> Option<Splat> {
-    let finite = pos.iter().chain(&rgb).chain(&scale).chain([&opacity]).all(|v| v.is_finite());
+    // Past 1e9 a position would overflow when the capture is centred and levelled.
+    let finite = rgb.iter().chain(&scale).chain([&opacity]).all(|v| v.is_finite()) && pos.iter().all(|p| p.abs() < 1e9);
     let a = (opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
     if !finite || !rot.is_finite() || rot.length_squared() < 1e-12 || a == 0 {
         return None;
@@ -646,6 +662,9 @@ impl SplatCloud {
             let level = flat.iter().filter(|(_, n, _)| n.dot(up).abs() > cos);
             up = level.map(|(_, n, w)| *n * n.dot(up).signum() * *w).sum::<Vec3>().try_normalize().unwrap_or(up);
         }
+        // A street or a square may slope, walls do not: where there are enough, they say what is up.
+        let slope = up;
+        let up = self.plumb(lo, hi, up).unwrap_or(up);
         let tilt = Quat::from_rotation_arc(up, Vec3::Y);
         // Walls repeat every 90°: average their headings at four times the angle.
         let walls = flat.iter().filter(|(_, n, _)| n.dot(up).abs() < 0.1).fold(glam::Vec2::ZERO, |sum, (_, n, w)| {
@@ -653,11 +672,11 @@ impl SplatCloud {
             sum + glam::Vec2::from_angle(4.0 * n.z.atan2(n.x)) * *w
         });
         let turn = Quat::from_rotation_y(walls.y.atan2(walls.x) / 4.0) * tilt;
-        // Floor: the lowest height where a good part of the level surface sits.
+        // Floor: the lowest height, square to its own slope, where a good part of the level surface sits.
         let bin = self.voxel * 0.5;
         let mut heights: BTreeMap<i32, f32> = BTreeMap::new();
-        for (p, _, w) in flat.iter().filter(|(_, n, _)| n.dot(up).abs() > 0.97) {
-            *heights.entry(((turn * *p).y / bin).floor() as i32).or_default() += *w;
+        for (p, _, w) in flat.iter().filter(|(_, n, _)| n.dot(slope).abs() > 0.97) {
+            *heights.entry((p.dot(slope) / bin).floor() as i32).or_default() += *w;
         }
         let near = |b: i32| [b - 1, b, b + 1].map(|b| (b, heights.get(&b).copied().unwrap_or(0.0)));
         let weight = |b: i32| near(b).iter().map(|(_, w)| w).sum::<f32>();
@@ -668,30 +687,99 @@ impl SplatCloud {
             .map(|&b| near(b).iter().map(|(b, w)| (*b as f32 + 0.5) * bin * w).sum::<f32>() / weight(b));
         let (a, b) = self.proxy_box(turn);
         let mid = (a + b) / 2.0;
-        (turn, -Vec3::new(mid.x, floor.unwrap_or(a.y), mid.z))
+        // Its height in the middle of the venue.
+        let g = turn * slope;
+        let y = floor.map_or(a.y, |f| (f - g.x * mid.x - g.z * mid.z) / g.y);
+        (turn, -Vec3::new(mid.x, y, mid.z))
+    }
+
+    /// The vertical the walls inside `lo..hi` agree on, near `up`; `None` without enough of them in
+    /// two directions. Planes fitted to patches of wall are far more exact than single splats.
+    fn plumb(&self, lo: Vec3, hi: Vec3, up: Vec3) -> Option<Vec3> {
+        let cell = (hi - lo).max_element() / 64.0;
+        // The walls of a room are the very edge of the box.
+        let (lo, hi) = (lo - cell, hi + cell);
+        let mut patches: HashMap<[i32; 3], (u32, f32, Vec3, Mat3)> = HashMap::new();
+        for s in self.splats.iter().filter(|s| s.opacity() > 0.1 && s.pos().cmpge(lo).all() && s.pos().cmple(hi).all()) {
+            let at = ((s.pos() - lo) / cell).floor();
+            let d = (s.pos() - lo) / cell - at - 0.5;
+            let p = patches.entry(at.as_ivec3().to_array()).or_insert((0, 0.0, Vec3::ZERO, Mat3::ZERO));
+            let w = s.opacity();
+            *p = (p.0 + 1, p.1 + w, p.2 + d * w, p.3 + Mat3::from_cols(d * d.x, d * d.y, d * d.z) * w);
+        }
+        let planes: Vec<Vec3> = patches
+            .values()
+            .filter(|p| p.0 > 40)
+            .filter_map(|(_, n, sum, sq)| {
+                let m = *sum / *n;
+                let (normal, thin, wide) =
+                    least_axis(*sq * (1.0 / n) - Mat3::from_cols(m * m.x, m * m.y, m * m.z), Vec3::new(0.6, 0.5, 0.62));
+                (thin < 0.08 * wide && wide > 0.0225).then_some(normal)
+            })
+            .collect();
+        let mut best = up;
+        let mut fit = None;
+        for limit in [15f32, 10.0, 6.0, 4.0, 3.0, 3.0] {
+            let walls: Vec<Vec3> = planes.iter().copied().filter(|n| n.dot(best).abs() < limit.to_radians().sin()).collect();
+            if walls.len() < 40 {
+                return None;
+            }
+            let sum = walls.iter().fold(Mat3::ZERO, |a, &n| a + Mat3::from_cols(n * n.x, n * n.y, n * n.z));
+            let (axis, _, second) = least_axis(sum * (1.0 / walls.len() as f32), best);
+            best = axis * axis.dot(up).signum();
+            fit = (second > 0.1 && best.dot(up) > 15f32.to_radians().cos()).then_some(best);
+        }
+        fit
+    }
+
+    /// Splats crossed by parallel lines through `origins` (capture units, `dir` unit): for each
+    /// line, unsorted `(distance along it, opacity)`, behind the origin too.
+    pub(crate) fn hits(&self, origins: &[Vec3], dir: Vec3, cuts: &[SplatCut], scale: f32) -> Vec<Vec<(f32, f32)>> {
+        let mut out = vec![Vec::new(); origins.len()];
+        // The lines seen end on, binned in a grid, so each splat only looks at the ones near it.
+        let (u, v) = dir.any_orthonormal_pair();
+        let flat = |p: Vec3| Vec2::new(p.dot(u), p.dot(v));
+        let at: Vec<Vec2> = origins.iter().map(|&o| flat(o)).collect();
+        let (lo, hi) = at.iter().fold((Vec2::MAX, Vec2::MIN), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
+        let n = (origins.len() as f32).sqrt().ceil().clamp(1.0, 64.0);
+        let cell = ((hi - lo) / n).max(Vec2::splat(1e-6));
+        let bin = |p: Vec2| ((p - lo) / cell).clamp(Vec2::ZERO, Vec2::splat(n - 1.0)).as_uvec2();
+        let n = n as u32;
+        let mut bins: Vec<Vec<usize>> = vec![Vec::new(); (n * n) as usize];
+        for (i, &p) in at.iter().enumerate() {
+            let b = bin(p);
+            bins[(b.y * n + b.x) as usize].push(i);
+        }
+        for s in &self.splats {
+            let p = flat(s.pos());
+            let reach = 3.0 * decode_scale(s.scale[0].max(s.scale[1]).max(s.scale[2]));
+            if p.cmplt(lo - reach).any() || p.cmpgt(hi + reach).any() || !kept(cuts, s.pos() * scale) {
+                continue;
+            }
+            // In the splat's own space it is a unit ball.
+            let (inv, sd) = (s.rotation().conjugate(), s.scale());
+            let d = inv * dir / sd;
+            let (a, b) = (bin(p - reach), bin(p + reach));
+            for i in (a.y..=b.y).flat_map(|y| (a.x..=b.x).map(move |x| (y * n + x) as usize)).flat_map(|b| &bins[b]) {
+                if at[*i].distance_squared(p) > reach * reach {
+                    continue;
+                }
+                let o = inv * (origins[*i] - s.pos()) / sd;
+                let t = -o.dot(d) / d.length_squared();
+                let r2 = (o + d * t).length_squared();
+                if r2 < 8.0 {
+                    out[*i].push((t, s.opacity() * (-0.5 * r2).exp()));
+                }
+            }
+        }
+        out
     }
 
     /// Distance along the ray (capture units; `dir` unit) to what the camera would see: where the
     /// splats in front add up to half opaque. `cuts` are in metres, `scale` metres per unit.
     pub fn raycast(&self, origin: Vec3, dir: Vec3, cuts: &[SplatCut], scale: f32) -> Option<f32> {
-        let mut hits: Vec<(f32, f32)> = Vec::new();
-        for s in &self.splats {
-            let c = s.pos() - origin;
-            let sd = s.scale();
-            let reach = 3.0 * sd.max_element();
-            let along = c.dot(dir);
-            if along < -reach || c.length_squared() - along * along > reach * reach || !kept(cuts, s.pos() * scale) {
-                continue;
-            }
-            // Closest approach in the splat's own space, where it is a unit ball.
-            let inv = s.rotation().conjugate();
-            let (o, d) = (inv * -c / sd, inv * dir / sd);
-            let t = -o.dot(d) / d.length_squared();
-            let r2 = (o + d * t).length_squared();
-            if t > 0.0 && r2 < 8.0 {
-                hits.push((t, s.opacity() * (-0.5 * r2).exp()));
-            }
-        }
+        let mut hits = self.hits(&[origin], dir, cuts, scale).remove(0);
+        hits.retain(|h| h.0 > 0.0);
         hits.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut clear = 1.0;
         hits.into_iter()
@@ -839,12 +927,14 @@ pub fn import_commands(scene: &Scene, name: &str, cloud: SplatCloud, transform: 
     cmds
 }
 
-/// Commands that turn a capture whose up axis was guessed wrong and level it again. Its cuts go:
-/// they were placed on the old axes.
-pub fn turn_commands(scene: &Scene, id: ObjectId, turn: Quat) -> Result<Vec<Command>, String> {
+/// Commands that show `cloud`, the capture `was` turned and levelled again (`SplatCloud::turned`),
+/// in its place. Its cuts go: they were placed on the old axes.
+pub fn turn_commands(scene: &Scene, id: ObjectId, was: &str, cloud: SplatCloud) -> Result<Vec<Command>, String> {
     let mut kind = scene.get(id).ok_or("objeto no encontrado")?.kind.clone();
     let ObjectKind::Splat { asset, cuts, .. } = &mut kind else { return Err("no es un entorno capturado".into()) };
-    let cloud = scene.splats.get(asset).ok_or("falta el archivo de la captura")?.turned(turn)?;
+    if asset != was {
+        return Err("la captura ha cambiado mientras se giraba".into());
+    }
     let mut cmds = Vec::new();
     *asset = asset_for(scene, asset.rsplit_once('-').map_or(asset, |(n, _)| n), cloud, &mut cmds);
     cuts.clear();
@@ -933,7 +1023,11 @@ pub fn save_all(project: &Path, scene: &Scene) -> Result<(), String> {
 pub fn load_all(project: &Path, scene: &mut Scene) {
     let ids: Vec<String> = used(scene).into_iter().filter(|id| valid_id(id)).map(str::to_owned).collect();
     for id in ids {
-        if let Ok(cloud) = std::fs::read(file(project, &id)).map_err(|e| e.to_string()).and_then(|b| decode(&b)) {
+        let path = file(project, &id);
+        if std::fs::metadata(&path).is_ok_and(|m| m.len() > MAX_FILE_BYTES) {
+            continue;
+        }
+        if let Ok(cloud) = std::fs::read(path).map_err(|e| e.to_string()).and_then(|b| decode(&b)) {
             scene.splats.insert(id, Arc::new(cloud));
         }
     }
@@ -980,7 +1074,8 @@ fn decode(b: &[u8]) -> Result<SplatCloud, String> {
     let word = |i: usize| <[u8; 4]>::try_from(&b[8 + i * 4..12 + i * 4]).expect("4 bytes");
     let [n, nv, ni] = [word(0), word(1), word(2)].map(|w| u32::from_le_bytes(w) as usize);
     let voxel = f32::from_le_bytes(word(3));
-    if n > MAX_SPLATS || ni > MAX_PROXY_TRIANGLES * 3 || !ni.is_multiple_of(3) || b.len() != 24 + n * 32 + nv * 16 + ni * 4 {
+    // Every vertex of the proxy is in some triangle.
+    if n > MAX_SPLATS || ni > MAX_PROXY_TRIANGLES * 3 || nv > ni || !ni.is_multiple_of(3) || b.len() != 24 + n * 32 + nv * 16 + ni * 4 {
         return Err(bad());
     }
     let (splats, rest) = b[24..].split_at(n * 32);
@@ -997,7 +1092,8 @@ fn decode(b: &[u8]) -> Result<SplatCloud, String> {
         },
         ..Default::default()
     };
-    let finite = c.splats.iter().all(|s| s.pos().is_finite()) && c.proxy.positions.iter().all(|p| Vec3::from(*p).is_finite());
+    let finite =
+        c.splats.iter().all(|s| s.pos().is_finite() && s.rot != [0; 4]) && c.proxy.positions.iter().all(|p| Vec3::from(*p).is_finite());
     if n == 0 || nv == 0 || !finite || !(voxel.is_finite() && voxel > 0.0) || c.proxy.indices.iter().any(|&i| i as usize >= nv) {
         return Err(bad());
     }
@@ -1074,6 +1170,21 @@ mod tests {
             }
         }
         assert!(edges.values().all(|&n| n == 0));
+    }
+
+    #[test]
+    fn walls_stay_plumb_over_a_sloping_floor() {
+        let mut raw = parse_splat(&sample_room(Vec3::new(4.0, 2.0, 3.0), 0.009, 1.0)).unwrap();
+        raw.retain(|s| !(s.pos[1] == -2.0 && s.color[0] == 120)); // open to the sky
+        for s in raw.iter_mut().filter(|s| s.pos[1] == 0.0 && s.color[0] == 120) {
+            s.pos[1] -= 0.07 * s.pos[0]; // 4° up towards +X (Y points down in the file)
+        }
+        let c = SplatCloud::build(raw, Quat::from_rotation_x(std::f32::consts::PI)).unwrap();
+        let y = |x: f32| 1.5 - c.raycast(Vec3::new(x, 1.5, -1.0), Vec3::NEG_Y, &[], 1.0).unwrap();
+        assert!(((y(0.8) - y(-0.8)).abs() - 0.112).abs() < 0.015, "the slope survives: {} {}", y(-0.8), y(0.8));
+        assert!((y(0.8) + y(-0.8)).abs() < 0.03, "y = 0 in the middle");
+        let (n, lean) = c.splats.iter().map(|s| s.normal().y.abs()).filter(|y| *y < 0.3).fold((0, 0.0), |(n, sum), y| (n + 1, sum + y));
+        assert!(n > 10_000 && lean / (n as f32) < 0.012, "the walls are plumb: {}", lean / n as f32);
     }
 
     #[test]

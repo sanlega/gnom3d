@@ -9,6 +9,7 @@ pub mod dmx;
 pub mod families;
 pub mod fixtures;
 pub mod geometry;
+pub mod ground;
 pub mod haze;
 pub mod ies;
 pub mod media;

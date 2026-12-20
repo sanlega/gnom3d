@@ -13,7 +13,7 @@ Servidor Model Context Protocol del núcleo GNOM3D. Versiones negociadas: 2025-1
 
 Endpoint HTTP: `POST /mcp` (JSON-RPC, respuesta `application/json`; notificaciones → 202).
 
-## Herramientas (46)
+## Herramientas (47)
 
 Nombres `area_accion` (los clientes rechazan puntos). Todas devuelven `structuredContent` con
 `status`, `affected`, `warnings`, `undo_available`, `transaction` cuando modifican.
@@ -38,6 +38,7 @@ Nombres `area_accion` (los clientes rechazan puntos). Todas devuelven `structure
 | scene.align / distribute / create_array | `scene_arrange` (align, distribute), `scene_array` (lineal o circular) |
 | import de modelos | `scene_import_model` (`.glb` dentro de la raíz; geometría embebida y validada) |
 | import de recintos capturados | `scene_import_splat` (`.ply`, `.splat` o `.spz` dentro de la raíz; nivela y crea la malla de sombras), `scene_calibrate_splat` (escala con dos puntos y su distancia real). `project_open` devuelve `missing_captures` si faltan archivos |
+| apoyar en el suelo | `scene_rest_on_ground` (`ids`, `together`: sobre capturas y tarimas; las estructuras quedan niveladas y sus patas se ajustan; con `together` todo sube a una misma altura) |
 | informes | `report_get` (rider, patch CSV, plano SVG, comprobaciones), `report_export` (`.pdf`: dossier, o planta/alzado con `view`; también `.svg`/`.md`/`.csv`, dentro de la raíz) |
 | fotometría | `fixture_apply_photometry` (`.ies`/`.ldt` dentro de la raíz) |
 | MVR | `scene_import_mvr`, `project_export_mvr` (`.mvr` dentro de la raíz; sobrescribir pide `confirm:true`) |

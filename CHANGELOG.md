@@ -2,6 +2,12 @@
 
 ## Sin publicar
 
+- Apoyar en el suelo (tecla `G`, clic derecho, inspector, CLI `rest`, MCP `scene_rest_on_ground`):
+  sobre una captura o una tarima, las estructuras quedan niveladas en el punto más alto y cada pata
+  baja hasta su suelo; subgraves, cuñas y vallas se inclinan con la cuesta, y cada persona del público
+  pisa donde le toca. «Apoyar juntos» sube todo el montaje a una sola altura, con trusses y focos.
+- Las capturas se nivelan por sus paredes a plomo cuando las hay: una plaza en cuesta sigue en cuesta.
+- El público son personas con ropa y posturas distintas, no bloques.
 - Recintos reales como gaussian splats (`.ply`, `.splat`, `.spz`): al importar se nivela el suelo y se
   crea la malla proxy que da sombras y corta los haces. Los focos y pantallas iluminan la captura;
   «Luz del recinto» fija cuánta luz de sala hay. Escala por dos puntos y su distancia real, giros

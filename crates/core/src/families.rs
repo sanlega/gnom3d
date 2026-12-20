@@ -180,7 +180,8 @@ mod tests {
             let f = parse(bytes, &mut meshes).unwrap_or_else(|e| panic!("{id}: {e}"));
             assert!(!f.base.is_empty(), "{id}: empty base");
             assert!(f.emitter.1.y - f.emitter.0.y < 0.02, "{id}: the emitter is a flat face towards +Y");
-            assert!(crate::fixtures::library().iter().any(|t| t.family.as_deref() == Some(id)), "{id}: no fixture type uses it");
+            let used = crate::fixtures::library().iter().any(|t| t.family.as_deref() == Some(id));
+            assert!(used || id.starts_with("person_"), "{id}: no fixture type uses it");
         }
     }
 

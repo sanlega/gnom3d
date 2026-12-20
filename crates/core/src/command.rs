@@ -66,6 +66,11 @@ pub enum Command {
         id: ObjectId,
         layer: String,
     },
+    /// Set how far each foot of an object reaches (see `ground::rest_commands`); `None` frees it.
+    SetFeet {
+        id: ObjectId,
+        feet: Option<Vec<f32>>,
+    },
     SetAtmosphere {
         atmosphere: Atmosphere,
     },
@@ -578,6 +583,14 @@ pub fn apply(scene: &mut Scene, cmd: Command) -> Result<(Command, Outcome), Comm
             let o = find_mut(scene, id)?;
             let old = std::mem::replace(&mut o.layer, layer);
             (Command::SetLayer { id, layer: old }, one(id))
+        }
+        Command::SetFeet { id, feet } => {
+            if feet.iter().flatten().any(|f| !f.is_finite() || f.abs() >= 1000.0) {
+                return err("feet must be within 1000 m of the object");
+            }
+            let o = find_mut(scene, id)?;
+            let old = std::mem::replace(&mut o.feet, feet);
+            (Command::SetFeet { id, feet: old }, one(id))
         }
         Command::SetAtmosphere { atmosphere } => {
             check_atmosphere(&atmosphere)?;

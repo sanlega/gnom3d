@@ -19,6 +19,7 @@ use gnom3d_core::camera::Camera;
 use gnom3d_core::command::Command;
 use gnom3d_core::dmx::{self, DmxAddress};
 use gnom3d_core::fixtures::{self, Attribute};
+use gnom3d_core::ground;
 use gnom3d_core::motion::MotionSim;
 use gnom3d_core::project::{self, ProjectFile};
 use gnom3d_core::splat::{self, SplatCut};
@@ -155,7 +156,9 @@ enum Pending {
 /// transform (if any) so world-space drags convert back into local coordinates.
 type Origins = Vec<(ObjectId, Transform, Option<Transform>)>;
 
-type SplatJob = Result<(String, Vec<Command>), String>;
+/// What a finished capture job adds to the show as it is by then.
+type SplatApply = Box<dyn FnOnce(&Scene) -> Result<Vec<Command>, String> + Send>;
+type SplatJob = Result<(String, SplatApply), String>;
 
 enum Drag {
     /// Drag the picked object on a horizontal plane (or vertically with Shift); the rest of the
@@ -178,7 +181,7 @@ enum Tool {
 
 const HELP: &str = "Clic: seleccionar (Ctrl+clic: añadir o quitar) · arrastrar en vacío: selección por área\n\
 Arrastrar un objeto: moverlo (Mayús: altura, Ctrl: rejilla de 25 cm; los truss se unen por los extremos)\n\
-W mover · E rotar · M medir · F encuadrar · L biblioteca · R render realista · 1-4 espacios de trabajo\n\
+W mover · E rotar · G apoyar en el suelo · M medir · F encuadrar · L biblioteca · R render realista · 1-4 espacios de trabajo\n\
 Clic derecho: menú del objeto · arrastrar con botón derecho: orbitar · central o Mayús+derecho: desplazar · rueda: zoom";
 
 const SPLAT_TIP: &str = "Gaussian splat de un sitio real (.ply, .splat o .spz)";
@@ -188,7 +191,8 @@ const AXES: [(Vec3, Color32); 3] =
 
 // shortcut: one autosave file per machine, so two open instances overwrite each other; use a per-session name if that matters.
 fn autosave_path() -> PathBuf {
-    std::env::temp_dir().join("gnom3d-autosave.g3d")
+    // Its own folder: the captures saved next to it are deleted with it.
+    std::env::temp_dir().join("gnom3d-autosave").join("show.g3d")
 }
 
 /// Warning for a show whose captures are not next to it.
@@ -363,6 +367,8 @@ struct App {
     real_distance: f32,
     /// A capture being imported or turned on a thread: the message and commands for when it ends.
     splat_job: Option<mpsc::Receiver<SplatJob>>,
+    /// Object to stand on the ground again when the edit (undo key) that moved it ends.
+    rerest: Option<(ObjectId, String)>,
     array_count: usize,
     array_circular: bool,
     array_offset: Vec3,
@@ -502,6 +508,7 @@ impl App {
             drag: None,
             real_distance: 1.0,
             splat_job: None,
+            rerest: None,
             library_filter: String::new(),
             lib_maker: String::new(),
             library_open: false,
@@ -554,6 +561,13 @@ impl App {
         }
     }
 
+    /// Starts a new undo step that later commands with the same `key` join.
+    fn exec_step(&mut self, key: &str, cmd: Command) -> Option<gnom3d_core::Outcome> {
+        let doc = &mut self.mcp.session.doc;
+        doc.end_gesture();
+        doc.execute_gesture(key, cmd).map_err(|e| self.status = format!("Error: {e}")).ok()
+    }
+
     fn start_http(&mut self, ctx: &egui::Context, addr: &str) {
         let wake = ctx.clone();
         match http::start(addr, None, move || wake.request_repaint()) {
@@ -579,6 +593,8 @@ impl App {
             self.haze = Default::default();
             self.select(None);
             self.look_through = None;
+            self.splat_job = None;
+            self.rerest = None;
         }
         let scene = &self.mcp.session.doc.scene;
         self.selection.retain(|id| scene.get(*id).is_some());
@@ -597,7 +613,9 @@ impl App {
         }
         self.autosave_at = Instant::now();
         self.autosave_revision = s.doc.revision;
-        if let Err(e) = project::save(&autosave_path(), &ProjectFile::new(s.name.clone(), s.doc.scene.clone())) {
+        let path = autosave_path();
+        let _ = std::fs::create_dir_all(path.parent().expect("in a folder")); // a failure shows up in `save`
+        if let Err(e) = project::save(&path, &ProjectFile::new(s.name.clone(), s.doc.scene.clone())) {
             self.status = format!("Error: no se pudo autoguardar: {e}");
         }
     }
@@ -702,6 +720,7 @@ impl App {
             Ok(()) => {
                 self.status = format!("Guardado {}", path.display());
                 let _ = std::fs::remove_file(autosave_path());
+                splat::discard_all(&autosave_path());
                 true
             }
             Err(e) => {
@@ -744,18 +763,18 @@ impl App {
     fn import_splat_dialog(&mut self, ctx: &egui::Context) {
         let Some(p) = rfd::FileDialog::new().add_filter("Captura gaussian splat", &["ply", "splat", "spz"]).pick_file() else { return };
         let name = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Recinto".into());
-        self.splat_work(ctx, format!("Importando {} y creando su malla de sombras…", p.display()), move |scene| {
+        self.splat_work(ctx, format!("Importando {} y creando su malla de sombras…", p.display()), move || {
             let cloud = splat::load_file(&p)?;
             let done = format!("Importado {}: {} splats", p.display(), cloud.splats.len());
-            Ok((done, splat::import_commands(scene, &name, cloud, Transform::default(), 1.0)))
+            Ok((done, Box::new(move |scene| Ok(splat::import_commands(scene, &name, cloud, Transform::default(), 1.0)))))
         });
     }
 
-    fn splat_work(&mut self, ctx: &egui::Context, doing: String, work: impl FnOnce(&Scene) -> SplatJob + Send + 'static) {
+    fn splat_work(&mut self, ctx: &egui::Context, doing: String, work: impl FnOnce() -> SplatJob + Send + 'static) {
         let (tx, rx) = mpsc::channel();
-        let (scene, ctx) = (self.scene().clone(), ctx.clone());
+        let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(work(&scene));
+            let _ = tx.send(work());
             ctx.request_repaint();
         });
         self.splat_job = Some(rx);
@@ -770,7 +789,7 @@ impl App {
             Some(Err(mpsc::TryRecvError::Disconnected)) => Err("el archivo no se pudo leer".into()),
         };
         self.splat_job = None;
-        match result {
+        match result.and_then(|(done, apply)| Ok((done, apply(self.scene())?))) {
             Ok((done, commands)) => {
                 if let Some(o) = self.exec(Command::Batch { commands }) {
                     self.select(o.affected.last().copied());
@@ -909,10 +928,70 @@ impl App {
         }
     }
 
+    /// Whether the show has a captured venue, whose ground is rarely flat.
+    fn captured(&self) -> bool {
+        let sc = self.scene();
+        sc.objects.iter().any(|o| o.visible && matches!(&o.kind, ObjectKind::Splat { asset, .. } if sc.splats.contains_key(asset)))
+    }
+
+    fn rests(&self, id: ObjectId) -> bool {
+        self.scene().get(id).is_some_and(|o| o.feet.is_some() && !o.locked)
+    }
+
+    /// Stands `ids` on the ground under them, as part of the undo step of `key`.
+    fn rest(&mut self, ids: &[ObjectId], together: bool, key: &str) -> bool {
+        match ground::rest_commands(self.scene(), ids, together) {
+            Ok(commands) => self.exec_gesture(key.into(), Command::Batch { commands }),
+            Err(e) => {
+                self.status = format!("Error: {e}");
+                return false;
+            }
+        }
+        true
+    }
+
+    fn rest_selected(&mut self, together: bool) {
+        self.mcp.session.doc.end_gesture();
+        if self.rest(&self.selection.clone(), together, "rest") {
+            self.status = if together { "Apoyados juntos, a la misma altura" } else { "Apoyado en el suelo" }.into();
+        }
+        self.mcp.session.doc.end_gesture();
+    }
+
+    /// After a move: what rested on the ground rests again. Structures that shared one height keep
+    /// sharing it, with the trusses and fixtures of the selection on them.
+    fn rest_again(&mut self, ids: &[ObjectId], key: &str) {
+        let resting: Vec<ObjectId> = ids.iter().copied().filter(|&id| self.rests(id)).collect();
+        if resting.is_empty() {
+            return;
+        }
+        let heights = resting
+            .iter()
+            .filter(|&&id| {
+                self.scene().get(id).is_some_and(|o| !geometry::feet(&o.kind).is_empty() && !matches!(o.kind, ObjectKind::Audience { .. }))
+            })
+            .filter_map(|&id| self.scene().world_transform(id).map(|t| t.position.y));
+        let (n, lo, hi) = heights.fold((0, f32::MAX, f32::MIN), |(n, lo, hi), y| (n + 1, lo.min(y), hi.max(y)));
+        let together = ids.len() > 1 && n > 0 && hi - lo < 0.002;
+        self.rest(if together { ids } else { &resting }, together, key);
+    }
+
+    /// Commands that change nothing, put first in an edit that will end by resting `ids` again: an
+    /// undo step keeps what its first command replaced.
+    fn settled(&self, ids: impl Iterator<Item = ObjectId>) -> Vec<Command> {
+        ids.filter(|&id| self.rests(id))
+            .filter_map(|id| self.scene().get(id))
+            .flat_map(|o| [Command::SetTransform { id: o.id, transform: o.transform }, Command::SetFeet { id: o.id, feet: o.feet.clone() }])
+            .collect()
+    }
+
     /// Add a library item: fixtures hang on the chosen truss (next free slot), the rest stand at the orbit target.
     fn library_add(&mut self, item: &library::Item) {
         let Some(mut obj) = library::object(self.scene(), item) else { return };
-        let target = Vec3::new(self.orbit.target.x, 0.0, self.orbit.target.z);
+        // What stands on the floor (or is a block, centred on its height) lands on the captured ground.
+        let stands = obj.transform.position.y == 0.0 || matches!(obj.kind, ObjectKind::Block { .. });
+        let lands = stands && ground::can_rest(&obj.kind) && self.captured();
+        let target = self.orbit.target.with_y(if lands { self.orbit.target.y } else { 0.0 });
         if let ObjectKind::Fixture(f) = &obj.kind {
             let n = self.scene().fixtures().filter(|(_, g)| g.type_id == f.type_id).count() + 1;
             obj.name = format!("{} {n}", obj.name);
@@ -929,8 +1008,11 @@ impl App {
         }
         let hung = obj.parent.is_some();
         let name = obj.name.clone();
-        if let Some(o) = self.exec(Command::Insert { object: obj, index: None }) {
+        if let Some(o) = self.exec_step("library", Command::Insert { object: obj, index: None }) {
             self.select(o.affected.first().copied());
+            if lands && !hung {
+                self.rest(&o.affected, false, "library");
+            }
         }
         self.status = match (obj_is_fixture(item), hung, self.lib_hang.is_some()) {
             (true, false, true) => format!("{name}: el truss está lleno, colocado en el suelo"),
@@ -976,7 +1058,7 @@ impl App {
                 if ui.button("Importar GLB…").clicked() {
                     self.import_dialog();
                 }
-                if ui.button("Importar captura…").on_hover_text(SPLAT_TIP).clicked() {
+                if ui.add_enabled(self.splat_job.is_none(), egui::Button::new("Importar captura…")).on_hover_text(SPLAT_TIP).clicked() {
                     self.import_splat_dialog(ui.ctx());
                 }
                 if ui.button("Importar GDTF…").on_hover_text("Añadir un foco real desde su archivo GDTF").clicked() {
@@ -1280,8 +1362,9 @@ impl App {
             commands.push(Command::Insert { object: o, index: None });
         }
         if !commands.is_empty()
-            && let Some(out) = self.exec(Command::Batch { commands })
+            && let Some(out) = self.exec_step("duplicate", Command::Batch { commands })
         {
+            self.rest_again(&out.affected, "duplicate");
             self.selection = out.affected;
         }
     }
@@ -1344,6 +1427,9 @@ impl App {
             }
             if pressed(sc(Modifiers::NONE, Key::F)) {
                 self.focus_selection();
+            }
+            if pressed(sc(Modifiers::NONE, Key::G)) && !self.selection.is_empty() {
+                self.rest_selected(false);
             }
             if pressed(sc(Modifiers::COMMAND, Key::A)) {
                 self.select_all();
@@ -1872,6 +1958,28 @@ impl App {
                         self.exec(Command::SetLocked { id, locked: l });
                     }
                 });
+                if ground::can_rest(&o.kind) {
+                    theme::prop(ui, "Suelo", |ui| {
+                        let mut on = o.feet.is_some();
+                        let tip =
+                            "Se apoya en el suelo que tiene debajo, también al moverlo. Las estructuras quedan a nivel y ajustan cada pata";
+                        if ui.add_enabled(!o.locked, egui::Checkbox::new(&mut on, "Apoyado")).on_hover_text(tip).changed() {
+                            if on {
+                                self.mcp.session.doc.end_gesture();
+                                self.rest(&[id], false, "rest");
+                                self.mcp.session.doc.end_gesture();
+                            } else {
+                                self.exec(Command::SetFeet { id, feet: None });
+                            }
+                        }
+                        if let (ObjectKind::Platform { height, .. } | ObjectKind::Stage { height, .. }, Some(legs)) = (&o.kind, &o.feet)
+                            && !legs.is_empty()
+                        {
+                            let (lo, hi) = legs.iter().fold((f32::MAX, f32::MIN), |(lo, hi), &l| (lo.min(l), hi.max(l)));
+                            ui.label(format!("Patas de {:.2} a {:.2} m", height + lo, height + hi));
+                        }
+                    });
+                }
                 theme::prop(ui, "Colgar de", |ui| {
                     let current_label =
                         o.parent.and_then(|pid| self.scene().get(pid)).map(|p| p.name.as_str()).unwrap_or("Ninguno").to_owned();
@@ -1930,7 +2038,14 @@ impl App {
                 theme::hint(ui, "Desbloquéalo para moverlo.");
             }
             if changed {
-                self.exec_gesture(format!("tf{id}"), Command::SetTransform { id, transform: t });
+                let key = format!("tf{id}");
+                let mut commands = self.settled(std::iter::once(id));
+                commands.push(Command::SetTransform { id, transform: t });
+                if t.position.y != o.transform.position.y {
+                    commands.push(Command::SetFeet { id, feet: None }); // lifted by hand: no longer on the ground
+                }
+                self.exec_gesture(key.clone(), Command::Batch { commands });
+                self.rerest = Some((id, key));
             }
         });
         let mut kind = o.kind.clone();
@@ -2293,7 +2408,11 @@ impl App {
             }
         }
         if kind_changed {
-            self.exec_gesture(format!("kind{id}"), Command::SetKind { id, kind });
+            let key = format!("kind{id}");
+            let mut commands = self.settled(std::iter::once(id));
+            commands.push(Command::SetKind { id, kind });
+            self.exec_gesture(key.clone(), Command::Batch { commands });
+            self.rerest = Some((id, key));
         }
         theme::section(ui, "Organizar", n >= 2, |ui| self.arrange_panel(ui));
         ui.add_space(6.0);
@@ -2390,10 +2509,14 @@ impl App {
                         ("Girar en Z", Vec3::Z, "Si la sala está tumbada de lado: 90° y vuelve a nivelar el suelo"),
                     ];
                     for (label, axis, tip) in turns {
-                        if ui.add_enabled(self.splat_job.is_none(), egui::Button::new(label)).on_hover_text(tip).clicked() {
+                        if ui.add_enabled(self.splat_job.is_none(), egui::Button::new(label)).on_hover_text(tip).clicked()
+                            && let Some(cloud) = self.scene().splats.get(asset).cloned()
+                        {
                             let q = Quat::from_axis_angle(axis, std::f32::consts::FRAC_PI_2);
-                            self.splat_work(ui.ctx(), "Girando y nivelando la captura…".into(), move |scene| {
-                                Ok(("Captura nivelada.".into(), splat::turn_commands(scene, id, q)?))
+                            let was = asset.clone();
+                            self.splat_work(ui.ctx(), "Girando y nivelando la captura…".into(), move || {
+                                let cloud = cloud.turned(q)?;
+                                Ok(("Captura nivelada.".into(), Box::new(move |scene| splat::turn_commands(scene, id, &was, cloud))))
                             });
                         }
                     }
@@ -2497,9 +2620,10 @@ impl App {
         if let Some(job) = job {
             match job {
                 Ok(commands) => {
-                    if let Some(o) = self.exec(Command::Batch { commands })
+                    if let Some(o) = self.exec_step("arrange", Command::Batch { commands })
                         && !o.affected.is_empty()
                     {
+                        o.affected.iter().for_each(|&id| self.rest_again(&[id], "arrange"));
                         self.selection = o.affected;
                     }
                 }
@@ -2557,6 +2681,13 @@ impl App {
         }
         if clicked(ui, has, "Encuadrar   F") {
             self.focus_selection();
+        }
+        ui.separator();
+        if clicked(ui, has, "Apoyar en el suelo   G") {
+            self.rest_selected(false);
+        }
+        if clicked(ui, self.selection.len() > 1, "Apoyar juntos, a la misma altura") {
+            self.rest_selected(true);
         }
         ui.separator();
         if clicked(ui, has, "Ocultar") {
@@ -3827,7 +3958,13 @@ impl App {
                 Drag::Box { .. } => None,
             };
             if let Some(moved) = moved.filter(|m| !m.is_empty()) {
-                let commands = moved.into_iter().map(|(id, transform)| Command::SetTransform { id, transform }).collect();
+                let lifted = matches!(dr, Drag::Free { vertical: true, .. }) || matches!(dr, Drag::Axis { axis, .. } if axis.y != 0.0);
+                let resting: Vec<ObjectId> = moved.iter().map(|m| m.0).filter(|&id| self.rests(id)).collect();
+                let mut commands = self.settled(moved.iter().map(|m| m.0));
+                commands.extend(moved.into_iter().map(|(id, transform)| Command::SetTransform { id, transform }));
+                if lifted {
+                    commands.extend(resting.into_iter().map(|id| Command::SetFeet { id, feet: None }));
+                }
                 self.exec_gesture("viewport-drag".into(), Command::Batch { commands });
             }
         }
@@ -3844,7 +3981,9 @@ impl App {
                     }
                 }
             }
-            self.drag = None;
+            if let Some(Drag::Free { origins, .. } | Drag::Axis { origins, .. } | Drag::Rotate { origins, .. }) = self.drag.take() {
+                self.rest_again(&origins.iter().map(|o| o.0).collect::<Vec<_>>(), "viewport-drag");
+            }
             self.mcp.session.doc.end_gesture();
         }
 
@@ -4459,6 +4598,11 @@ impl eframe::App for App {
         self.confirm_window(&ctx);
         self.recovery_window(&ctx);
 
+        if !ctx.input(|i| i.pointer.any_down())
+            && let Some((id, key)) = self.rerest.take()
+        {
+            self.rest_again(&[id], &key);
+        }
         // Slider/text edits coalesce into one undo step until the interaction ends.
         if !ctx.egui_is_using_pointer() && ctx.memory(|m| m.focused().is_none()) && self.drag.is_none() {
             self.mcp.session.doc.end_gesture();

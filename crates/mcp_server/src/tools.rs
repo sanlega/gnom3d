@@ -431,6 +431,13 @@ const TOOLS: &[Tool] = &[
         },
     },
     Tool {
+        name: "scene_rest_on_ground",
+        description: "Stand objects on the ground under them: a splat capture, or the decks, steps and blocks of the show. Platforms, stages, towers and tents stay level and lengthen each leg to its ground; speakers and barriers lean with the slope; every person of an audience stands on their own ground. together = true keeps all the structures at one common height and moves the listed trusses and fixtures with them (a roof on a slope). Roofs and balconies overhead are ignored. Call it again after moving or resizing the objects. One undo step.",
+        read_only: false,
+        destructive: false,
+        schema: || obj(json!({ "ids": ids(), "together": {"type": "boolean", "default": false} }), &["ids"]),
+    },
+    Tool {
         name: "scene_arrange",
         description: "Align (to the first id's coordinate) or distribute evenly (between the outermost, needs 3+) objects on one axis. Locked objects are skipped. One undo step.",
         read_only: false,
@@ -1127,6 +1134,11 @@ fn run(s: &mut Server, name: &str, a: &Value) -> ToolResult {
         "scene_calibrate_splat" => {
             let commands =
                 gnom3d_core::splat::calibrate_commands(&s.session.doc.scene, req(a, "id")?, req(a, "a")?, req(a, "b")?, req(a, "metres")?)?;
+            exec(s, Command::Batch { commands })
+        }
+        "scene_rest_on_ground" => {
+            let ids: Vec<ObjectId> = req(a, "ids")?;
+            let commands = gnom3d_core::ground::rest_commands(&s.session.doc.scene, &ids, opt(a, "together")?.unwrap_or(false))?;
             exec(s, Command::Batch { commands })
         }
         "scene_arrange" => {

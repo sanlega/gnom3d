@@ -1,7 +1,7 @@
 //! Procedural geometry of scene objects as instanced primitives, articulated fixture
 //! kinematics (pan → yoke, tilt → head) and ray picking. Used by the renderer and the editor.
 
-use glam::{Mat4, Quat, Vec3};
+use glam::{Mat4, Quat, Vec2, Vec3};
 
 use crate::families::{self, Family};
 use crate::fixtures::{self, Body, ColorSystem, EmitterLayout, Emitters, FixtureType};
@@ -73,6 +73,56 @@ const MAX_BAYS: f32 = 1000.0;
 pub fn platform_modules(width: f32, depth: f32) -> (u32, u32) {
     let n = |len: f32, module: f32| if len.is_finite() { (len / module - 0.01).ceil().clamp(1.0, 10_000.0) as u32 } else { 1 };
     (n(width, 2.0), n(depth, 1.0))
+}
+
+/// Corners of a `width` × `depth` rectangle, `inset` from its edges.
+fn corners(width: f32, depth: f32, inset: f32) -> [Vec2; 4] {
+    [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)].map(|(x, z)| Vec2::new(x * (width / 2.0 - inset), z * (depth / 2.0 - inset)))
+}
+
+/// Legs of a platform, one per corner of its modules, 4 cm in from the edges (max/min, not clamp: a
+/// tiny deck has min > max).
+fn platform_legs(width: f32, depth: f32) -> impl Iterator<Item = Vec2> {
+    let (nx, nz) = platform_modules(width, depth);
+    let at = |i: u32, n: u32, len: f32| (len * (i as f32 / n as f32 - 0.5)).max(-len / 2.0 + 0.04).min(len / 2.0 - 0.04);
+    (0..=nx).flat_map(move |i| (0..=nz).map(move |k| Vec2::new(at(i, nx, width), at(k, nz, depth))))
+}
+
+/// Where everyone of an audience stands, with a number of their own (splitmix-style hash) that
+/// gives their place, height and clothing.
+fn people(width: f32, depth: f32, spacing: f32) -> impl Iterator<Item = (Vec2, u64)> {
+    let (cols, rows) = audience_grid(width, depth, spacing);
+    (0..rows).flat_map(move |r| {
+        (0..cols).map(move |c| {
+            let mut h = (r as u64) << 32 | c as u64;
+            h = (h ^ (h >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            h = (h ^ (h >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            let u = |k: u32| ((h >> (k * 8)) & 0xff) as f32 / 255.0;
+            let x = -width / 2.0 + (c as f32 + 0.5 + (u(0) - 0.5) * 0.5) * width / cols as f32;
+            let z = -depth / 2.0 + (r as f32 + 0.5 + (u(1) - 0.5) * 0.5) * depth / rows as f32;
+            (Vec2::new(x, z), h)
+        })
+    })
+}
+
+/// Feet (x, z) of an object that stands level whatever the ground, in the order of
+/// `SceneObject::feet`. Empty for the rest.
+pub fn feet(kind: &ObjectKind) -> Vec<Vec2> {
+    match kind {
+        ObjectKind::Platform { width, depth, .. } => platform_legs(*width, *depth).collect(),
+        ObjectKind::Stage { width, depth, .. } => {
+            let n = |len: f32| len.ceil().clamp(1.0, 24.0) as u32;
+            let (nx, nz) = (n(*width), n(*depth));
+            let at = |i: u32, n: u32, len: f32| len * (i as f32 / n as f32 - 0.5);
+            (0..=nx).flat_map(|i| (0..=nz).map(move |k| Vec2::new(at(i, nx, *width), at(k, nz, *depth)))).collect()
+        }
+        ObjectKind::Tower { .. } => corners(1.2, 1.2, 0.08).to_vec(),
+        ObjectKind::Table { width, depth, .. } => corners(*width, *depth, 0.05).to_vec(),
+        ObjectKind::Tent { width, depth, .. } => corners(*width, *depth, 0.0).to_vec(),
+        ObjectKind::Stand { .. } => (0..3).map(|k| Vec2::from_angle(k as f32 * std::f32::consts::TAU / 3.0) * 0.6).collect(),
+        ObjectKind::Audience { width, depth, spacing } => people(*width, *depth, *spacing).map(|p| p.0).collect(),
+        _ => Vec::new(),
+    }
 }
 
 /// The unit cylinder stretched into a rod of diameter `d` from `a` to `b`.
@@ -187,8 +237,21 @@ fn drape_parts(m: Mat4, width: f32, height: f32, style: DrapeStyle, color: Vec3,
     }
 }
 
-/// Most people one audience object may hold (two draw instances each).
+/// Most people one audience object may hold (four draw instances each).
 pub const MAX_AUDIENCE: usize = 2000;
+/// Family models of the audience (`tools/fixture_models/people.py`): mostly standing quietly.
+const PEOPLE: [&str; 8] = ["person_0", "person_0", "person_0", "person_1", "person_2", "person_3", "person_3", "person_4"];
+/// What people wear to a concert, mostly dark.
+const CLOTHES: [Vec3; 8] = [
+    Vec3::splat(0.012),
+    Vec3::splat(0.02),
+    Vec3::new(0.02, 0.03, 0.06),
+    Vec3::splat(0.07),
+    Vec3::new(0.12, 0.018, 0.018),
+    Vec3::new(0.04, 0.06, 0.035),
+    Vec3::splat(0.4),
+    Vec3::new(0.09, 0.06, 0.04),
+];
 
 /// Columns and rows of an audience area.
 pub fn audience_grid(width: f32, depth: f32, spacing: f32) -> (u32, u32) {
@@ -330,9 +393,14 @@ pub fn parts(scene: &Scene, obj: &SceneObject, out: &mut Vec<Part>) {
 /// Append the world-space parts of `obj` using a precomputed world matrix `m`.
 pub fn parts_at(scene: &Scene, obj: &SceneObject, m: Mat4, out: &mut Vec<Part>) {
     let mut push = |primitive, matrix, color, surface, emission| out.push(Part { primitive, matrix, color, surface, emission });
+    // Height of the ground under each foot, and under the lowest one.
+    let legs = obj.feet.as_deref().unwrap_or_default();
+    let foot = |i: usize| -legs.get(i).copied().unwrap_or(0.0);
+    let lowest = -legs.iter().copied().fold(0.0, f32::max);
     match &obj.kind {
         ObjectKind::Stage { width, depth, height } => {
-            push(Primitive::Cube, m * box_at(Vec3::Y * height / 2.0, Vec3::new(*width, *height, *depth)), DECK, Surface::Matte, 0.0);
+            let size = Vec3::new(*width, height - lowest, *depth);
+            push(Primitive::Cube, m * box_at(Vec3::Y * (height + lowest) / 2.0, size), DECK, Surface::Matte, 0.0);
         }
         ObjectKind::Steps { width, count, step_depth: d, step_height: h } => {
             for i in 0..*count {
@@ -345,27 +413,19 @@ pub fn parts_at(scene: &Scene, obj: &SceneObject, m: Mat4, out: &mut Vec<Part>) 
             push(Primitive::Cube, m * box_at(Vec3::ZERO, *size), Vec3::from(*color), Surface::Matte, 0.0);
         }
         ObjectKind::Audience { width, depth, spacing } => {
-            let (cols, rows) = audience_grid(*width, *depth, *spacing);
-            for r in 0..rows {
-                for c in 0..cols {
-                    // Deterministic jitter, height and clothing per person (splitmix-style hash).
-                    let mut h = (r as u64) << 32 | c as u64;
-                    h = (h ^ (h >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-                    h = (h ^ (h >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-                    let u = |k: u32| ((h >> (k * 8)) & 0xff) as f32 / 255.0;
-                    let x = -width / 2.0 + (c as f32 + 0.5 + (u(0) - 0.5) * 0.5) * width / cols as f32;
-                    let z = -depth / 2.0 + (r as f32 + 0.5 + (u(1) - 0.5) * 0.5) * depth / rows as f32;
-                    let tall = 1.55 + 0.3 * u(2);
-                    let body = tall - 0.24;
-                    let cloth = Vec3::new(0.08 + 0.2 * u(3), 0.08 + 0.15 * u(4), 0.1 + 0.2 * u(5));
-                    push(
-                        Primitive::Cylinder,
-                        m * Mat4::from_translation(Vec3::new(x, body / 2.0, z)) * Mat4::from_scale(Vec3::new(0.42, body, 0.28)),
-                        cloth,
-                        Surface::Matte,
-                        0.0,
-                    );
-                    push(Primitive::Cube, m * box_at(Vec3::new(x, body + 0.12, z), Vec3::splat(0.2)), SKIN, Surface::Matte, 0.0);
+            for (i, (p, h)) in people(*width, *depth, *spacing).enumerate() {
+                let u = |k: u32| ((h >> (k * 8)) & 0xff) as f32 / 255.0;
+                let at = Vec3::new(p.x, foot(i), p.y);
+                // 1.55 to 1.88 m tall, not all facing exactly the same way.
+                let size = (1.55 + 0.33 * u(2)) / 1.725;
+                let turn = Quat::from_rotation_y((u(6) - 0.5) * 0.7);
+                let frame = m * Mat4::from_scale_rotation_translation(Vec3::splat(size), turn, at);
+                let Some(person) = PEOPLE.get((h >> 56) as usize % PEOPLE.len()).and_then(|f| families::get(f)) else { continue };
+                let cloth = CLOTHES[(h >> 24) as usize % CLOTHES.len()];
+                let legs = [Vec3::new(0.012, 0.016, 0.03), Vec3::splat(0.012), Vec3::new(0.05, 0.045, 0.035)][(h >> 32) as usize % 3];
+                let (skin, hair) = (SKIN * (0.35 + 0.75 * u(5)), Vec3::new(0.03, 0.018, 0.01) * (0.3 + 2.5 * u(4) * u(4)));
+                for (piece, color) in person.base.iter().zip([cloth, legs, skin, hair]) {
+                    out.push(mesh_part(piece.mesh, frame, color, Surface::Matte, 0.0));
                 }
             }
         }
@@ -403,6 +463,10 @@ pub fn parts_at(scene: &Scene, obj: &SceneObject, m: Mat4, out: &mut Vec<Part>) 
         ObjectKind::Truss { length, profile, arc_radius } => truss_parts(m, *length, *profile, *arc_radius, out),
         ObjectKind::Tower { height, sleeve } => {
             let h = height.max(0.6);
+            for (i, c) in corners(1.2, 1.2, 0.08).into_iter().enumerate().filter(|&(i, _)| foot(i) < -0.005) {
+                let jack = rod(Vec3::new(c.x, 0.05, c.y), Vec3::new(c.x, foot(i), c.y), 0.06);
+                push(Primitive::Cylinder, m * jack, STEEL, Surface::Metal, 0.0);
+            }
             push(Primitive::Cube, m * box_at(Vec3::Y * 0.025, Vec3::new(1.2, 0.05, 1.2)), STEEL, Surface::Metal, 0.0);
             // The mast is a box truss stood up (local X turned onto Y) between the plate and the top.
             let mast = h - 0.4;
@@ -424,7 +488,13 @@ pub fn parts_at(scene: &Scene, obj: &SceneObject, m: Mat4, out: &mut Vec<Part>) 
             let collar = Vec3::Y * (height * 0.35).min(0.9);
             for k in 0..3 {
                 let a = k as f32 * std::f32::consts::TAU / 3.0;
-                push(Primitive::Cylinder, m * rod(collar, Vec3::new(0.6 * a.cos(), 0.0, 0.6 * a.sin()), 0.03), BODY, Surface::Metal, 0.0);
+                push(
+                    Primitive::Cylinder,
+                    m * rod(collar, Vec3::new(0.6 * a.cos(), foot(k), 0.6 * a.sin()), 0.03),
+                    BODY,
+                    Surface::Metal,
+                    0.0,
+                );
             }
             push(Primitive::Cylinder, m * rod(Vec3::ZERO.with_y(0.2), Vec3::Y * *height, 0.05), BODY, Surface::Metal, 0.0);
             push(
@@ -448,34 +518,24 @@ pub fn parts_at(scene: &Scene, obj: &SceneObject, m: Mat4, out: &mut Vec<Part>) 
             let wheel: f32 = if *casters { 0.12 } else { 0.0 };
             let under = height - top;
             if *skirt {
-                let h = under - wheel.min(under * 0.5);
+                let h = under - wheel.min(under * 0.5) - lowest;
                 let c = Vec3::Y * (under - h / 2.0);
                 push(Primitive::Cube, m * box_at(c, Vec3::new(width - 0.01, h, depth - 0.01)), CLOTH, Surface::Matte, 0.0);
             }
-            for i in 0..=nx {
-                for k in 0..=nz {
-                    let edge = i == 0 || i == nx || k == 0 || k == nz;
-                    if *skirt && !(*casters && edge && (i == 0 || i == nx) && (k == 0 || k == nz)) {
-                        continue; // a skirted deck shows only the casters at its corners
-                    }
-                    // Legs 4 cm in from the edges (max/min, not clamp: a tiny deck has min > max).
-                    let x = (-width / 2.0 + i as f32 * mw).max(-width / 2.0 + 0.04).min(width / 2.0 - 0.04);
-                    let z = (-depth / 2.0 + k as f32 * md).max(-depth / 2.0 + 0.04).min(depth / 2.0 - 0.04);
-                    if !*skirt {
-                        push(
-                            Primitive::Cylinder,
-                            m * rod(Vec3::new(x, wheel.min(under), z), Vec3::new(x, under, z), 0.05),
-                            STEEL,
-                            Surface::Metal,
-                            0.0,
-                        );
-                    }
-                    if *casters {
-                        let w = Mat4::from_translation(Vec3::new(x, 0.05, z))
-                            * Mat4::from_rotation_z(FRAC_PI_2)
-                            * Mat4::from_scale(Vec3::new(0.1, 0.04, 0.1));
-                        push(Primitive::Cylinder, m * w, BODY, Surface::Matte, 0.0);
-                    }
+            for (n, leg) in platform_legs(*width, *depth).enumerate() {
+                let (i, k) = (n as u32 / (nz + 1), n as u32 % (nz + 1));
+                if *skirt && !(*casters && (i == 0 || i == nx) && (k == 0 || k == nz)) {
+                    continue; // a skirted deck shows only the casters at its corners
+                }
+                let at = |y: f32| Vec3::new(leg.x, y, leg.y);
+                if !*skirt {
+                    push(Primitive::Cylinder, m * rod(at(wheel.min(under) + foot(n)), at(under), 0.05), STEEL, Surface::Metal, 0.0);
+                }
+                if *casters {
+                    let w = Mat4::from_translation(at(0.05 + foot(n)))
+                        * Mat4::from_rotation_z(FRAC_PI_2)
+                        * Mat4::from_scale(Vec3::new(0.1, 0.04, 0.1));
+                    push(Primitive::Cylinder, m * w, BODY, Surface::Matte, 0.0);
                 }
             }
         }
@@ -538,21 +598,15 @@ pub fn parts_at(scene: &Scene, obj: &SceneObject, m: Mat4, out: &mut Vec<Part>) 
         }
         ObjectKind::Table { width, depth, height } => {
             push(Primitive::Cube, m * box_at(Vec3::Y * (height - 0.02), Vec3::new(*width, 0.04, *depth)), DARK, Surface::Matte, 0.0);
-            for (sx, sz) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
-                let (x, z) = (sx * (width / 2.0 - 0.05), sz * (depth / 2.0 - 0.05));
-                push(
-                    Primitive::Cylinder,
-                    m * rod(Vec3::new(x, 0.0, z), Vec3::new(x, (height - 0.04).max(0.0), z), 0.04),
-                    STEEL,
-                    Surface::Metal,
-                    0.0,
-                );
+            for (i, c) in corners(*width, *depth, 0.05).into_iter().enumerate() {
+                let leg = rod(Vec3::new(c.x, foot(i), c.y), Vec3::new(c.x, (height - 0.04).max(0.0), c.y), 0.04);
+                push(Primitive::Cylinder, m * leg, STEEL, Surface::Metal, 0.0);
             }
         }
         ObjectKind::Tent { width, depth, height } => {
-            for (sx, sz) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
-                let (x, z) = (sx * width / 2.0, sz * depth / 2.0);
-                push(Primitive::Cylinder, m * rod(Vec3::new(x, 0.0, z), Vec3::new(x, *height, z), 0.06), ALU, Surface::Metal, 0.0);
+            for (i, c) in corners(*width, *depth, 0.0).into_iter().enumerate() {
+                let post = rod(Vec3::new(c.x, foot(i), c.y), Vec3::new(c.x, *height, c.y), 0.06);
+                push(Primitive::Cylinder, m * post, ALU, Surface::Metal, 0.0);
             }
             // Ridge along X: two roof planes, each from an eave up to the ridge.
             let rise = 0.25 * width.min(*depth);
@@ -759,7 +813,7 @@ pub fn select_in_rect(scene: &Scene, view_proj: Mat4, min: glam::Vec2, max: glam
 }
 
 /// Ray vs the unit box transformed by `m` (cylinders are approximated by their box).
-fn ray_unit_box(m: Mat4, origin: Vec3, dir: Vec3) -> Option<f32> {
+pub(crate) fn ray_unit_box(m: Mat4, origin: Vec3, dir: Vec3) -> Option<f32> {
     if m.determinant().abs() < 1e-12 {
         return None;
     }
@@ -807,7 +861,7 @@ mod tests {
         let crowd = SceneObject::new("Público", Transform::default(), ObjectKind::Audience { width: 4.0, depth: 2.0, spacing: 1.0 });
         let mut parts = Vec::new();
         parts_at(&Scene::default(), &crowd, Mat4::IDENTITY, &mut parts);
-        assert_eq!(parts.len(), 2 * 8, "4 × 2 people, body and head each");
+        assert_eq!(parts.len(), 4 * 8, "4 × 2 people: top, trousers, skin and hair each");
         for p in &parts {
             let c = p.matrix.w_axis.truncate();
             assert!(c.x.abs() < 2.0 && c.z.abs() < 1.0 && c.y > 0.0 && c.y < 2.0, "person outside its area: {c}");

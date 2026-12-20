@@ -17,6 +17,11 @@ use super::{DEPTH_FORMAT, HDR_FORMAT, gpu_timer::GpuTimer, mesh::MeshData};
 pub(crate) const PROXY_HIDDEN: &str = "splat:";
 pub(crate) const PROXY_SHOWN: &str = "splatx:";
 
+/// Whether a model mesh key names a piece of a capture's proxy (imported models have ids of their own).
+pub(crate) fn is_proxy(key: &str) -> bool {
+    key.starts_with(PROXY_HIDDEN) || key.starts_with(PROXY_SHOWN)
+}
+
 /// A still-moving camera sorts in the background; past this jump (metres) the old order would show.
 const SYNC_JUMP: f32 = 2.0;
 
@@ -315,7 +320,9 @@ impl Splats {
             let view = self.views.entry(o.id).or_insert_with(|| Self::view(device, &self.object_layout, splats, cloud));
             let model = worlds.get(&o.id).copied().unwrap_or(o.transform).matrix() * Mat4::from_scale(Vec3::splat(*scale));
             let local = model.inverse().transform_point3(eye);
-            view.sort(queue, local, SYNC_JUMP / scale, self.sync);
+            // The far eye of an orthographic view swings tens of metres with a degree of orbit.
+            let jump = if camera.ortho_height.is_some() { 250.0 } else { SYNC_JUMP };
+            view.sort(queue, local, jump / scale, self.sync);
             self.pending |= view.eye != Some(local);
             let mut u = ObjectUniform {
                 model: model.to_cols_array_2d(),

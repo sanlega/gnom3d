@@ -466,7 +466,7 @@ fn path(o0: vec3<f32>, d0: vec3<f32>, rng: ptr<function, u32>, first: ptr<functi
         // Lenses and lit LED faces are seen directly; as light sources they are the spot lights and
         // the screen emitters sampled below.
         if depth == 0u {
-            add += s.emit + s.albedo * bitcast<f32>(pt.size.w);
+            add += s.emit + select(s.albedo * bitcast<f32>(pt.size.w), vec3<f32>(0.0), s.kind == 2u);
         }
         if s.kind == 2u {
             rad += thr * add;

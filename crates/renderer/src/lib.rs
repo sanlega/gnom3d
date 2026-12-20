@@ -2009,10 +2009,11 @@ impl Renderer {
         let Some(cloud) = scene.splats.get(asset) else { return Vec::new() };
         // The cuts are in metres, the mesh in capture units: both make a distinct mesh.
         let words = cuts.iter().flat_map(|c| [c.min.to_array(), c.max.to_array(), [c.keep_inside as u32 as f32, *scale, 0.0]]).flatten();
-        let base = format!("{asset}:{:x}", words.fold(0xcbf29ce484222325, |h, w| mix(h, w.to_bits())));
+        let base = format!("{asset}:{:x}", words.fold(0xcbf29ce484222325 ^ cloud.hash, |h, w| mix(h, w.to_bits())));
         self.splat_chunks.entry(base.clone()).or_insert_with(|| splat::proxy_chunks(cloud, *scale, cuts));
         let model = world * Mat4::from_scale(Vec3::splat(*scale));
-        let prefix = if *show_proxy { splat::PROXY_SHOWN } else { splat::PROXY_HIDDEN };
+        // A capture too big for this GPU is seen through its proxy.
+        let prefix = if *show_proxy || cloud.splats.len() > self.max_splats() { splat::PROXY_SHOWN } else { splat::PROXY_HIDDEN };
         let mut out = Vec::new();
         for (i, (m, color)) in self.splat_chunks[&base].iter().enumerate() {
             let key = format!("{prefix}{base}:{i}");
@@ -2169,7 +2170,7 @@ impl Renderer {
         let worlds = scene.world_transforms();
         self.build_stamp += 1;
         let stamp = self.build_stamp;
-        self.model_meshes.retain(|k, _| k.starts_with("family:") || k.starts_with("splat") || scene.assets.contains_key(k));
+        self.model_meshes.retain(|k, _| k.starts_with("family:") || splat::is_proxy(k) || scene.assets.contains_key(k));
         let hide_floor = scene
             .objects
             .iter()
@@ -2313,8 +2314,8 @@ impl Renderer {
         if !self.splat_chunks.is_empty() && (relayout || order != self.layout) {
             // Proxies of removed captures and of cuts since changed.
             let live: std::collections::HashSet<&str> =
-                self.obj_cache.values().flat_map(|c| &c.models).map(|m| m.0.as_str()).filter(|k| k.starts_with("splat")).collect();
-            self.model_meshes.retain(|k, _| !k.starts_with("splat") || live.contains(k.as_str()));
+                self.obj_cache.values().flat_map(|c| &c.models).map(|m| m.0.as_str()).filter(|k| splat::is_proxy(k)).collect();
+            self.model_meshes.retain(|k, _| !splat::is_proxy(k) || live.contains(k.as_str()));
             self.splat_chunks.retain(|base, _| live.iter().any(|k| k.contains(base.as_str())));
         }
         self.instances_dirty |= relayout || order != self.layout || !dirty.is_empty();
@@ -2456,6 +2457,7 @@ impl Renderer {
             // No shadow maps or TAA here: nothing for a caller to wait on.
             self.stale_shadows = false;
             self.taa.active = false;
+            self.splats.prepare(&self.device, &self.queue, scene, camera, (w, h), false);
             let mut stats = self.render_path_traced(scene, camera, opts, (w, h));
             stats.cpu_ms = t0.elapsed().as_secs_f32() * 1000.0;
             return stats;
