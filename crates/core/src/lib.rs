@@ -17,6 +17,7 @@ pub mod motion;
 pub mod photometry;
 pub mod project;
 pub mod scene;
+pub mod splat;
 pub mod templates;
 
 pub use command::{Command, CommandError, Document, Outcome};

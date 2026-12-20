@@ -152,7 +152,7 @@ fn append(g: &gltf::Gltf, prim: &gltf::Primitive, world: Mat4, m: &mut ModelMesh
 }
 
 /// Area-weighted vertex normals for meshes that ship without them.
-fn face_normals(pos: &[[f32; 3]], idx: &[u32]) -> Vec<[f32; 3]> {
+pub(crate) fn face_normals(pos: &[[f32; 3]], idx: &[u32]) -> Vec<[f32; 3]> {
     let mut n = vec![Vec3::ZERO; pos.len()];
     for t in idx.chunks(3) {
         let p = |i: u32| Vec3::from(pos[i as usize]);

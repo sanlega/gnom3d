@@ -10,4 +10,8 @@ glam = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 image = { workspace = true }
+bytemuck = { workspace = true }
+# Compressed splat captures: .spz is gzip up to version 3 and zstd from 4 on.
+flate2 = { workspace = true }
+ruzstd = { workspace = true }
 gltf = { version = "1.4", default-features = false, features = ["utils", "names"] }

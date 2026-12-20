@@ -148,6 +148,34 @@ fn rollback_and_safety_rules() {
 }
 
 #[test]
+fn splat_captures() {
+    let root = temp_root("splat");
+    let room = gnom3d_core::splat::sample_room(glam::Vec3::new(6.0, 3.0, 4.0), 0.1, 1.0);
+    std::fs::write(root.join("room.splat"), room).unwrap();
+    std::fs::write(root.join("bad.spz"), b"not a capture").unwrap();
+    let mut s = server(root.clone(), false);
+    let m = ok(&mut s, "scene_import_splat", json!({ "path": "room.splat", "name": "Sala" }));
+    let id = m["affected"][0].clone();
+    ok(&mut s, "scene_calibrate_splat", json!({ "id": id, "a": [-3, 0, 0], "b": [3, 0, 0], "metres": 12 }));
+    let o = ok(&mut s, "scene_get_object", json!({ "id": id }));
+    assert!((o["kind"]["scale"].as_f64().unwrap() - 2.0).abs() < 1e-4, "{o}");
+    for (tool, args) in [
+        ("scene_import_splat", json!({ "path": "bad.spz" })),
+        ("scene_import_splat", json!({ "path": "../room.splat" })),
+        ("scene_import_splat", json!({ "path": "room.glb" })),
+        ("scene_import_splat", json!({ "path": "room.splat", "scale": -1 })),
+        ("scene_calibrate_splat", json!({ "id": id, "a": [0, 0, 0], "b": [0, 0, 0], "metres": 1 })),
+    ] {
+        assert_eq!(call(&mut s, tool, args.clone())["isError"], true, "{tool} {args}");
+    }
+    ok(&mut s, "project_save", json!({ "path": "show.g3d" }));
+    assert!(ok(&mut s, "project_open", json!({ "path": "show.g3d" }))["missing_captures"].is_null());
+    std::fs::remove_dir_all(root.join("splats")).unwrap();
+    assert_eq!(ok(&mut s, "project_open", json!({ "path": "show.g3d" }))["missing_captures"].as_array().unwrap().len(), 1);
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
 fn models_and_cameras() {
     let root = temp_root("model");
     std::fs::write(root.join("tri.glb"), gnom3d_core::model::sample_triangle_glb()).unwrap();

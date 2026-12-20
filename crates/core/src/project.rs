@@ -26,6 +26,7 @@ impl ProjectFile {
 /// Writes to a temporary file and renames it over the target, keeping the previous version as
 /// `<file>.bak`, so a crash during save never destroys the last good copy.
 pub fn save(path: &Path, project: &ProjectFile) -> Result<(), String> {
+    crate::splat::save_all(path, &project.scene)?;
     let json = serde_json::to_vec_pretty(project).map_err(|e| e.to_string())?;
     let tmp = path.with_extension("g3d.tmp");
     std::fs::write(&tmp, json).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
@@ -46,6 +47,7 @@ pub fn load(path: &Path) -> Result<ProjectFile, String> {
     }
     // Migrations from older versions go here, one step per version.
     p.scene.validate_hierarchy().map_err(|e| format!("{}: invalid hierarchy: {e}", path.display()))?;
+    crate::splat::load_all(path, &mut p.scene);
     for t in &mut p.scene.fixture_types {
         crate::fixtures::migrate(t);
     }

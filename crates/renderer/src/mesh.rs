@@ -2,10 +2,13 @@
 
 use wgpu::util::DeviceExt;
 
+#[derive(Default)]
 pub struct MeshData {
     /// Interleaved position (xyz) + normal (xyz).
     pub vertices: Vec<[f32; 6]>,
     pub indices: Vec<u32>,
+    /// Per triangle, a factor on the colour of the instance (path tracer only); empty for none.
+    pub colors: Vec<[f32; 3]>,
 }
 
 pub struct GpuMesh {
@@ -45,12 +48,12 @@ fn bounds(m: &MeshData) -> glam::Vec4 {
 
 pub fn from_model(m: &gnom3d_core::model::ModelMesh) -> MeshData {
     let vertices = m.positions.iter().zip(&m.normals).map(|(p, n)| [p[0], p[1], p[2], n[0], n[1], n[2]]).collect();
-    MeshData { vertices, indices: m.indices.clone() }
+    MeshData { vertices, indices: m.indices.clone(), ..Default::default() }
 }
 
 /// Cube spanning [-0.5, 0.5]³ with flat per-face normals, counter-clockwise front faces.
 pub fn cube() -> MeshData {
-    let mut m = MeshData { vertices: Vec::new(), indices: Vec::new() };
+    let mut m = MeshData::default();
     for axis in 0..3 {
         for sign in [-1.0f32, 1.0] {
             let mut n = [0.0; 3];
@@ -77,7 +80,7 @@ pub fn cube() -> MeshData {
 
 /// Capped cylinder, radius 0.5, height 1 along Y, centred on the origin.
 pub fn cylinder(segments: u32) -> MeshData {
-    let mut m = MeshData { vertices: Vec::new(), indices: Vec::new() };
+    let mut m = MeshData::default();
     let ring = |i: u32| {
         let a = i as f32 / segments as f32 * std::f32::consts::TAU;
         (a.cos(), a.sin())

@@ -30,6 +30,7 @@ USAGE:
   gnom3d-cli export-mvr <file.g3d> <out.mvr>
   gnom3d-cli export-gdtf <type-id> <out.gdtf> [--project file.g3d]
   gnom3d-cli import-mvr <file.g3d> <in.mvr>
+  gnom3d-cli import-splat <file.g3d> <capture.ply|.splat|.spz> [--scale METRES_PER_UNIT] [--at x,y,z]
 
 Quality: ultra_low | low | medium | high | ultra";
 
@@ -158,6 +159,23 @@ fn run(args: &[String]) -> Result<(), String> {
             for w in warnings {
                 println!("  {w}");
             }
+            Ok(())
+        }
+        Some("import-splat") => {
+            let path = Path::new(positional(args, 1)?);
+            let p = project::load(path)?;
+            let file = Path::new(positional(args, 2)?);
+            let at = flag(args, "--at").map_or(Ok(Vec3::ZERO), vec3)?;
+            let start = Instant::now();
+            let cloud = gnom3d_core::splat::load_file(file)?;
+            let (splats, triangles) = (cloud.splats.len(), cloud.proxy.indices.len() / 3);
+            let name = file.file_stem().map_or("Recinto".into(), |s| s.to_string_lossy().into_owned());
+            let commands =
+                gnom3d_core::splat::import_commands(&p.scene, &name, cloud, gnom3d_core::Transform::at(at), num(args, "--scale", 1.0)?);
+            let mut doc = gnom3d_core::Document::new(p.scene);
+            doc.execute(gnom3d_core::Command::Batch { commands }).map_err(|e| e.to_string())?;
+            project::save(path, &ProjectFile::new(p.name, doc.scene))?;
+            println!("imported {splats} splats, proxy of {triangles} triangles, in {:.1} s", start.elapsed().as_secs_f32());
             Ok(())
         }
         Some("info") => {

@@ -407,6 +407,30 @@ const TOOLS: &[Tool] = &[
         },
     },
     Tool {
+        name: "scene_import_splat",
+        description: "Import a gaussian splat capture of a real venue (.ply, .splat or .spz, inside the allowed root) as a locked object. It is levelled with its floor at y = 0, and a proxy mesh that casts shadows and stops beams is built. Captures rarely come in metres: then use scene_calibrate_splat. scale = metres per capture unit. Takes seconds for millions of splats.",
+        read_only: false,
+        destructive: false,
+        schema: || {
+            obj(
+                json!({ "path": {"type": "string"}, "name": {"type": "string"}, "position": vec3(), "rotation_deg": vec3(), "scale": {"type": "number", "exclusiveMinimum": 0} }),
+                &["path"],
+            )
+        },
+    },
+    Tool {
+        name: "scene_calibrate_splat",
+        description: "Rescale a splat capture so that world points a and b, on two features of it whose real distance is known, are 'metres' apart.",
+        read_only: false,
+        destructive: false,
+        schema: || {
+            obj(
+                json!({ "id": {"type": "integer"}, "a": vec3(), "b": vec3(), "metres": {"type": "number", "exclusiveMinimum": 0} }),
+                &["id", "a", "b", "metres"],
+            )
+        },
+    },
+    Tool {
         name: "scene_arrange",
         description: "Align (to the first id's coordinate) or distribute evenly (between the outermost, needs 3+) objects on one axis. Locked objects are skipped. One undo step.",
         read_only: false,
@@ -575,7 +599,12 @@ fn run(s: &mut Server, name: &str, a: &Value) -> ToolResult {
             s.session = Session::open(&path)?;
             s.session_changes += 1;
             s.transaction = None;
-            Ok(json!({ "status": "ok", "name": s.session.name, "objects": s.session.doc.scene.objects.len() }))
+            let missing = gnom3d_core::splat::missing(&s.session.doc.scene);
+            let mut out = json!({ "status": "ok", "name": s.session.name, "objects": s.session.doc.scene.objects.len() });
+            if !missing.is_empty() {
+                out["missing_captures"] = json!(missing);
+            }
+            Ok(out)
         }
         "project_save" => {
             let path = match opt::<String>(a, "path")? {
@@ -1074,6 +1103,30 @@ fn run(s: &mut Server, name: &str, a: &Value) -> ToolResult {
                 Transform { position: opt(a, "position")?.unwrap_or_default(), rotation_deg: opt(a, "rotation_deg")?.unwrap_or_default() };
             let color = opt(a, "color")?.unwrap_or([0.7, 0.7, 0.72]);
             let commands = gnom3d_core::model::import_commands(&s.session.doc.scene, &name, &bytes, t, color)?;
+            exec(s, Command::Batch { commands })
+        }
+        "scene_import_splat" => {
+            let p = req::<String>(a, "path")?;
+            let ext = ["ply", "splat", "spz"].into_iter().find(|e| p.to_ascii_lowercase().ends_with(&format!(".{e}")));
+            let path = s.resolve(&p, ext.ok_or("path must end in .ply, .splat or .spz")?)?;
+            let name = match opt::<String>(a, "name")? {
+                Some(n) => n,
+                None => path.file_stem().map(|f| f.to_string_lossy().into_owned()).unwrap_or_else(|| "venue".into()),
+            };
+            let t =
+                Transform { position: opt(a, "position")?.unwrap_or_default(), rotation_deg: opt(a, "rotation_deg")?.unwrap_or_default() };
+            let cloud = gnom3d_core::splat::load_file(&path)?;
+            let (splats, size) = (cloud.splats.len(), cloud.max - cloud.min);
+            let scale = opt(a, "scale")?.unwrap_or(1.0);
+            let commands = gnom3d_core::splat::import_commands(&s.session.doc.scene, &name, cloud, t, scale);
+            let mut out = exec(s, Command::Batch { commands })?;
+            out["splats"] = json!(splats);
+            out["size_m"] = json!(size * scale);
+            Ok(out)
+        }
+        "scene_calibrate_splat" => {
+            let commands =
+                gnom3d_core::splat::calibrate_commands(&s.session.doc.scene, req(a, "id")?, req(a, "a")?, req(a, "b")?, req(a, "metres")?)?;
             exec(s, Command::Batch { commands })
         }
         "scene_arrange" => {

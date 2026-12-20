@@ -14,6 +14,9 @@
 //! Realistic mode also runs screen-space AO, one-bounce GI and reflections (`screen_space`) between
 //! the forward pass and the haze.
 //!
+//! Venue captures (`splat`) are blended into a layer of their own, lit per pixel like the rest and
+//! laid over the scene before the haze; their proxy meshes cast the shadows.
+//!
 //! The same code path serves the desktop viewport (shared egui device), headless captures for
 //! MCP/CLI and the benchmarks.
 
@@ -32,6 +35,7 @@ pub mod gpu_timer;
 mod mesh;
 mod pathtrace;
 mod screen_space;
+mod splat;
 mod tiles;
 
 pub use wgpu;
@@ -336,6 +340,8 @@ pub struct FrameStats {
     /// (the rest were reused from an earlier frame).
     pub shadow_maps: u32,
     pub shadow_redrawn: u32,
+    /// Splats of venue captures sent to the GPU.
+    pub splats: u64,
 }
 
 #[repr(C)]
@@ -728,6 +734,13 @@ pub struct Renderer {
     /// Imported models: instance range per asset (after cubes and cylinders) and GPU mesh cache.
     model_batches: Vec<(String, std::ops::Range<u32>)>,
     model_meshes: std::collections::HashMap<String, mesh::GpuMesh>,
+    splats: splat::Splats,
+    /// Proxy pieces of the captures in use and their colours, by `splat:<asset>:<cuts>`.
+    splat_chunks: std::collections::HashMap<String, Vec<(mesh::MeshData, Vec3)>>,
+    /// A capture brings its own ground: the built-in floor (instance 0) is left out.
+    hide_floor: bool,
+    /// Light of the captured venue (lux), already part of the ambient light of the frame.
+    house_lux: f32,
     lights: Vec<GpuLight>,
     /// Rows of the LED screens that light the scene (see `Globals::screens`).
     screen_lights: Vec<[f32; 4]>,
@@ -764,6 +777,10 @@ pub fn device_wishes(adapter: &wgpu::Adapter) -> (wgpu::Features, wgpu::Limits, 
     }
     let max_tex = adapter.limits().max_texture_dimension_2d.min(8192);
     let mut limits = wgpu::Limits { max_texture_dimension_2d: max_tex, ..wgpu::Limits::default() };
+    // Room for venue captures (32 bytes a splat) where the GPU has it.
+    let has = adapter.limits();
+    limits.max_buffer_size = limits.max_buffer_size.max(has.max_buffer_size.min(1 << 30));
+    limits.max_storage_buffer_binding_size = limits.max_storage_buffer_binding_size.max(has.max_storage_buffer_binding_size.min(1 << 30));
     let mut experimental = wgpu::ExperimentalFeatures::disabled();
     if features.contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY) {
         limits = limits.using_acceleration_structure_values(adapter.limits());
@@ -1364,6 +1381,7 @@ impl Renderer {
         let gpu_timer = gpu_timer::GpuTimer::new(&device, &queue);
         let ss = screen_space::ScreenSpace::new(&device, &group0_layout, &scene_sm, &scene_layout, &vertex_layouts);
 
+        let splats = splat::Splats::new(&device, &group0_layout);
         Self {
             lux_pipeline,
             clay_pipeline,
@@ -1439,6 +1457,10 @@ impl Renderer {
             proxy_range: 0..0,
             model_batches: Vec::new(),
             model_meshes: Default::default(),
+            splats,
+            splat_chunks: Default::default(),
+            hide_floor: false,
+            house_lux: 0.0,
             lights: Vec::new(),
             screen_lights: Vec::new(),
             beam_lights: 0,
@@ -1599,15 +1621,16 @@ impl Renderer {
 
     /// `(mesh, instance range)` draws of the instances inside the `vp` frustum. Hidden gaps of up to
     /// `CULL_GAP` instances stay in a range: a draw call costs more than a few instances.
-    fn visible_draws(&self, vp: &Mat4, builtin_end: u32) -> Vec<(&mesh::GpuMesh, std::ops::Range<u32>)> {
+    fn visible_draws(&self, vp: &Mat4, builtin_end: u32, proxies: bool) -> Vec<(&mesh::GpuMesh, std::ops::Range<u32>)> {
         let (r0, r1, r2, r3) = (vp.row(0), vp.row(1), vp.row(2), vp.row(3));
         let planes = [r3 + r0, r3 - r0, r3 + r1, r3 - r1, r2, r3 - r2].map(|p| p / p.truncate().length().max(1e-12));
         let mut out = Vec::new();
-        let batches = self
-            .meshes
-            .iter()
-            .zip([0..self.cube_count, self.cube_count..builtin_end])
-            .chain(self.model_batches.iter().map(|(a, r)| (&self.model_meshes[a], r.clone())));
+        let batches = self.meshes.iter().zip([self.hide_floor as u32..self.cube_count, self.cube_count..builtin_end]).chain(
+            self.model_batches
+                .iter()
+                .filter(|(a, _)| proxies || !a.starts_with(splat::PROXY_HIDDEN))
+                .map(|(a, r)| (&self.model_meshes[a], r.clone())),
+        );
         for (m, range) in batches {
             let mut run: Option<std::ops::Range<u32>> = None;
             for k in range {
@@ -1974,6 +1997,33 @@ impl Renderer {
         (out, n as u32)
     }
 
+    /// The proxy piece a `splat:<asset>:<cuts>:<piece>` model key names.
+    fn splat_chunk(&self, key: &str) -> Option<&(mesh::MeshData, Vec3)> {
+        let (base, i) = key.strip_prefix(splat::PROXY_SHOWN).or_else(|| key.strip_prefix(splat::PROXY_HIDDEN))?.rsplit_once(':')?;
+        self.splat_chunks.get(base)?.get(i.parse::<usize>().ok()?)
+    }
+
+    /// The instances of a capture's proxy pieces, built on first use.
+    fn proxy_models(&mut self, scene: &Scene, o: &SceneObject, world: Mat4) -> Vec<(String, Instance, glam::Vec4)> {
+        let gnom3d_core::ObjectKind::Splat { asset, scale, gain, show_proxy, cuts, .. } = &o.kind else { return Vec::new() };
+        let Some(cloud) = scene.splats.get(asset) else { return Vec::new() };
+        // The cuts are in metres, the mesh in capture units: both make a distinct mesh.
+        let words = cuts.iter().flat_map(|c| [c.min.to_array(), c.max.to_array(), [c.keep_inside as u32 as f32, *scale, 0.0]]).flatten();
+        let base = format!("{asset}:{:x}", words.fold(0xcbf29ce484222325, |h, w| mix(h, w.to_bits())));
+        self.splat_chunks.entry(base.clone()).or_insert_with(|| splat::proxy_chunks(cloud, *scale, cuts));
+        let model = world * Mat4::from_scale(Vec3::splat(*scale));
+        let prefix = if *show_proxy { splat::PROXY_SHOWN } else { splat::PROXY_HIDDEN };
+        let mut out = Vec::new();
+        for (i, (m, color)) in self.splat_chunks[&base].iter().enumerate() {
+            let key = format!("{prefix}{base}:{i}");
+            let part = Part { primitive: Primitive::Model, matrix: model, color: *color * *gain, surface: Surface::Matte, emission: 0.0 };
+            let inst = make_instance(&part, 0.0, false);
+            let gpu = self.model_meshes.entry(key.clone()).or_insert_with(|| mesh::GpuMesh::new(&self.device, m));
+            out.push((key, inst, world_sphere(&inst, gpu.bounds)));
+        }
+        out
+    }
+
     /// The GPU mesh of an imported asset or `family:<n>` model, created on first use.
     fn model_mesh(&mut self, scene: &Scene, key: &str) -> &mesh::GpuMesh {
         if !self.model_meshes.contains_key(key) {
@@ -2098,6 +2148,7 @@ impl Renderer {
             }
         }
         self.parts = parts;
+        e.models.extend(self.proxy_models(scene, o, world));
         e
     }
 
@@ -2118,7 +2169,12 @@ impl Renderer {
         let worlds = scene.world_transforms();
         self.build_stamp += 1;
         let stamp = self.build_stamp;
-        self.model_meshes.retain(|k, _| k.starts_with("family:") || scene.assets.contains_key(k));
+        self.model_meshes.retain(|k, _| k.starts_with("family:") || k.starts_with("splat") || scene.assets.contains_key(k));
+        let hide_floor = scene
+            .objects
+            .iter()
+            .any(|o| o.visible && matches!(&o.kind, gnom3d_core::ObjectKind::Splat { asset, .. } if scene.splats.contains_key(asset)));
+        self.instances_dirty |= std::mem::replace(&mut self.hide_floor, hide_floor) != hide_floor;
         // Objects whose instances were rebuilt; `relayout` if any of them changed size.
         let mut dirty: Vec<ObjectId> = Vec::new();
         let mut order: Vec<ObjectId> = Vec::new();
@@ -2237,6 +2293,7 @@ impl Renderer {
             let cacheable = !matches!(o.kind, gnom3d_core::ObjectKind::LedScreen { .. });
             let asset = match &o.kind {
                 gnom3d_core::ObjectKind::Model { asset, .. } => scene.assets.get(asset).map_or(0, |a| std::sync::Arc::as_ptr(a) as usize),
+                gnom3d_core::ObjectKind::Splat { asset, .. } => scene.splats.get(asset).map_or(0, |a| std::sync::Arc::as_ptr(a) as usize),
                 _ => 0,
             };
             let hit = cacheable
@@ -2253,6 +2310,13 @@ impl Renderer {
             }
         }
         self.obj_cache.retain(|_, c| c.stamp == stamp);
+        if !self.splat_chunks.is_empty() && (relayout || order != self.layout) {
+            // Proxies of removed captures and of cuts since changed.
+            let live: std::collections::HashSet<&str> =
+                self.obj_cache.values().flat_map(|c| &c.models).map(|m| m.0.as_str()).filter(|k| k.starts_with("splat")).collect();
+            self.model_meshes.retain(|k, _| !k.starts_with("splat") || live.contains(k.as_str()));
+            self.splat_chunks.retain(|base, _| live.iter().any(|k| k.contains(base.as_str())));
+        }
         self.instances_dirty |= relayout || order != self.layout || !dirty.is_empty();
         if relayout || order != self.layout {
             self.layout_instances(order);
@@ -2375,6 +2439,13 @@ impl Renderer {
     /// Render `scene` into the internal output texture and submit the GPU work.
     pub fn render(&mut self, scene: &Scene, camera: &Camera, opts: &RenderOptions) -> FrameStats {
         let t0 = Instant::now();
+        // The house light of a captured venue fills everything in it, not only its splats.
+        let house = scene.objects.iter().filter(|o| o.visible).filter_map(|o| match &o.kind {
+            gnom3d_core::ObjectKind::Splat { asset, light_lux, .. } if scene.splats.contains_key(asset) => Some(*light_lux),
+            _ => None,
+        });
+        self.house_lux = house.fold(0.0, f32::max);
+        let opts = &RenderOptions { ambient_lux: opts.ambient_lux + self.house_lux, ..opts.clone() };
         let scale = opts.quality.render_scale();
         let max = self.device.limits().max_texture_dimension_2d;
         let w = ((opts.width.max(1) as f32 * scale).round() as u32).clamp(1, max);
@@ -2390,6 +2461,9 @@ impl Renderer {
             return stats;
         }
         self.release_path_buffers();
+        // The rest of the modes look at surfaces, and draw the proxies.
+        let draw_splats = matches!(opts.mode, RenderMode::Work | RenderMode::Realistic);
+        self.splats.prepare(&self.device, &self.queue, scene, camera, (w, h), draw_splats);
         // Lux, clay, wireframe and beams-only views measure or isolate direct light: no indirect terms.
         let on = opts.mode == RenderMode::Realistic && opts.quality.screen_space();
         let fx = screen_space::Effects { ao: on && opts.ssao, gi: on && opts.ssgi, ssr: on && opts.ssr };
@@ -2593,7 +2667,7 @@ impl Renderer {
         fn casters(r: &Renderer, builtin_end: u32) -> Vec<(&mesh::GpuMesh, std::ops::Range<u32>)> {
             r.meshes
                 .iter()
-                .zip([0..r.cube_count, r.cube_count..builtin_end])
+                .zip([r.hide_floor as u32..r.cube_count, r.cube_count..builtin_end])
                 .chain(r.model_batches.iter().filter(|(a, _)| !a.starts_with("family:")).map(|(a, r2)| (&r.model_meshes[a], r2.clone())))
                 .chain(std::iter::once((&r.meshes[0], r.proxy_range.clone())))
                 .filter(|(_, r)| !r.is_empty())
@@ -2626,7 +2700,7 @@ impl Renderer {
         // The camera only draws instances whose bounding sphere touches its frustum; the instance
         // buffer stays whole because shadow casters outside the view still shadow it.
         self.stale_shadows = stale_shadows;
-        let draws = self.visible_draws(&vp, builtin_end);
+        let draws = self.visible_draws(&vp, builtin_end, !draw_splats);
         let shadow_group = self.shadow_group();
         let casters = casters(self, builtin_end);
         let timer = self.gpu_timer.as_ref();
@@ -2770,20 +2844,39 @@ impl Renderer {
                     }
                 }
             }
-            if work && self.beam_lights > 0 {
-                let m = &self.meshes[1];
-                pass.set_pipeline(&self.beam_cone_pipeline);
-                pass.set_bind_group(0, &self.group0, &[]);
-                pass.set_vertex_buffer(0, m.vertices.slice(..));
-                pass.set_index_buffer(m.indices.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..m.index_count, 0, 0..self.beam_lights);
-                stats.triangles += (m.index_count / 3) as u64 * self.beam_lights as u64;
-                stats.draw_calls += 1;
+            if work && self.beam_lights > 0 && !self.splats.active() {
+                self.draw_cones(&mut pass, &mut stats);
             }
         }
         if fx.any() {
             self.ss.encode(&mut enc, &self.group0, &targets.hdr_view, timer);
             written[screen_space::TIMER_STAGE] = true;
+        }
+        if self.splats.active() {
+            stats.splats = self.splats.encode(&mut enc, &self.group0, &targets.hdr_view, &targets.depth_view, work, timer);
+            written[7] = true;
+            stats.draw_calls += 3;
+            if work && self.beam_lights > 0 {
+                // The cones are see-through: they go over the capture.
+                let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("beam cones"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &targets.hdr_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &targets.depth_view,
+                        depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                self.draw_cones(&mut pass, &mut stats);
+            }
         }
         if haze_on && (room_density > 0.0 || haze_count > 0) && self.beam_lights > 0 {
             written[2] = true;
@@ -2946,11 +3039,34 @@ impl Renderer {
         stats
     }
 
+    /// Work-mode beams, one cone per show light.
+    fn draw_cones(&self, pass: &mut wgpu::RenderPass, stats: &mut FrameStats) {
+        let m = &self.meshes[1];
+        pass.set_pipeline(&self.beam_cone_pipeline);
+        pass.set_bind_group(0, &self.group0, &[]);
+        pass.set_vertex_buffer(0, m.vertices.slice(..));
+        pass.set_index_buffer(m.indices.slice(..), wgpu::IndexFormat::Uint32);
+        pass.draw_indexed(0..m.index_count, 0, 0..self.beam_lights);
+        stats.triangles += (m.index_count / 3) as u64 * self.beam_lights as u64;
+        stats.draw_calls += 1;
+    }
+
     /// True while the last frame still changes noticeably if drawn again with the same view, as the
     /// TAA history converges: a caller that only redraws on change should keep drawing.
-    /// Also true while a deferred shadow map is older than its light's current aim or zoom.
+    /// Also true while a venue capture waits for its new draw order, and while a deferred shadow map is older than its light's current aim or zoom.
     pub fn taa_converging(&self) -> bool {
-        (self.taa.active && self.taa.settle < TAA_SETTLE_FRAMES) || self.stale_shadows
+        (self.taa.active && self.taa.settle < TAA_SETTLE_FRAMES) || self.stale_shadows || self.splats.pending
+    }
+
+    /// A venue capture is still being sorted for the current camera: draw again soon.
+    pub fn sorting(&self) -> bool {
+        self.splats.pending
+    }
+
+    /// Largest capture this GPU can draw, in splats.
+    pub fn max_splats(&self) -> usize {
+        let l = self.device.limits();
+        (l.max_buffer_size.min(l.max_storage_buffer_binding_size) / 32) as usize
     }
 
     /// GPU milliseconds per pass of the last frame (`gpu_timer::STAGES`), when the device can time
@@ -2966,6 +3082,7 @@ impl Renderer {
 
     /// Render and read the frame back as an RGBA8 (sRGB) image of the internal resolution.
     pub fn capture(&mut self, scene: &Scene, camera: &Camera, opts: &RenderOptions) -> Result<(image::RgbaImage, FrameStats), String> {
+        self.splats.sync = true;
         // A still has no previous frame: restart the history and let TAA accumulate jitters,
         // and meter its exposure from scratch.
         self.taa.exposure_valid = false;
@@ -2978,6 +3095,7 @@ impl Renderer {
             }
         }
         let stats = self.render(scene, camera, &RenderOptions { frame: opts.frame.wrapping_add(TAA_STILL_FRAMES - 1), ..opts.clone() });
+        self.splats.sync = false;
         Ok((self.read_output()?, stats))
     }
 
@@ -3789,7 +3907,7 @@ mod tests {
         }
         r.build(&doc.scene, &RenderOptions::default());
         let drawn = |r: &Renderer, cam: Camera| {
-            let draws = r.visible_draws(&cam.view_proj(1.0), r.proxy_range.start);
+            let draws = r.visible_draws(&cam.view_proj(1.0), r.proxy_range.start, true);
             draws.iter().map(|(_, range)| range.len()).sum::<usize>()
         };
         let looking =

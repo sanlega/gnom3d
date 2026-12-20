@@ -375,6 +375,8 @@ pub fn parts_at(scene: &Scene, obj: &SceneObject, m: Mat4, out: &mut Vec<Part>) 
                 push(Primitive::Model, m * box_at((a.min + a.max) / 2.0, size), Vec3::from(*color), Surface::Matte, 0.0);
             }
         }
+        // Drawn by the renderer's splat pass; picked by `splat::pick`.
+        ObjectKind::Splat { .. } => {}
         // Drawn by the renderer's volume pass, not as surfaces.
         ObjectKind::HazeVolume { .. } => {}
         ObjectKind::HazeMachine { .. } => {

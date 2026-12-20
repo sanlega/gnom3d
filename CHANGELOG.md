@@ -2,6 +2,12 @@
 
 ## Sin publicar
 
+- Recintos reales como gaussian splats (`.ply`, `.splat`, `.spz`): al importar se nivela el suelo y se
+  crea la malla proxy que da sombras y corta los haces. Los focos y pantallas iluminan la captura;
+  «Luz del recinto» fija cuánta luz de sala hay. Escala por dos puntos y su distancia real, giros
+  de 90°, hasta 8 zonas de recorte y medición sobre la propia captura. Las capturas se guardan en
+  `splats/` junto al proyecto. CLI `import-splat`, MCP `scene_import_splat` y `scene_calibrate_splat`.
+  Con 308 luces a 1080p (RTX 4080 SUPER): 1,7 M splats, 6,7 ms de GPU; 6,9 M, 19,7 ms.
 - Fotorrealista profesional: trazado de rayos por hardware (ray query de wgpu sobre Vulkan, BLAS por
   malla cacheada y TLAS por cambio de geometría; `GNOM3D_SOFTWARE_RT=1` vuelve al BVH por software).
   Muestreo de luces por RIS sobre todos los focos y de haces por RIS con dos sombras: de 7 a ~65

@@ -435,6 +435,7 @@ pub fn drawing_svg(info: &DocInfo, scene: &Scene, view: PlotView) -> String {
         ObjectKind::Block { .. }
         | ObjectKind::Steps { .. }
         | ObjectKind::Model { .. }
+        | ObjectKind::Splat { .. }
         | ObjectKind::Column { .. }
         | ObjectKind::Ramp { .. }
         | ObjectKind::Tent { .. } => 0,

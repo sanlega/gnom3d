@@ -78,6 +78,17 @@ pub enum Command {
     RemoveAsset {
         id: String,
     },
+    /// Add a venue capture under `id` (see `splat::import_commands`). Its data only travels inside
+    /// the program: one read from JSON is empty and refused.
+    AddSplat {
+        id: String,
+        #[serde(skip)]
+        cloud: Arc<crate::splat::SplatCloud>,
+    },
+    /// Remove a capture that no object shows.
+    RemoveSplat {
+        id: String,
+    },
     /// Add, replace or (with `None`) remove a fixture type embedded in the show (GDTF imports).
     SetFixtureType {
         id: String,
@@ -283,6 +294,26 @@ fn validate_kind(scene: &Scene, kind: &mut ObjectKind) -> Result<Vec<String>, Co
         ObjectKind::Model { asset, .. } => {
             if !scene.assets.contains_key(asset) {
                 return err(format!("model asset '{asset}' does not exist"));
+            }
+        }
+        ObjectKind::Splat { asset, scale, light_lux, gain, cuts, .. } => {
+            if !crate::splat::valid_id(asset) {
+                return err(format!("invalid capture id '{asset}'"));
+            }
+            if !scene.splats.contains_key(asset) {
+                warnings.push(format!("the capture '{asset}' is not loaded: its file is missing"));
+            }
+            if !(1e-4..=1e4).contains(scale) {
+                return err("capture scale must be within 0.0001..10000");
+            }
+            if !(0.0..=100_000.0).contains(light_lux) || !(0.01..=100.0).contains(gain) {
+                return err("capture light_lux must be within 0..100000 and gain within 0.01..100");
+            }
+            if cuts.len() > crate::splat::MAX_CUTS {
+                return err(format!("at most {} cuts per capture", crate::splat::MAX_CUTS));
+            }
+            if cuts.iter().any(|c| !(c.min.is_finite() && c.max.is_finite() && c.min.cmple(c.max).all())) {
+                return err("capture cuts need finite corners with min <= max");
             }
         }
         ObjectKind::Camera { fov_y_deg } => {
@@ -566,6 +597,23 @@ pub fn apply(scene: &mut Scene, cmd: Command) -> Result<(Command, Outcome), Comm
             }
             let Some(mesh) = scene.assets.remove(&id) else { return err(format!("asset '{id}' not found")) };
             (Command::AddAsset { id, mesh }, Outcome::default())
+        }
+        Command::AddSplat { id, cloud } => {
+            if !crate::splat::valid_id(&id) || cloud.splats.is_empty() {
+                return err("a capture needs a valid id and data: import it from its file");
+            }
+            if scene.splats.contains_key(&id) {
+                return err(format!("capture '{id}' already exists"));
+            }
+            scene.splats.insert(id.clone(), cloud);
+            (Command::RemoveSplat { id }, Outcome::default())
+        }
+        Command::RemoveSplat { id } => {
+            if scene.objects.iter().any(|o| matches!(&o.kind, ObjectKind::Splat { asset, .. } if *asset == id)) {
+                return err(format!("capture '{id}' is still used"));
+            }
+            let Some(cloud) = scene.splats.remove(&id) else { return err(format!("capture '{id}' not found")) };
+            (Command::AddSplat { id, cloud }, Outcome::default())
         }
         Command::SetFixtureType { id, fixture_type } => {
             let in_use = || scene.fixtures().any(|(_, f)| f.type_id == id);

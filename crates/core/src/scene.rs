@@ -178,6 +178,21 @@ pub enum ObjectKind {
         asset: String,
         color: [f32; 3],
     },
+    /// Gaussian splat capture of a real venue (see `splat`), `scale` metres per unit of the file.
+    Splat {
+        asset: String,
+        scale: f32,
+        /// House light, in lux: fills the venue (and everything in it) evenly. 0 leaves it to the show.
+        light_lux: f32,
+        /// Brightness of the captured colours, for venues shot too dark or too bright.
+        #[serde(default = "one")]
+        gain: f32,
+        /// Draw the collision mesh instead of the capture.
+        #[serde(default)]
+        show_proxy: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        cuts: Vec<crate::splat::SplatCut>,
+    },
     /// Solid flight of steps rising towards local -Z, origin at the front bottom edge centre.
     /// Small steps make stairs, large ones audience risers.
     Steps {
@@ -416,6 +431,7 @@ impl ObjectKind {
             ObjectKind::Block { .. } => "block",
             ObjectKind::Fixture(_) => "fixture",
             ObjectKind::Model { .. } => "model",
+            ObjectKind::Splat { .. } => "splat",
             ObjectKind::Steps { .. } => "steps",
             ObjectKind::Camera { .. } => "camera",
             ObjectKind::LedScreen { .. } => "led_screen",
@@ -470,6 +486,10 @@ fn yes() -> bool {
     true
 }
 
+fn one() -> f32 {
+    1.0
+}
+
 impl SceneObject {
     pub fn new(name: impl Into<String>, transform: Transform, kind: ObjectKind) -> Self {
         Self { id: ObjectId(0), name: name.into(), parent: None, transform, kind, visible: true, locked: false, layer: String::new() }
@@ -510,6 +530,9 @@ pub struct Scene {
     /// Embedded meshes, shared by `ObjectKind::Model` objects. `Arc`: cloning a scene is cheap.
     #[serde(default)]
     pub assets: BTreeMap<String, Arc<ModelMesh>>,
+    /// Venue captures, shared by `ObjectKind::Splat` objects. Saved in files of their own.
+    #[serde(skip)]
+    pub splats: BTreeMap<String, Arc<crate::splat::SplatCloud>>,
     /// Imported fixture types the show uses, so the file opens on any machine.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fixture_types: Vec<crate::fixtures::FixtureType>,

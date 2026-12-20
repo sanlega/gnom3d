@@ -174,8 +174,10 @@ fn blas_of(m: &mesh::MeshData, hardware: bool) -> Blas {
     };
     let mut tris = Vec::with_capacity(order.len() * 6);
     for &t in &order {
+        // The spare component of the positions carries the triangle's colour factor (0 = none).
+        let c = m.colors.get(t as usize).copied().unwrap_or_default();
         let t = &m.indices[t as usize * 3..][..3];
-        tris.extend(t.iter().map(|&i| [v(i)[0], v(i)[1], v(i)[2], 0.0]));
+        tris.extend(t.iter().zip(c).map(|(&i, c)| [v(i)[0], v(i)[1], v(i)[2], c]));
         tris.extend(t.iter().map(|&i| [v(i)[3], v(i)[4], v(i)[5], 0.0]));
     }
     Blas { nodes, tris, count: order.len() as u32 }
@@ -184,7 +186,11 @@ fn blas_of(m: &mesh::MeshData, hardware: bool) -> Blas {
 /// Unit quad in z = 0 facing +Z: the LED screen face.
 fn quad() -> mesh::MeshData {
     let v = |x: f32, y: f32| [x, y, 0.0, 0.0, 0.0, 1.0];
-    mesh::MeshData { vertices: vec![v(-0.5, -0.5), v(0.5, -0.5), v(0.5, 0.5), v(-0.5, 0.5)], indices: vec![0, 1, 2, 0, 2, 3] }
+    mesh::MeshData {
+        vertices: vec![v(-0.5, -0.5), v(0.5, -0.5), v(0.5, 0.5), v(-0.5, 0.5)],
+        indices: vec![0, 1, 2, 0, 2, 3],
+        ..Default::default()
+    }
 }
 
 fn mesh_for(key: &str, scene: &Scene) -> mesh::MeshData {
@@ -440,6 +446,7 @@ impl Renderer {
             faces = hash_bytes(hash_bytes(faces, bytemuck::bytes_of(&s.face.to_cols_array())), bytemuck::bytes_of(&[s.px, s.py]));
         }
         let mut geometry = hash_bytes(faces, bytemuck::cast_slice(&self.instances));
+        geometry = hash_bytes(geometry, &[self.hide_floor as u8]);
         for (asset, r) in &self.model_batches {
             geometry = hash_bytes(hash_bytes(geometry, asset.as_bytes()), bytemuck::bytes_of(&[r.start, r.end]));
         }
@@ -459,11 +466,13 @@ impl Renderer {
 
         let vp = camera.view_proj(w as f32 / h as f32);
         let room_density = scene.atmosphere.density + gnom3d_core::haze::room_density(scene);
-        let ambient = opts.ambient_lux / PI_F32;
+        // The light of a captured venue is inside it: a flat fill, not a sky its ceiling would stop.
+        let house = self.house_lux / PI_F32;
+        let ambient = opts.ambient_lux / PI_F32 - house;
         let mut p = PtParams {
             inv_view_proj: vp.inverse().to_cols_array_2d(),
             eye: camera.eye.extend(camera.ortho_height.is_some() as u32 as f32).to_array(),
-            size: [w, h, 0, 0],
+            size: [w, h, 0, house.to_bits()],
             counts: [self.lights.len() as u32, self.beam_lights, screens.len() as u32, 0],
             atmos: [room_density, scene.atmosphere.anisotropy, 1.0, ambient],
             misc: [BACKGROUND[0], BACKGROUND[1], BACKGROUND[2], LED_SCREEN_LUMINANCE],
@@ -478,7 +487,12 @@ impl Renderer {
         let mut key = hash_bytes(
             hash_bytes(
                 geometry,
-                bytemuck::cast_slice(&[p.atmos, p.misc, [w as f32, h as f32, p.counts[0] as f32, p.counts[2] as f32], [p.eye[3]; 4]]),
+                bytemuck::cast_slice(&[
+                    p.atmos,
+                    p.misc,
+                    [w as f32, h as f32, p.counts[0] as f32, p.counts[2] as f32],
+                    [p.eye[3], house, 0.0, 0.0],
+                ]),
             ),
             bytemuck::cast_slice(&self.lights),
         );
@@ -578,7 +592,7 @@ impl Renderer {
             st.cur ^= 1;
             st.frame = st.frame.wrapping_add(1);
             let longest = if moved && k == 0 { MOVING_HISTORY } else { cap };
-            p.size[2..].copy_from_slice(&[st.frame, 0]);
+            p.size[2] = st.frame;
             // hist.w = 1: the camera has not moved since the last sample (jittered, own history).
             p.hist = [st.cur, (reset && k == 0) as u32, longest, (k > 0 || !moved || reset) as u32];
             queue.write_buffer(&st.params, 0, bytemuck::bytes_of(&p));
@@ -670,11 +684,16 @@ impl Renderer {
     /// and uploads them. Returns the triangle count of the scene as instanced.
     fn path_geometry(&self, st: &mut PathState, scene: &Scene, screens: &[Screen]) -> u64 {
         let builtin_end = self.model_batches.first().map_or(self.instances.len() as u32, |(_, r)| r.start);
-        let mut groups: Vec<(&str, std::ops::Range<u32>)> = vec![("cube", 0..self.cube_count), ("cylinder", self.cube_count..builtin_end)];
+        let mut groups: Vec<(&str, std::ops::Range<u32>)> =
+            vec![("cube", self.hide_floor as u32..self.cube_count), ("cylinder", self.cube_count..builtin_end)];
         groups.extend(self.model_batches.iter().map(|(a, r)| (a.as_str(), r.clone())));
         groups.retain(|(_, r)| !r.is_empty());
-        st.blas
-            .retain(|k, _| matches!(k.as_str(), "cube" | "cylinder" | "quad") || k.starts_with("family:") || scene.assets.contains_key(k));
+        st.blas.retain(|k, _| {
+            matches!(k.as_str(), "cube" | "cylinder" | "quad")
+                || k.starts_with("family:")
+                || scene.assets.contains_key(k)
+                || self.splat_chunk(k).is_some()
+        });
         if let Some(hw) = &mut st.hw {
             hw.blas.retain(|k, _| st.blas.contains_key(k));
         }
@@ -684,7 +703,11 @@ impl Renderer {
                 keys.push(k);
             }
             if !st.blas.contains_key(k) {
-                st.blas.insert(k.to_string(), blas_of(&mesh_for(k, scene), st.hw.is_some()));
+                let blas = match self.splat_chunk(k) {
+                    Some((m, _)) => blas_of(m, st.hw.is_some()),
+                    None => blas_of(&mesh_for(k, scene), st.hw.is_some()),
+                };
+                st.blas.insert(k.to_string(), blas);
             }
         }
 

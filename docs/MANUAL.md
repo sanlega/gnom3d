@@ -130,7 +130,7 @@ Los valores admitidos para `--template` son `empty`, `concert`, `theatre`, `club
 
 Pulsa `L`, el botón **Añadir desde la biblioteca** en el panel izquierdo o **Ver** → **Biblioteca**.
 
-- Arriba tienes el campo **Buscar focos, estructuras, modelos…**, los filtros **Todo**, **Cabezas móviles**, **PAR y barras**, **Estructuras** y **Modelos**, y los botones **Importar GDTF…** e **Importar GLB…**.
+- Arriba tienes el campo **Buscar focos, estructuras, modelos…**, los filtros **Todo**, **Cabezas móviles**, **PAR y barras**, **Estructuras** y **Modelos**, y los botones **Importar GDTF…** e **Importar GLB…**, además de **Importar captura…** para recintos reales.
 - A la izquierda aparecen las tarjetas con miniatura 3D. Al elegir una tarjeta, la columna derecha muestra una vista previa 3D giratoria (arrastra para girar, rueda para zoom, doble clic para reiniciar) y su ficha técnica (**Fabricante**, **Tipo**, **Potencia**, **Flujo**, **Haz**, **Pan / tilt**, **Velocidad**, **Color**, **Peso**, **Modos DMX** y **Datos**).
 - La biblioteca integrada incluye nueve tipos genéricos con valores marcados como **Estimados** (no corresponden a un modelo real de fabricante):
   - `LED Moving Spot (400 W class)`
@@ -168,6 +168,21 @@ En los informes aparecen en las familias **Rigging**, **Escenografía** y **Soni
 - **Unir trusses:** al arrastrar un truss con el ratón cerca del extremo de otro (a menos de 40 cm), los extremos se acoplan automáticamente. Para esquinas, T y cruces añade una **Esquina de truss** (bloque de unión de ~290 mm) desde la biblioteca: un extremo de truss arrastrado cerca de cualquiera de sus seis caras se engancha a ella, y la esquina arrastrada se engancha a los extremos de truss.
 - **Organizar varios objetos:** selecciona varios objetos (`Ctrl+clic` o arrastrando un rectángulo en vacío) y abre la sección **Organizar** del inspector para **Alinear** (respecto al último objeto clicado, requiere 2+), **Repartir** a distancias iguales (requiere 3+) o **Crear matriz** lineal o **Circular**.
 - **Edición en grupo de focos:** si seleccionas varios focos y modificas un control en **Luz** u **Óptica**, solo se aplica el parámetro que tocas a todos los focos seleccionados, manteniendo sus demás valores.
+
+### Un recinto real (gaussian splat)
+
+Una captura 3D del sitio (Scaniverse, Polycam, Luma, Postshot…) exportada como `.ply`, `.splat` o `.spz` sirve de escenario.
+
+1. **Archivo** → **Importar captura del recinto…**. Tarda unos segundos: nivela el suelo y crea la malla que da sombras y corta los haces. La vista entra en la sala.
+2. **Ajusta la medida:** en el inspector, **Marcar dos puntos**, haz clic en dos puntos cuya distancia conozcas (cuanto más separados, más preciso), escribe la **Distancia real** y pulsa **Ajustar escala**.
+3. Si la sala quedó tumbada, usa **Girar en X** o **Girar en Z**: gira 90° y vuelve a nivelar.
+4. Para moverla o girarla sobre el suelo, quita **Bloqueado**. Vuelve a ponerlo para no arrastrarla sin querer.
+5. **Luz del recinto:** 0 deja solo la luz del show. Súbela para ver la sala con las luces encendidas.
+6. **Recortes:** borra trastos, gente o ruido dentro de una caja, o conserva solo lo que hay dentro. Si la sala tiene techo, borrarlo permite verla en **Planta**; ten en cuenta que entonces tampoco da sombra.
+
+**Ver en vez de la captura** muestra la malla aproximada. También la usan los modos de lux, arcilla y el trazado de rayos. En CLI: `gnom3d-cli import-splat show.g3d sala.ply --scale 1.0`.
+
+Límites: la captura conserva las sombras y brillos del día en que se hizo, no tiene reflejos según el ángulo y la malla redondea detalles de unos pocos centímetros.
 
 ### Capas
 
@@ -518,13 +533,13 @@ GNOM3D incluye un servidor Model Context Protocol (`gnom3d-mcp`) que permite a c
 
 ### Seguridad
 
-- **Carpeta raíz (`--root`):** toda lectura o escritura de ficheros se canonicaliza y debe quedar dentro de la carpeta raíz permitida (por defecto, el directorio actual; en la app de escritorio, la carpeta del `.g3d` abierto por argumento o el directorio de trabajo). Las rutas que salgan de la raíz se rechazan y cada herramienta exige la extensión adecuada (`.g3d`, `.png`, `.glb`, `.gdtf` o `.mvr`).
+- **Carpeta raíz (`--root`):** toda lectura o escritura de ficheros se canonicaliza y debe quedar dentro de la carpeta raíz permitida (por defecto, el directorio actual; en la app de escritorio, la carpeta del `.g3d` abierto por argumento o el directorio de trabajo). Las rutas que salgan de la raíz se rechazan y cada herramienta exige la extensión adecuada (`.g3d`, `.png`, `.glb`, `.ply`, `.splat`, `.spz`, `.gdtf` o `.mvr`).
 - **Modo solo lectura (`--read-only`):** en `gnom3d-mcp`, rechaza todas las herramientas que modifican la escena o escriben en disco.
 - **Confirmación (`confirm: true`):** obligatoria para borrar objetos (`scene_delete_objects`), para descartar cambios sin guardar al crear o abrir un proyecto (`project_create`, `project_open`) y para sobrescribir un archivo al exportar MVR (`project_export_mvr`).
 - **Red HTTP:** por defecto solo acepta direcciones loopback (`127.*`, `localhost:*`, `[::1]:*`); escuchar en otra dirección exige `--token` (`Authorization: Bearer <token>`). Valida la cabecera `Origin` permitiendo solo orígenes locales.
 - **Sin salida física ni ejecución de órdenes:** no existe ninguna herramienta para ejecutar comandos del sistema ni para emitir DMX a equipos reales. El texto contenido en archivos importados se declara como dato, nunca como instrucción.
 
-### Herramientas disponibles (44)
+### Herramientas disponibles (46)
 
 | Grupo | Herramientas (`tools.rs`) | Para qué sirven |
 | --- | --- | --- |
@@ -534,7 +549,7 @@ GNOM3D incluye un servidor Model Context Protocol (`gnom3d-mcp`) que permite a c
 | Recinto | `venue_create_stage`, `venue_create_truss`, `venue_create_led_screen`, `venue_set_screen_media` | Crear un escenario rectangular, un truss recto genérico o una pantalla LED DMX, y ponerle una imagen o clip PNG. |
 | Focos, luz y DMX | `fixture_search_library`, `fixture_get_specifications`, `fixture_add`, `fixture_set_attributes`, `fixture_set_patch`, `fixture_auto_patch`, `fixture_get_dmx_state`, `lighting_calculate_illuminance`, `atmosphere_set` | Buscar y consultar la biblioteca, añadir/colgar focos, ajustar luz y óptica, patchear, leer canales DMX, calcular lux en puntos y configurar haze. |
 | Informes | `report_get`, `report_export` | Rider, hoja de patch, plano en planta y comprobaciones; exportarlos dentro de la raíz. |
-| Importar y exportar | `fixture_type_import_gdtf`, `fixture_type_export_gdtf`, `fixture_apply_photometry`, `scene_import_mvr`, `project_export_mvr`, `scene_import_model` | Importar focos `.gdtf`, importar/exportar escenas `.mvr` e importar modelos `.glb` dentro de la raíz. |
+| Importar y exportar | `fixture_type_import_gdtf`, `fixture_type_export_gdtf`, `fixture_apply_photometry`, `scene_import_mvr`, `project_export_mvr`, `scene_import_model`, `scene_import_splat`, `scene_calibrate_splat` | Importar focos `.gdtf`, importar/exportar escenas `.mvr`, importar modelos `.glb` y capturas de recintos (`.ply`, `.splat`, `.spz`) dentro de la raíz, y ajustar la escala de una captura. |
 | Cámaras y render | `camera_create`, `render_capture_view` | Crear cámaras en escena y capturar vistas renderizadas en PNG (devueltas al cliente y opcionalmente guardadas). |
 
 Además expone 6 recursos de solo lectura (`gnom3d://project/current`, `gnom3d://scene/objects`, `gnom3d://fixtures/library`, `gnom3d://dmx/universes`, `gnom3d://reports/validation`, `gnom3d://system/capabilities`) y los prompts guiados `design_stage` (montar un escenario), `review_show` (revisar patch, colgado, cargas y aspecto, y corregir en una transacción) y `show_paperwork` (escribir rider, patch, planta y alzado).
@@ -582,7 +597,7 @@ En macOS, sustituye `Ctrl` por `Cmd`. Los atajos de una sola tecla solo se desac
 
 ### Proyecto `.g3d`
 
-JSON legible y versionado (`format: "gnom3d-project"`, `version: 1`). Almacena el nombre del proyecto, todos los objetos de la escena, la atmósfera, los modelos `.glb` importados (embebidos y deduplicados por contenido) y los tipos de foco GDTF importados (`fixture_types`). De este modo el archivo es autocontenido y no depende de ficheros externos al moverlo de equipo.
+JSON legible y versionado (`format: "gnom3d-project"`, `version: 1`). Almacena el nombre del proyecto, todos los objetos de la escena, la atmósfera, los modelos `.glb` importados (embebidos y deduplicados por contenido) y los tipos de foco GDTF importados (`fixture_types`). De este modo el archivo es autocontenido y no depende de ficheros externos al moverlo de equipo, con una excepción: las capturas de recintos se guardan en la carpeta `splats` junto al `.g3d`. Cópiala con él.
 
 Al guardar se usa escritura atómica: escribe primero `<archivo>.g3d.tmp`, copia la versión previa a `<archivo>.g3d.bak` si ya existía y sustituye el destino. Si intentas abrir un `.g3d` de una versión superior a la que soporta tu compilación, GNOM3D avisa y no lo sobrescribe.
 
@@ -599,6 +614,8 @@ Formato binario compacto: cabecera de 8 bytes `G3DREC1\n` seguida de registros d
 | `.g3drec` | Grabación de sesión DMX | Escritorio (**En vivo** → **Grabación**) |
 | `.gdtf` | Ficha de luminaria GDTF 1.1/1.2 | Importación en escritorio, CLI, MCP y dentro de `.mvr` |
 | `.mvr` | Intercambio de escena MVR 1.6 | Importar y exportar en escritorio, CLI, MCP |
+| `.ply`, `.splat`, `.spz` | Captura gaussian splat de un recinto (máx. 12 M splats; el `.ply` comprimido de SuperSplat no se admite) | Importación en escritorio, CLI y MCP |
+| `.g3dsplat` | Captura ya preparada, con su malla | La crea GNOM3D en `splats/` al guardar |
 | `.glb` | Modelo 3D glTF binario (solo geometría triangular, máx. 2 M triángulos, sin texturas) | Importación en escritorio y MCP (se incrusta en el `.g3d`) |
 | `.png` | Imagen renderizada (1920×1080 calidad alta desde el menú del escritorio) | Escritorio, CLI (`render`), MCP (`render_capture_view`) |
 | `.pdf`, `.csv` | Dossier técnico (`dossier.pdf`), planta y alzado en A3 (`planta.pdf`, `alzado.pdf`) y hoja de patch (`patch.csv`) | CLI (`gnom3d-cli report`), escritorio, MCP |

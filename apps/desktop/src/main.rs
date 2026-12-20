@@ -21,6 +21,7 @@ use gnom3d_core::dmx::{self, DmxAddress};
 use gnom3d_core::fixtures::{self, Attribute};
 use gnom3d_core::motion::MotionSim;
 use gnom3d_core::project::{self, ProjectFile};
+use gnom3d_core::splat::{self, SplatCut};
 use gnom3d_core::{
     DrapeStyle, Fixture, FixtureState, ObjectId, ObjectKind, Scene, SceneObject, SpeakerModel, Transform, TrussProfile, geometry, model,
     templates,
@@ -31,7 +32,7 @@ use orbit::{Orbit, View};
 use std::collections::{BTreeMap, HashMap};
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use theme::{ACCENT, WARN};
@@ -154,6 +155,8 @@ enum Pending {
 /// transform (if any) so world-space drags convert back into local coordinates.
 type Origins = Vec<(ObjectId, Transform, Option<Transform>)>;
 
+type SplatJob = Result<(String, Vec<Command>), String>;
+
 enum Drag {
     /// Drag the picked object on a horizontal plane (or vertically with Shift); the rest of the
     /// selection follows by the same offset.
@@ -178,12 +181,20 @@ Arrastrar un objeto: moverlo (Mayús: altura, Ctrl: rejilla de 25 cm; los truss 
 W mover · E rotar · M medir · F encuadrar · L biblioteca · R render realista · 1-4 espacios de trabajo\n\
 Clic derecho: menú del objeto · arrastrar con botón derecho: orbitar · central o Mayús+derecho: desplazar · rueda: zoom";
 
+const SPLAT_TIP: &str = "Gaussian splat de un sitio real (.ply, .splat o .spz)";
+
 const AXES: [(Vec3, Color32); 3] =
     [(Vec3::X, Color32::from_rgb(230, 70, 70)), (Vec3::Y, Color32::from_rgb(90, 210, 90)), (Vec3::Z, Color32::from_rgb(70, 130, 240))];
 
 // shortcut: one autosave file per machine, so two open instances overwrite each other; use a per-session name if that matters.
 fn autosave_path() -> PathBuf {
     std::env::temp_dir().join("gnom3d-autosave.g3d")
+}
+
+/// Warning for a show whose captures are not next to it.
+fn missing_captures(scene: &Scene) -> Option<String> {
+    let missing = splat::missing(scene);
+    (!missing.is_empty()).then(|| format!("Aviso: falta la captura {} junto al proyecto", missing.join(", ")))
 }
 
 /// Network DMX input: Art-Net and sACN listen from launch (receive only) into one shared state.
@@ -348,6 +359,10 @@ struct App {
     tool: Tool,
     /// Measure tool points (0..2).
     measure: Vec<Vec3>,
+    /// Real distance between the two measured points, to scale a capture by.
+    real_distance: f32,
+    /// A capture being imported or turned on a thread: the message and commands for when it ends.
+    splat_job: Option<mpsc::Receiver<SplatJob>>,
     array_count: usize,
     array_circular: bool,
     array_offset: Vec3,
@@ -433,6 +448,9 @@ impl App {
         let mut mcp = Server::new(Config { root, read_only: false }, session);
         mcp.set_renderer(Renderer::new(rs.device.clone(), rs.queue.clone()));
         let renderer = Renderer::new(rs.device.clone(), rs.queue.clone());
+        if let Some(w) = missing_captures(&mcp.session.doc.scene) {
+            status = w;
+        }
         let mut app = Self {
             mcp,
             http: None,
@@ -482,6 +500,8 @@ impl App {
             mdns_busy: Arc::default(),
             status,
             drag: None,
+            real_distance: 1.0,
+            splat_job: None,
             library_filter: String::new(),
             lib_maker: String::new(),
             library_open: false,
@@ -648,6 +668,7 @@ impl App {
 
     fn new_project(&mut self, make: fn() -> Scene) {
         let scene = make();
+        self.splat_job = None; // it was for the other show
         self.mcp.session = Session::new("Show sin título", scene);
         self.haze = Default::default(); // ids restart: another show's machine must not start full
         self.select(None);
@@ -658,10 +679,11 @@ impl App {
         if let Some(p) = rfd::FileDialog::new().add_filter("GNOM3D project", &["g3d"]).pick_file() {
             match Session::open(&p) {
                 Ok(s) => {
+                    self.splat_job = None;
                     self.mcp.session = s;
                     self.haze = Default::default();
                     self.select(None);
-                    self.status = format!("Abierto {}", p.display());
+                    self.status = missing_captures(self.scene()).unwrap_or_else(|| format!("Abierto {}", p.display()));
                 }
                 Err(e) => self.status = format!("Error: {e}"),
             }
@@ -715,6 +737,48 @@ impl App {
                 }
             }
             Err(e) => self.status = format!("Error: no se pudo importar: {e}"),
+        }
+    }
+
+    /// Import a capture of a real venue. Reading it and building its proxy takes seconds: on a thread.
+    fn import_splat_dialog(&mut self, ctx: &egui::Context) {
+        let Some(p) = rfd::FileDialog::new().add_filter("Captura gaussian splat", &["ply", "splat", "spz"]).pick_file() else { return };
+        let name = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Recinto".into());
+        self.splat_work(ctx, format!("Importando {} y creando su malla de sombras…", p.display()), move |scene| {
+            let cloud = splat::load_file(&p)?;
+            let done = format!("Importado {}: {} splats", p.display(), cloud.splats.len());
+            Ok((done, splat::import_commands(scene, &name, cloud, Transform::default(), 1.0)))
+        });
+    }
+
+    fn splat_work(&mut self, ctx: &egui::Context, doing: String, work: impl FnOnce(&Scene) -> SplatJob + Send + 'static) {
+        let (tx, rx) = mpsc::channel();
+        let (scene, ctx) = (self.scene().clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(work(&scene));
+            ctx.request_repaint();
+        });
+        self.splat_job = Some(rx);
+        self.status = doing;
+    }
+
+    /// Applies a finished capture job.
+    fn finish_splat(&mut self) {
+        let result = match self.splat_job.as_ref().map(|rx| rx.try_recv()) {
+            None | Some(Err(mpsc::TryRecvError::Empty)) => return,
+            Some(Ok(r)) => r,
+            Some(Err(mpsc::TryRecvError::Disconnected)) => Err("el archivo no se pudo leer".into()),
+        };
+        self.splat_job = None;
+        match result {
+            Ok((done, commands)) => {
+                if let Some(o) = self.exec(Command::Batch { commands }) {
+                    self.select(o.affected.last().copied());
+                    self.focus_selection();
+                    self.status = done;
+                }
+            }
+            Err(e) => self.status = format!("Error: captura no válida: {e}"),
         }
     }
 
@@ -911,6 +975,9 @@ impl App {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("Importar GLB…").clicked() {
                     self.import_dialog();
+                }
+                if ui.button("Importar captura…").on_hover_text(SPLAT_TIP).clicked() {
+                    self.import_splat_dialog(ui.ctx());
                 }
                 if ui.button("Importar GDTF…").on_hover_text("Añadir un foco real desde su archivo GDTF").clicked() {
                     self.import_gdtf_dialog();
@@ -1381,6 +1448,10 @@ impl App {
                 }
                 if ui.button("Importar modelo GLB…").clicked() {
                     self.import_dialog();
+                }
+                let idle = self.splat_job.is_none();
+                if ui.add_enabled(idle, egui::Button::new("Importar captura del recinto…")).on_hover_text(SPLAT_TIP).clicked() {
+                    self.import_splat_dialog(ui.ctx());
                 }
                 if ui.button("Exportar vista como PNG (1920×1080)…").clicked() {
                     self.capture_dialog();
@@ -1925,6 +1996,7 @@ impl App {
                     theme::prop(ui, "Color", |ui| kind_changed |= ui.color_edit_button_rgb(color).changed());
                 });
             }),
+            ObjectKind::Splat { .. } => kind_changed |= self.splat_inspector(ui, &o, &mut kind),
             ObjectKind::Steps { width, count, step_depth, step_height } => theme::section(ui, "Escalones", true, |ui| {
                 theme::props(ui, "steps", |ui| {
                     theme::prop(ui, "Ancho", |ui| kind_changed |= self.len_edit(ui, width));
@@ -2238,6 +2310,141 @@ impl App {
         });
     }
 
+    /// Controls of a captured venue. They work while it is locked, its normal state: locking only
+    /// keeps it from being picked and dragged.
+    fn splat_inspector(&mut self, ui: &mut egui::Ui, o: &SceneObject, kind: &mut ObjectKind) -> bool {
+        let ObjectKind::Splat { asset, scale, light_lux, gain, show_proxy, cuts } = kind else { return false };
+        let id = o.id;
+        let mut changed = false;
+        theme::section(ui, "Entorno", true, |ui| {
+            theme::props(ui, "splat", |ui| {
+                match self.scene().splats.get(asset.as_str()) {
+                    Some(c) => {
+                        let d = (c.max - c.min) * *scale;
+                        theme::prop(ui, "Captura", |ui| ui.label(format!("{:.2} M splats", c.splats.len() as f32 / 1e6)));
+                        theme::prop(ui, "Tamaño", |ui| ui.label(format!("{:.2} × {:.2} × {:.2} m", d.x, d.y, d.z)));
+                        if c.splats.len() > self.renderer.max_splats() {
+                            theme::prop(ui, "", |ui| theme::warn(ui, "Demasiado grande para esta GPU: solo se ve su malla."));
+                        }
+                    }
+                    None => {
+                        theme::prop(ui, "Captura", |ui| theme::warn(ui, &format!("Falta splats/{asset}.{}", splat::EXTENSION)));
+                    }
+                }
+                theme::prop(ui, "Luz del recinto", |ui| {
+                    let s = egui::Slider::new(light_lux, 0.0..=1000.0).logarithmic(true).smallest_positive(1.0).suffix(" lx");
+                    changed |= ui.add(s.fixed_decimals(0)).on_hover_text("0 = solo la luz del show").changed();
+                });
+                theme::prop(ui, "Brillo", |ui| changed |= ui.add(egui::Slider::new(gain, 0.2..=3.0).fixed_decimals(2)).changed());
+                theme::prop(ui, "Malla", |ui| {
+                    changed |= ui
+                        .checkbox(show_proxy, "Ver en vez de la captura")
+                        .on_hover_text("La malla aproximada que da sombras y corta los haces")
+                        .changed();
+                });
+            });
+        });
+        theme::section(ui, "Ajustar a medida real", true, |ui| {
+            theme::props(ui, "splat_fit", |ui| {
+                theme::prop(ui, "Marcado", |ui| match self.measure.as_slice() {
+                    [a, b] => {
+                        let d = a.distance(*b) * self.units.factor();
+                        ui.label(format!("{d:.3}{}", self.units.suffix()));
+                        if ui.button("Marcar de nuevo").clicked() {
+                            self.measure.clear();
+                            self.tool = Tool::Measure;
+                        }
+                    }
+                    points => {
+                        if self.tool == Tool::Measure {
+                            ui.label(format!("{} de 2 puntos", points.len()));
+                        } else if ui.button("Marcar dos puntos").clicked() {
+                            self.measure.clear();
+                            self.tool = Tool::Measure;
+                        }
+                    }
+                });
+                theme::prop(ui, "Distancia real", |ui| {
+                    let mut d = self.real_distance;
+                    if self.len_edit(ui, &mut d) {
+                        self.real_distance = d.max(0.001);
+                    }
+                    let ready = self.measure.len() == 2;
+                    if ui.add_enabled(ready, egui::Button::new("Ajustar escala")).clicked() {
+                        match splat::calibrate_commands(self.scene(), id, self.measure[0], self.measure[1], self.real_distance) {
+                            Ok(commands) => {
+                                if self.exec(Command::Batch { commands }).is_some() {
+                                    self.focus_selection();
+                                    self.status = "Escala ajustada a la medida real.".into();
+                                }
+                                self.measure.clear();
+                                self.tool = Tool::Move;
+                            }
+                            Err(e) => self.status = format!("Error: {e}"),
+                        }
+                    }
+                });
+                theme::prop(ui, "Suelo", |ui| {
+                    let turns = [
+                        ("Girar en X", Vec3::X, "Si la sala está tumbada: 90° y vuelve a nivelar el suelo"),
+                        ("Girar en Z", Vec3::Z, "Si la sala está tumbada de lado: 90° y vuelve a nivelar el suelo"),
+                    ];
+                    for (label, axis, tip) in turns {
+                        if ui.add_enabled(self.splat_job.is_none(), egui::Button::new(label)).on_hover_text(tip).clicked() {
+                            let q = Quat::from_axis_angle(axis, std::f32::consts::FRAC_PI_2);
+                            self.splat_work(ui.ctx(), "Girando y nivelando la captura…".into(), move |scene| {
+                                Ok(("Captura nivelada.".into(), splat::turn_commands(scene, id, q)?))
+                            });
+                        }
+                    }
+                });
+            });
+            theme::hint(ui, "Marca dos puntos de la captura cuya distancia conozcas (una puerta, el ancho de la sala) y escríbela.");
+        });
+        theme::section(ui, "Recortes", !cuts.is_empty(), |ui| {
+            let mut remove = None;
+            for (k, c) in cuts.iter_mut().enumerate() {
+                theme::props(ui, &format!("cut{k}"), |ui| {
+                    theme::prop(ui, &format!("Zona {}", k + 1), |ui| {
+                        let label = |keep| if keep { "Conservar solo esto" } else { "Borrar esto" };
+                        changed |= pick(ui, ("cut", id, k), &mut c.keep_inside, &[false, true], label);
+                        if ui.button("Quitar").clicked() {
+                            remove = Some(k);
+                        }
+                    });
+                    let (mut center, mut size) = ((c.min + c.max) / 2.0, c.max - c.min);
+                    let mut edited = false;
+                    theme::prop(ui, "Centro", |ui| (0..3).for_each(|i| edited |= self.len_edit(ui, &mut center[i])));
+                    theme::prop(ui, "Tamaño", |ui| (0..3).for_each(|i| edited |= self.len_edit(ui, &mut size[i])));
+                    if edited {
+                        let half = size.max(Vec3::splat(0.01)) / 2.0;
+                        (c.min, c.max) = (center - half, center + half);
+                        changed = true;
+                    }
+                });
+                ui.add_space(4.0);
+            }
+            if let Some(k) = remove {
+                cuts.remove(k);
+                changed = true;
+            }
+            if ui.add_enabled(cuts.len() < splat::MAX_CUTS, egui::Button::new("Añadir zona")).clicked() {
+                // Around the measured points, or where the view looks.
+                let world = self.scene().world_transform(id).unwrap_or(o.transform);
+                let local = |p: Vec3| world.rotation().conjugate() * (p - world.position);
+                let (a, b) = match self.measure.as_slice() {
+                    [a, b] => (local(*a), local(*b)),
+                    _ => (local(self.orbit.target), local(self.orbit.target)),
+                };
+                let (center, half) = ((a + b) / 2.0, ((a - b).abs() / 2.0).max(Vec3::splat(0.5)));
+                cuts.push(SplatCut { min: center - half, max: center + half, keep_inside: false });
+                changed = true;
+            }
+            theme::hint(ui, "Borra trastos, gente o ruido de la captura, o conserva solo la sala. También desaparecen de las sombras.");
+        });
+        changed
+    }
+
     fn arrange_panel(&mut self, ui: &mut egui::Ui) {
         let n = self.selection.len();
         let mut job = None;
@@ -2310,6 +2517,22 @@ impl App {
 
     fn focus_selection(&mut self) {
         let sc = self.scene();
+        if let &[id] = self.selection.as_slice()
+            && matches!(sc.get(id), Some(SceneObject { kind: ObjectKind::Splat { .. }, .. }))
+        {
+            // A venue is seen from inside: stand back as far as its walls allow.
+            let floor = sc.world_transform(id).unwrap_or_default().position;
+            let reach = |from: Vec3, d: Vec3| splat::pick(sc, from, d, true).map(|(_, t)| t);
+            let target = floor + Vec3::Y * reach(floor + Vec3::Y * 0.3, Vec3::Y).map_or(1.5, |h| (h * 0.4).clamp(0.3, 3.0));
+            let (yaw, d) = (0..8)
+                .map(|k| k as f32 * std::f32::consts::FRAC_PI_4)
+                .map(|yaw| (yaw, reach(target, Vec3::new(yaw.sin(), 0.18, yaw.cos()).normalize()).unwrap_or(10.0)))
+                .max_by(|a, b| a.1.total_cmp(&b.1))
+                .expect("eight directions");
+            self.orbit = Orbit { target, yaw, distance: (d * 0.8).clamp(0.5, 30.0), ..Default::default() };
+            self.look_through = None;
+            return;
+        }
         let worlds = sc.world_transforms();
         let ps: Vec<Vec3> =
             self.selection.iter().filter_map(|&id| sc.get(id).map(|o| worlds.get(&id).copied().unwrap_or(o.transform).position)).collect();
@@ -3418,6 +3641,12 @@ impl App {
         });
     }
 
+    /// Nearest object along a world ray. `any` also finds locked captures: to measure on them.
+    fn pick_at(&self, o: Vec3, d: Vec3, any: bool) -> Option<(ObjectId, f32)> {
+        let hits = [geometry::pick(self.scene(), o, d), splat::pick(self.scene(), o, d, any)];
+        hits.into_iter().flatten().min_by(|a, b| a.1.total_cmp(&b.1))
+    }
+
     fn viewport(&mut self, ui: &mut egui::Ui) {
         self.toolbar(ui);
         let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
@@ -3489,7 +3718,7 @@ impl App {
             && let Some(p) = resp.interact_pointer_pos()
         {
             let (o, d) = cam.ray(ndc(p), aspect);
-            let hit = geometry::pick(self.scene(), o, d);
+            let hit = self.pick_at(o, d, self.tool == Tool::Measure);
             if self.tool == Tool::Measure {
                 // Surface under the pointer, else the floor plane.
                 let point = match hit {
@@ -3513,7 +3742,7 @@ impl App {
             && let Some(p) = resp.interact_pointer_pos()
         {
             let (o, d) = cam.ray(ndc(p), aspect);
-            if let Some((id, _)) = geometry::pick(self.scene(), o, d)
+            if let Some((id, _)) = self.pick_at(o, d, false)
                 && !self.selection.contains(&id)
             {
                 self.select(Some(id));
@@ -3540,7 +3769,7 @@ impl App {
                     }),
                     Tool::Measure => None,
                 };
-            } else if let Some((id, t)) = geometry::pick(self.scene(), o, d) {
+            } else if let Some((id, t)) = self.pick_at(o, d, false) {
                 if !self.selection.contains(&id) {
                     self.select(Some(id));
                 }
@@ -3720,7 +3949,7 @@ impl App {
         self.view_dynamic = dynamic;
         // Minimised, nobody sees the viewport (the render window may still be open and drawing).
         let hidden = ui.input(|i| i.viewport().minimized == Some(true)) && self.renderer.output_view().is_some();
-        if !hidden && ((dynamic && due) || ended || key != self.view_key) {
+        if !hidden && ((dynamic && due) || ended || key != self.view_key || self.renderer.sorting()) {
             self.stats = self.renderer.render(&view_scene, &cam, &opts);
             self.view_key = key;
             self.view_drawn = Instant::now();
@@ -3734,6 +3963,9 @@ impl App {
         }
         self.frame_ms = self.frame_ms * 0.9 + t0.elapsed().as_secs_f32() * 1000.0 * 0.1;
         self.frame = self.frame.wrapping_add(1);
+        if self.renderer.sorting() {
+            ui.ctx().request_repaint();
+        }
         let scene_next = dynamic.then(|| Duration::from_secs_f32(1.0 / MAX_SCENE_FPS).saturating_sub(self.view_drawn.elapsed()));
         if let Some(d) = [scene_next, realistic_next].into_iter().flatten().min() {
             ui.ctx().request_repaint_after(d);
@@ -3761,15 +3993,20 @@ impl App {
         let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
         ui.painter().image(tex, rect, uv, Color32::WHITE);
         let painter = ui.painter_at(rect);
-        // Haze volumes have no surfaces: outline them so they can be seen and placed.
+        // Haze volumes and the cuts of a selected capture have no surfaces: outline them so they can
+        // be seen and placed.
         let worlds = self.scene().world_transforms();
         for o in self.scene().objects.iter().filter(|o| o.visible) {
-            if let ObjectKind::HazeVolume { size, .. } = o.kind {
-                let m = worlds.get(&o.id).copied().unwrap_or(o.transform).matrix();
-                let c = |i: usize| {
-                    m.transform_point3(size / 2.0 * Vec3::new([-1.0, 1.0][i & 1], [-1.0, 1.0][i >> 1 & 1], [-1.0, 1.0][i >> 2 & 1]))
-                };
-                let color = if self.selection.contains(&o.id) { ACCENT } else { theme::OVERLAY.gamma_multiply(0.35) };
+            let selected = self.selection.contains(&o.id);
+            let boxes: Vec<(Vec3, Vec3)> = match &o.kind {
+                ObjectKind::HazeVolume { size, .. } => vec![(-*size / 2.0, *size / 2.0)],
+                ObjectKind::Splat { cuts, .. } if selected => cuts.iter().map(|c| (c.min, c.max)).collect(),
+                _ => continue,
+            };
+            let m = worlds.get(&o.id).copied().unwrap_or(o.transform).matrix();
+            let color = if selected { ACCENT } else { theme::OVERLAY.gamma_multiply(0.35) };
+            for (lo, hi) in boxes {
+                let c = |i: usize| m.transform_point3(Vec3::select(glam::BVec3::new(i & 1 != 0, i & 2 != 0, i & 4 != 0), hi, lo));
                 for (a, b) in [(0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7)] {
                     if let (Some(a), Some(b)) = (to_screen(c(a)), to_screen(c(b))) {
                         painter.line_segment([a, b], egui::Stroke::new(1.0, color));
@@ -3870,7 +4107,9 @@ impl App {
                     self.haze = Default::default();
                     self.select(None);
                     self.recovery = None;
-                    self.status = "Autoguardado recuperado. Guárdalo para conservarlo.".into();
+                    self.splat_job = None;
+                    self.status =
+                        missing_captures(self.scene()).unwrap_or_else(|| "Autoguardado recuperado. Guárdalo para conservarlo.".into());
                 }
                 Err(e) => {
                     self.status = format!("Error: no se pudo recuperar: {e}");
@@ -3879,6 +4118,7 @@ impl App {
             },
             Some(false) => {
                 let _ = std::fs::remove_file(&path);
+                splat::discard_all(&path);
                 self.recovery = None;
             }
             None => {}
@@ -4066,6 +4306,7 @@ fn kind_names(label: &str) -> (&'static str, &'static str) {
         "block" => ("Bloque", "Bloques"),
         "fixture" => ("Foco", "Focos"),
         "model" => ("Modelo", "Modelos"),
+        "splat" => ("Entorno", "Entornos"),
         "steps" => ("Escalones", "Escalones"),
         "camera" => ("Cámara", "Cámaras"),
         "led_screen" => ("Pantalla LED", "Pantallas LED"),
@@ -4166,6 +4407,7 @@ impl eframe::App for App {
     // minimised, so agents never stall waiting for a repaint.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.serve_mcp();
+        self.finish_splat();
         self.autosave(ctx);
     }
 
@@ -4180,6 +4422,7 @@ impl eframe::App for App {
             } else if self.recovery.is_none() {
                 // Clean exit (saved or changes discarded): the autosave is no longer needed.
                 let _ = std::fs::remove_file(autosave_path());
+                splat::discard_all(&autosave_path());
             }
         }
         if self.allow_close {

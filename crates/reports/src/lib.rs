@@ -247,7 +247,7 @@ pub fn equipment(scene: &Scene) -> Vec<EquipmentLine> {
             ObjectKind::HazeMachine { low_fog: true, .. } => fog_count += 1,
             ObjectKind::HazeMachine { .. } => hazer_count += 1,
             // People and the venue's own columns, not equipment.
-            ObjectKind::Audience { .. } | ObjectKind::HazeVolume { .. } | ObjectKind::Column { .. } => {}
+            ObjectKind::Audience { .. } | ObjectKind::HazeVolume { .. } | ObjectKind::Column { .. } | ObjectKind::Splat { .. } => {}
             other => {
                 if let Some((kind, name, length)) = set_piece(other) {
                     let e = pieces.entry((kind, name)).or_insert((0, None));

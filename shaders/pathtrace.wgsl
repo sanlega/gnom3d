@@ -19,7 +19,7 @@
 struct Params {
     inv_view_proj: mat4x4<f32>,
     eye: vec4<f32>,    // xyz, w = 1 for an orthographic camera
-    size: vec4<u32>,   // width, height, random seed of this dispatch, 0
+    size: vec4<u32>,   // width, height, random seed of this dispatch, flat fill radiance (f32 bits)
     counts: vec4<u32>, // lights, beam (haze) lights, LED screens, 0
     atmos: vec4<f32>,  // extinction (1/m), Henyey-Greenstein g, scattering albedo, ambient sky radiance
     misc: vec4<f32>,   // background radiance rgb, LED screen white luminance
@@ -42,7 +42,7 @@ struct Inst {
 };
 
 @group(1) @binding(0) var<uniform> pt: Params;
-// Six vec4 per triangle: three positions, then three normals.
+// Six vec4 per triangle: three positions (their w = a factor on the colour, 0 = none), then three normals.
 @group(1) @binding(2) var<storage, read> tris: array<vec4<f32>>;
 @group(1) @binding(3) var<storage, read> insts: array<Inst>;
 // Two histories (this frame and the previous one), two vec4 per pixel: rgb mean + samples, then
@@ -154,6 +154,10 @@ fn surface(o: vec3<f32>, d: vec3<f32>, hit: Hit) -> Surf {
     s.ng = ng;
     s.kind = inst.info.y;
     s.albedo = inst.color.rgb;
+    let tint = vec3<f32>(tris[b].w, tris[b + 1u].w, tris[b + 2u].w);
+    if tint.x > 0.0 {
+        s.albedo = min(s.albedo * tint, vec3<f32>(0.95));
+    }
     s.metal = s.kind == 1u;
     s.emit = vec3<f32>(0.0);
     if s.kind == 2u {
@@ -462,7 +466,7 @@ fn path(o0: vec3<f32>, d0: vec3<f32>, rng: ptr<function, u32>, first: ptr<functi
         // Lenses and lit LED faces are seen directly; as light sources they are the spot lights and
         // the screen emitters sampled below.
         if depth == 0u {
-            add += s.emit;
+            add += s.emit + s.albedo * bitcast<f32>(pt.size.w);
         }
         if s.kind == 2u {
             rad += thr * add;

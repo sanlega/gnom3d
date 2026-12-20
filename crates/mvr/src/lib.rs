@@ -323,11 +323,12 @@ pub fn export_mvr(scene: &Scene, name: &str) -> Result<Vec<u8>, String> {
                     xml.push_str(&geometry(&uuid, bounds));
                     xml.push_str("          </SceneObject>\n");
                 }
-                // MVR has no camera or audience objects.
+                // MVR has no camera or audience objects, nor a place for splat captures.
                 ObjectKind::Camera { .. }
                 | ObjectKind::Audience { .. }
                 | ObjectKind::HazeVolume { .. }
-                | ObjectKind::HazeMachine { .. } => {}
+                | ObjectKind::HazeMachine { .. }
+                | ObjectKind::Splat { .. } => {}
             }
         }
         xml.push_str("        </ChildList>\n");
