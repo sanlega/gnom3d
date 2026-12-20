@@ -286,13 +286,13 @@ impl Job {
         let points: Vec<Vec2> = local.iter().map(|p| (w.position + yaw * Vec3::new(p.x, 0.0, p.y)).xz()).collect();
         let h = heights(&self.scene, &points, w.position.y + lo.y, |other| is_under(&self.scene, other, id))?;
         let ground: Vec<Vec3> = local.iter().zip(&h).map(|(p, h)| Vec3::new(p.x, h.0, p.y)).collect();
-        let (mut a, mut b, mid) = if lean { fit_plane(&ground) } else { (0.0, 0.0, 0.0) };
-        if a.hypot(b) > MAX_LEAN_DEG.to_radians().tan() {
-            (a, b) = (0.0, 0.0);
-        }
-        // Raised until no sample is above the plane; what sticks far out of a slope is no ground.
+        let mut plane = lean.then(|| fit_plane(&ground));
+        plane = plane.filter(|(a, b, _)| a.hypot(*b) <= MAX_LEAN_DEG.to_radians().tan());
+        let (a, b, mid) = plane.unwrap_or_default();
+        // Raised until no sample is above the plane; what sticks far out of a captured slope is no ground.
         let over = |p: &Vec3| p.y - a * p.x - b * p.z;
-        let c = ground.iter().map(over).filter(|c| !lean || *c < mid + 0.3).fold(f32::MIN, f32::max);
+        let solid = |(p, h): &(&Vec3, &(f32, Option<ObjectId>))| plane.is_none() || h.1.is_some() || over(p) < mid + 0.3;
+        let c = ground.iter().zip(&h).filter(solid).map(|(p, _)| over(p)).fold(f32::MIN, f32::max);
         let c = if c == f32::MIN { ground.iter().map(over).fold(c, f32::max) } else { c };
         let up = Vec3::new(-a, 1.0, -b).normalize();
         if near && w.position.y + lo.y - c > 0.5 {
@@ -312,31 +312,65 @@ impl Job {
 /// structures among them keep one common height, and the trusses and fixtures of the selection move
 /// with them: a roof stays level on a slope. Locked objects are left alone.
 pub fn rest_commands(scene: &Scene, ids: &[ObjectId], together: bool) -> Result<Vec<Command>, String> {
+    commands(scene, ids, together, |_| true)
+}
+
+/// Rests again, after a move, those of `ids` that rested on the ground. Structures that stand at one
+/// height, or on a deck among them, keep the shape of the rig: the rest of `ids` goes up with them.
+pub fn rest_again_commands(scene: &Scene, ids: &[ObjectId]) -> Result<Vec<Command>, String> {
+    let resting: Vec<&SceneObject> = ids.iter().filter_map(|&id| scene.get(id)).filter(|o| o.feet.is_some() && !o.locked).collect();
+    if resting.is_empty() {
+        return Ok(Vec::new());
+    }
+    let placed: Vec<(f32, &ObjectKind)> =
+        resting.iter().filter(|o| structure(&o.kind)).filter_map(|o| Some((scene.world_transform(o.id)?.position.y, &o.kind))).collect();
+    let lowest = placed.iter().map(|p| p.0).fold(f32::MAX, f32::min);
+    let on_deck = |y: f32| {
+        placed.iter().any(
+            |(d, k)| matches!(k, ObjectKind::Platform { height, .. } | ObjectKind::Stage { height, .. } if (d + height - y).abs() < 0.002),
+        )
+    };
+    let together = ids.len() > 1 && !placed.is_empty() && placed.iter().all(|(y, _)| y - lowest < 0.002 || on_deck(*y));
+    let resting: Vec<ObjectId> = resting.iter().map(|o| o.id).collect();
+    commands(scene, if together { ids } else { &resting }, together, |o| o.feet.is_some())
+}
+
+fn crowd(kind: &ObjectKind) -> bool {
+    matches!(kind, ObjectKind::Audience { .. })
+}
+
+fn structure(kind: &ObjectKind) -> bool {
+    !crowd(kind) && !geometry::feet(kind).is_empty()
+}
+
+/// `rest_commands`; with `together`, what is not `rests` only goes up with the structures.
+fn commands(scene: &Scene, ids: &[ObjectId], together: bool, rests: impl Fn(&SceneObject) -> bool) -> Result<Vec<Command>, String> {
     // Line arrays and hoists never stand on the ground, but go up with the roof they hang from.
     let flown = |k: &ObjectKind| matches!(k, ObjectKind::Hoist { .. } | ObjectKind::LineArray { .. });
-    let objs: Vec<&SceneObject> =
-        crate::arrange::movable(scene, ids)?.into_iter().filter(|o| can_rest(&o.kind) || together && flown(&o.kind)).collect();
-    if objs.is_empty() {
-        return Err("nada que apoyar: elige objetos sin bloquear que puedan ir en el suelo".into());
-    }
-    let pick = |f: &dyn Fn(&ObjectKind) -> bool| -> Vec<ObjectId> { objs.iter().filter(|o| f(&o.kind)).map(|o| o.id).collect() };
-    let crowd = |k: &ObjectKind| matches!(k, ObjectKind::Audience { .. });
-    let structure = |k: &ObjectKind| !crowd(k) && !geometry::feet(k).is_empty();
-    let footed = pick(&structure);
+    let objs = crate::arrange::movable(scene, ids)?;
+    let pick = |f: &dyn Fn(&SceneObject) -> bool| -> Vec<ObjectId> { objs.iter().filter(|o| f(o)).map(|o| o.id).collect() };
+    let footed = pick(&|o| structure(&o.kind) && rests(o));
+    let riding = together && !footed.is_empty();
+    let settle = [pick(&|o| leans(&o.kind) && rests(o)), pick(&|o| crowd(&o.kind) && rests(o))];
     let mut job = Job { scene: scene.clone(), cmds: Vec::new() };
     let mut ok = true;
-    let settle = [pick(&leans), pick(&crowd)];
-    let riding = together && !footed.is_empty();
-    let rigid = pick(&|k| !crowd(k) && !structure(k) && !leans(k) && (riding || !flown(k)));
     if riding {
         // Cabinets and people go up too, to settle from there on the raised deck.
-        let riders: Vec<ObjectId> = rigid.iter().chain(settle.iter().flatten()).copied().collect();
+        let riders = pick(&|o| !footed.contains(&o.id) && (can_rest(&o.kind) || flown(&o.kind)));
         ok &= job.level(&footed, &riders).is_some();
     } else {
-        ok &= footed.iter().all(|&id| job.level(&[id], &[]).is_some()) && rigid.iter().all(|&id| job.lay(id, false).is_some());
+        // From the bottom up: what stands on something settles after it.
+        let worlds = scene.world_transforms();
+        let mut own = pick(&|o| can_rest(&o.kind) && rests(o) && !leans(&o.kind) && !crowd(&o.kind));
+        own.sort_by(|a, b| worlds[a].position.y.total_cmp(&worlds[b].position.y));
+        ok &= own.iter().all(|&id| if footed.contains(&id) { job.level(&[id], &[]) } else { job.lay(id, false) }.is_some());
     }
     ok &= settle[0].iter().all(|&id| job.lay(id, riding).is_some()) && settle[1].iter().all(|&id| job.crowd(id).is_some());
-    if ok { Ok(job.cmds) } else { Err("no hay suelo debajo".into()) }
+    match job.cmds {
+        _ if !ok => Err("no hay suelo debajo".into()),
+        c if c.is_empty() => Err("nada que apoyar: elige objetos sin bloquear que puedan ir en el suelo".into()),
+        c => Ok(c),
+    }
 }
 
 #[cfg(test)]
@@ -474,6 +508,78 @@ mod tests {
         let points: Vec<Vec3> = (-20..=20).flat_map(|i| [0.0, 0.4].map(|z| Vec3::new(i as f32 / 4.0, ground(i as f32 / 4.0), z))).collect();
         let (a, b, c) = fit_plane(&points);
         assert!((a - 0.05).abs() < 0.005 && b.abs() < 0.01 && c.abs() < 0.02, "{a} {b} {c}");
+    }
+
+    #[test]
+    fn resting_again_keeps_the_rig_and_leaves_loose_things_alone() {
+        let mut d = hillside();
+        let at = |x: f32, y: f32| Vec3::new(x, y, 2.0);
+        let a = add(&mut d, ObjectKind::Tower { height: 3.0, sleeve: 0.0 }, at(-5.0, 0.0));
+        let b = add(&mut d, ObjectKind::Tower { height: 3.0, sleeve: 0.0 }, at(-1.0, 0.0));
+        let stage = add(&mut d, deck(2.0, 0.6), at(-3.0, 0.0));
+        let table = add(&mut d, deck(1.0, 0.2), at(-3.0, 0.6));
+        let truss = add(&mut d, ObjectKind::truss(5.0), at(-3.0, 3.1));
+        let all = [a, b, stage, table, truss];
+        rest(&mut d, &all, true);
+        let loose = add(&mut d, deck(1.0, 0.2), at(2.0, 4.0));
+        let y = |d: &Document, id| d.scene.get(id).unwrap().transform.position.y;
+        let state = |d: &Document| d.scene.objects.iter().map(|o| (o.id, o.transform, o.feet.clone())).collect::<Vec<_>>();
+        let before = state(&d);
+        // A drag in two steps, as the viewport does it, and the rest that ends it.
+        for _ in 0..2 {
+            let ids = all.iter().chain([&loose]);
+            let commands = ids.map(|&id| {
+                let t = d.scene.get(id).unwrap().transform;
+                Command::SetTransform { id, transform: Transform { position: t.position + Vec3::X, ..t } }
+            });
+            let commands = commands.collect();
+            d.execute_gesture("drag", Command::Batch { commands }).unwrap();
+        }
+        let commands = rest_again_commands(&d.scene, &[a, b, stage, table, truss, loose]).unwrap();
+        d.execute_joined("drag", Command::Batch { commands }).unwrap();
+        for (id, above) in [(b, 0.0), (stage, 0.0), (table, 0.6), (truss, 3.1)] {
+            assert!((y(&d, id) - y(&d, a) - above).abs() < 2e-3, "{id}: {} {}", y(&d, id), y(&d, a));
+        }
+        assert_eq!(d.scene.get(loose).unwrap().feet, None);
+        let after = state(&d);
+        d.undo().unwrap();
+        assert_eq!(state(&d), before);
+        d.redo().unwrap();
+        assert_eq!(state(&d), after);
+    }
+
+    #[test]
+    fn steep_ground_and_steps_never_bury_a_cabinet() {
+        let mut d = Document::default();
+        add(&mut d, deck(4.0, 1.0), Vec3::ZERO);
+        let sub = add(&mut d, ObjectKind::Speaker { model: SpeakerModel::Sub }, Vec3::new(2.0, 1.0, 0.0));
+        let (tall, low) = (ObjectKind::Block { size: Vec3::ONE, color: [1.0; 3] }, ObjectKind::Block { size: Vec3::ONE, color: [1.0; 3] });
+        let (top, under) = (add(&mut d, tall, Vec3::new(9.0, 5.0, 0.0)), add(&mut d, low, Vec3::new(9.0, 3.0, 0.0)));
+        rest(&mut d, &[sub, top, under], false);
+        let y = |id| d.scene.get(id).unwrap().transform.position.y;
+        let up = d.scene.get(sub).unwrap().transform.rotation() * Vec3::Y;
+        assert!(y(sub) > 0.99 && up.y > 0.999, "{} {up}", y(sub));
+        assert!((y(under) - 0.5).abs() < 1e-3 && (y(top) - 1.5).abs() < 1e-3, "stacked: {} {}", y(under), y(top));
+        let hoist = add(&mut d, ObjectKind::Hoist { chain: 1.0 }, Vec3::Y * 5.0);
+        assert!(rest_commands(&d.scene, &[hoist], true).is_err());
+    }
+
+    #[test]
+    fn foot_lengths_follow_the_shape_and_are_checked() {
+        let mut d = Document::default();
+        let id = add(&mut d, deck(4.0, 1.0), Vec3::ZERO);
+        rest(&mut d, &[id], false);
+        let was = d.scene.get(id).unwrap().feet.clone();
+        assert!(was.as_ref().is_some_and(|f| !f.is_empty()));
+        d.execute(Command::SetKind { id, kind: deck(2.0, 1.0) }).unwrap();
+        assert_eq!(d.scene.get(id).unwrap().feet, Some(Vec::new()));
+        d.undo().unwrap();
+        assert_eq!(d.scene.get(id).unwrap().feet, was);
+        let mut object = d.scene.get(id).unwrap().clone();
+        (object.id, object.feet) = (ObjectId(0), Some(vec![f32::NAN]));
+        assert!(d.execute(Command::Insert { object, index: None }).is_err());
+        d.scene.get_mut(id).unwrap().feet = Some(vec![1e20]);
+        assert!(crate::command::validate_loaded(&mut d.scene).is_err());
     }
 
     #[test]

@@ -377,7 +377,21 @@ pub(crate) fn validate_loaded(scene: &mut Scene) -> Result<(), String> {
             _ => validate_kind(scene, &mut kind).map(|_| ()),
         };
         checked.map_err(|e| format!("object {} ('{}'): {e}", o.id, o.name))?;
-        scene.objects[i].kind = kind;
+        let o = &mut scene.objects[i];
+        check_feet(&kind, &mut o.feet).map_err(|e| format!("object {} ('{}'): {e}", o.id, o.name))?;
+        o.kind = kind;
+    }
+    Ok(())
+}
+
+/// Foot lengths are sane and there is one for each foot; those of another shape are dropped.
+fn check_feet(kind: &ObjectKind, feet: &mut Option<Vec<f32>>) -> Result<(), CommandError> {
+    let Some(f) = feet.as_mut().filter(|f| !f.is_empty()) else { return Ok(()) };
+    if f.iter().any(|f| !f.is_finite() || f.abs() >= 1000.0) {
+        return err("feet must be within 1000 m of the object");
+    }
+    if f.len() != crate::geometry::feet(kind).len() {
+        f.clear();
     }
     Ok(())
 }
@@ -422,6 +436,7 @@ pub fn apply(scene: &mut Scene, cmd: Command) -> Result<(Command, Outcome), Comm
             }
             check_layer(&object.layer)?;
             let warnings = validate_kind(scene, &mut object.kind)?;
+            check_feet(&object.kind, &mut object.feet)?;
             if object.id.0 == 0 {
                 object.id = scene.alloc_id();
             } else if scene.get(object.id).is_some() {
@@ -528,8 +543,14 @@ pub fn apply(scene: &mut Scene, cmd: Command) -> Result<(Command, Outcome), Comm
         Command::SetKind { id, mut kind } => {
             let warnings = validate_kind(scene, &mut kind)?;
             let o = find_mut(scene, id)?;
-            let old = std::mem::replace(&mut o.kind, kind);
-            (Command::SetKind { id, kind: old }, Outcome { affected: vec![id], warnings })
+            // The feet are elsewhere in the new shape: their lengths no longer mean anything.
+            let moved = o.feet.as_ref().is_some_and(|f| !f.is_empty()) && crate::geometry::feet(&o.kind) != crate::geometry::feet(&kind);
+            let mut inverse = Command::SetKind { id, kind: std::mem::replace(&mut o.kind, kind) };
+            if moved {
+                let feet = o.feet.replace(Vec::new());
+                inverse = Command::Batch { commands: vec![inverse, Command::SetFeet { id, feet }] };
+            }
+            (inverse, Outcome { affected: vec![id], warnings })
         }
         Command::SetFixtureState { id, state } => {
             let o = find_mut(scene, id)?;
@@ -584,11 +605,9 @@ pub fn apply(scene: &mut Scene, cmd: Command) -> Result<(Command, Outcome), Comm
             let old = std::mem::replace(&mut o.layer, layer);
             (Command::SetLayer { id, layer: old }, one(id))
         }
-        Command::SetFeet { id, feet } => {
-            if feet.iter().flatten().any(|f| !f.is_finite() || f.abs() >= 1000.0) {
-                return err("feet must be within 1000 m of the object");
-            }
+        Command::SetFeet { id, mut feet } => {
             let o = find_mut(scene, id)?;
+            check_feet(&o.kind, &mut feet)?;
             let old = std::mem::replace(&mut o.feet, feet);
             (Command::SetFeet { id, feet: old }, one(id))
         }
@@ -698,6 +717,27 @@ impl Document {
     pub fn execute_gesture(&mut self, key: &str, cmd: Command) -> Result<Outcome, CommandError> {
         let merge = self.gesture.as_deref() == Some(key) && !self.undo.is_empty();
         let out = self.push(cmd, merge)?;
+        self.gesture = Some(key.to_owned());
+        Ok(out)
+    }
+
+    /// Like `execute_gesture`, for a different command that ends the interaction: one undo step
+    /// takes back both, also what only this one changed.
+    pub fn execute_joined(&mut self, key: &str, cmd: Command) -> Result<Outcome, CommandError> {
+        let before = (self.gesture.as_deref() == Some(key)).then(|| self.undo.pop()).flatten();
+        let done = self.push(cmd, false);
+        if let Some(before) = before {
+            let last = if done.is_ok() { self.undo.pop() } else { None };
+            let mut commands = Vec::new();
+            for c in last.into_iter().chain([before]) {
+                match c {
+                    Command::Batch { commands: more } => commands.extend(more),
+                    c => commands.push(c),
+                }
+            }
+            self.undo.push(Command::Batch { commands });
+        }
+        let out = done?;
         self.gesture = Some(key.to_owned());
         Ok(out)
     }

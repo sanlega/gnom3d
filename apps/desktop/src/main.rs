@@ -940,14 +940,21 @@ impl App {
 
     /// Stands `ids` on the ground under them, as part of the undo step of `key`.
     fn rest(&mut self, ids: &[ObjectId], together: bool, key: &str) -> bool {
-        match ground::rest_commands(self.scene(), ids, together) {
-            Ok(commands) => self.exec_gesture(key.into(), Command::Batch { commands }),
-            Err(e) => {
-                self.status = format!("Error: {e}");
-                return false;
+        let commands = ground::rest_commands(self.scene(), ids, together);
+        self.join(commands, key)
+    }
+
+    fn join(&mut self, commands: Result<Vec<Command>, String>, key: &str) -> bool {
+        let done = commands.and_then(|commands| {
+            if commands.is_empty() {
+                return Ok(());
             }
+            self.mcp.session.doc.execute_joined(key, Command::Batch { commands }).map(|_| ()).map_err(|e| e.to_string())
+        });
+        if let Err(e) = &done {
+            self.status = format!("Error: {e}");
         }
-        true
+        done.is_ok()
     }
 
     fn rest_selected(&mut self, together: bool) {
@@ -958,22 +965,10 @@ impl App {
         self.mcp.session.doc.end_gesture();
     }
 
-    /// After a move: what rested on the ground rests again. Structures that shared one height keep
-    /// sharing it, with the trusses and fixtures of the selection on them.
+    /// After a move: what rested on the ground rests again.
     fn rest_again(&mut self, ids: &[ObjectId], key: &str) {
-        let resting: Vec<ObjectId> = ids.iter().copied().filter(|&id| self.rests(id)).collect();
-        if resting.is_empty() {
-            return;
-        }
-        let heights = resting
-            .iter()
-            .filter(|&&id| {
-                self.scene().get(id).is_some_and(|o| !geometry::feet(&o.kind).is_empty() && !matches!(o.kind, ObjectKind::Audience { .. }))
-            })
-            .filter_map(|&id| self.scene().world_transform(id).map(|t| t.position.y));
-        let (n, lo, hi) = heights.fold((0, f32::MAX, f32::MIN), |(n, lo, hi), y| (n + 1, lo.min(y), hi.max(y)));
-        let together = ids.len() > 1 && n > 0 && hi - lo < 0.002;
-        self.rest(if together { ids } else { &resting }, together, key);
+        let commands = ground::rest_again_commands(self.scene(), ids);
+        self.join(commands, key);
     }
 
     /// Commands that change nothing, put first in an edit that will end by resting `ids` again: an
@@ -2571,12 +2566,14 @@ impl App {
     fn arrange_panel(&mut self, ui: &mut egui::Ui) {
         let n = self.selection.len();
         let mut job = None;
+        let mut lifted = false;
         theme::props(ui, "arrange", |ui| {
             theme::prop(ui, "Alinear", |ui| {
                 for a in Axis::ALL {
                     let b = ui.add_enabled(n >= 2, egui::Button::new(format!("{a:?}")));
                     if b.on_hover_text("Alinea con el objeto principal (el último clicado)").clicked() {
                         job = Some(arrange::align(self.scene(), &self.ordered_selection(), a));
+                        lifted = a == Axis::Y;
                     }
                 }
             });
@@ -2585,6 +2582,7 @@ impl App {
                     let b = ui.add_enabled(n >= 3, egui::Button::new(format!("{a:?}")));
                     if b.on_hover_text("Reparte a distancias iguales entre los dos extremos").clicked() {
                         job = Some(arrange::distribute(self.scene(), &self.selection, a));
+                        lifted = a == Axis::Y;
                     }
                 }
             });
@@ -2609,6 +2607,7 @@ impl App {
                 let (offset, rot) =
                     if self.array_circular { (Vec3::ZERO, 360.0 / self.array_count as f32) } else { (self.array_offset, 0.0) };
                 job = Some(arrange::array(self.scene(), &self.selection, self.array_count, offset, rot, self.array_center));
+                lifted = offset.y != 0.0;
             }
             if self.array_circular && ui.small_button("Centro = punto de órbita").clicked() {
                 self.array_center = self.orbit.target;
@@ -2619,11 +2618,27 @@ impl App {
         }
         if let Some(job) = job {
             match job {
-                Ok(commands) => {
+                Ok(mut commands) => {
+                    if lifted {
+                        // Placed at a height on purpose: no longer on the ground.
+                        let mut free = Vec::new();
+                        for c in &mut commands {
+                            match c {
+                                Command::Insert { object, .. } => object.feet = None,
+                                Command::SetTransform { id, .. } => free.push(Command::SetFeet { id: *id, feet: None }),
+                                _ => {}
+                            }
+                        }
+                        commands.extend(free);
+                    }
                     if let Some(o) = self.exec_step("arrange", Command::Batch { commands })
                         && !o.affected.is_empty()
                     {
-                        o.affected.iter().for_each(|&id| self.rest_again(&[id], "arrange"));
+                        // Each on its own ground, not as one rig.
+                        let resting: Vec<ObjectId> = o.affected.iter().copied().filter(|&id| self.rests(id)).collect();
+                        if !resting.is_empty() {
+                            self.rest(&resting, false, "arrange");
+                        }
                         self.selection = o.affected;
                     }
                 }
@@ -4598,7 +4613,9 @@ impl eframe::App for App {
         self.confirm_window(&ctx);
         self.recovery_window(&ctx);
 
+        // Not while dragging, nor at every digit typed.
         if !ctx.input(|i| i.pointer.any_down())
+            && ctx.memory(|m| m.focused().is_none())
             && let Some((id, key)) = self.rerest.take()
         {
             self.rest_again(&[id], &key);
