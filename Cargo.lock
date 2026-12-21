@@ -1406,6 +1406,7 @@ dependencies = [
  "gnom3d-artnet",
  "gnom3d-core",
  "gnom3d-gdtf",
+ "gnom3d-i18n",
  "gnom3d-mcp",
  "gnom3d-mvr",
  "gnom3d-renderer",
@@ -1419,6 +1420,7 @@ version = "1.0.0"
 dependencies = [
  "cpal",
  "gnom3d-core",
+ "gnom3d-i18n",
  "mdns-sd",
  "midir",
  "serde_json",
@@ -1432,6 +1434,7 @@ dependencies = [
  "gnom3d-artnet",
  "gnom3d-core",
  "gnom3d-gdtf",
+ "gnom3d-i18n",
  "gnom3d-mvr",
  "gnom3d-renderer",
  "gnom3d-reports",
@@ -1446,6 +1449,7 @@ dependencies = [
  "flate2",
  "glam",
  "gltf",
+ "gnom3d-i18n",
  "image",
  "ruzstd",
  "serde",
@@ -1457,10 +1461,18 @@ name = "gnom3d-gdtf"
 version = "1.0.0"
 dependencies = [
  "gnom3d-core",
+ "gnom3d-i18n",
  "image",
  "roxmltree",
  "serde",
  "zip",
+]
+
+[[package]]
+name = "gnom3d-i18n"
+version = "1.0.0"
+dependencies = [
+ "sys-locale",
 ]
 
 [[package]]
@@ -1486,6 +1498,7 @@ dependencies = [
  "glam",
  "gnom3d-core",
  "gnom3d-gdtf",
+ "gnom3d-i18n",
  "roxmltree",
  "serde",
  "zip",
@@ -1510,6 +1523,7 @@ version = "1.0.0"
 dependencies = [
  "glam",
  "gnom3d-core",
+ "gnom3d-i18n",
  "krilla",
  "krilla-svg",
  "serde",
@@ -3420,6 +3434,15 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "sys-locale"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8eab9a99a024a169fe8a903cf9d4a3b3601109bcc13bd9e3c6fff259138626c4"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

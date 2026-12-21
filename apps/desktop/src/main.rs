@@ -27,6 +27,7 @@ use gnom3d_core::{
     DrapeStyle, Fixture, FixtureState, ObjectId, ObjectKind, Scene, SceneObject, SpeakerModel, Transform, TrussProfile, geometry, model,
     templates,
 };
+use gnom3d_i18n::{t, tf};
 use gnom3d_mcp::{Config, Server, Session, http};
 use gnom3d_renderer::{FrameStats, LUX_STOPS, Quality, RenderMode, RenderOptions, Renderer};
 use orbit::{Orbit, View};
@@ -44,6 +45,7 @@ const MAX_SCENE_FPS: f32 = 60.0;
 const DEFAULT_MCP_ADDR: &str = "127.0.0.1:7431";
 
 fn main() -> eframe::Result {
+    gnom3d_i18n::init();
     let args: Vec<String> = std::env::args().skip(1).collect();
     // The renderer asks for what eframe does not request by itself: line fill for Wireframe and,
     // where the GPU has them, ray queries for hardware path tracing.
@@ -70,6 +72,34 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native("GNOM3D", options, Box::new(move |cc| Ok(Box::new(App::new(cc, &args)?))))
+}
+
+/// View › Language: follow the system or pick one; the choice is saved for the next start.
+fn language_menu(ui: &mut egui::Ui) {
+    use gnom3d_i18n::{Language, Preference, preference, set_preference, system_language};
+    // Always also in English, so someone stuck in a language they do not read can find it.
+    let title =
+        if gnom3d_i18n::language() == Language::English { "Language".to_string() } else { format!("{} (Language)", t!("Language")) };
+    ui.menu_button(title, |ui| {
+        let current = preference();
+        let system = tf!("System ({lang})", lang = system_language().native_name());
+        let mut choice = None;
+        if ui.radio(current == Preference::System, system).clicked() {
+            choice = Some(Preference::System);
+        }
+        for l in Language::ALL {
+            if ui.radio(current == Preference::Fixed(l), l.native_name()).clicked() {
+                choice = Some(Preference::Fixed(l));
+            }
+        }
+        if let Some(p) = choice {
+            if let Err(e) = set_preference(p) {
+                eprintln!("language not saved: {e}");
+            }
+            ui.ctx().request_repaint();
+            ui.close();
+        }
+    });
 }
 
 /// Colour bar for the lux map, bottom left of `rect`: the renderer's stops, log-spaced like the map.
@@ -1572,6 +1602,7 @@ impl App {
                         }
                     }
                 });
+                language_menu(ui);
                 ui.separator();
                 ui.checkbox(&mut self.rview.open, "Ventana de render realista   R");
                 if ui.button("Biblioteca   L").clicked() {

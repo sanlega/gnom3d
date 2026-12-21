@@ -16,6 +16,7 @@ gnom3d-gdtf = { path = "crates/gdtf" }
 gnom3d-mcp = { path = "crates/mcp_server" }
 gnom3d-mvr = { path = "crates/mvr" }
 gnom3d-reports = { path = "crates/reports" }
+gnom3d-i18n = { path = "crates/i18n" }
 eframe = { version = "0.38", default-features = false, features = ["wgpu", "default_fonts", "accesskit"] }
 glam = { version = "0.34", features = ["serde", "bytemuck"] }
 serde = { version = "1", features = ["derive", "rc"] }

@@ -1,0 +1,10 @@
+[package]
+name = "gnom3d-i18n"
+description = "User-facing text of GNOM3D in English (source) and Spanish (catalogue)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+sys-locale = "0.3"

@@ -10,6 +10,7 @@ name = "gnom3d-cli"
 path = "src/main.rs"
 
 [dependencies]
+gnom3d-i18n = { workspace = true }
 gnom3d-core = { workspace = true }
 gnom3d-gdtf = { workspace = true }
 gnom3d-mvr = { workspace = true }

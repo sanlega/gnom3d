@@ -6,6 +6,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+gnom3d-i18n = { workspace = true }
 gnom3d-core = { workspace = true }
 image = { workspace = true }
 roxmltree = "0.21"
