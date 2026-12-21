@@ -11,6 +11,9 @@ Linux y macOS.
 - Haze en vistas ortogonales (Planta, Alzado, Perfil): el cono de cada haz se resuelve desde el punto
   del rayo más cercano al foco; con la cámara a cientos de metros la precisión de 32 bits oscurecía
   el haze (−8 % a 500 m en Metal). Las vistas en perspectiva no cambian.
+- Fotorrealista: al girar la cámara ya no quedan estelas de los haces. El haze tiene su propio
+  historial, corto mientras la cámara se mueve (depende de la dirección de la vista, no de la
+  superficie de detrás), y el historial de las superficies se reproyecta con interpolación bilineal.
 
 - Corregido: la app mostraba las vistas 3D (principal, «Render realista» y biblioteca) más oscuras y
   saturadas que la imagen exportada, por decodificar el sRGB dos veces. Ahora coinciden; quien hubiera
