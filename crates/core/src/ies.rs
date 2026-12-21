@@ -21,6 +21,7 @@
 //! and require angles to stay in range (`0..=180°` vertical, `0..=360°` horizontal) and be
 //! strictly monotonically increasing.
 
+use gnom3d_i18n::tf;
 use serde::Serialize;
 
 /// Largest photometric file accepted (real files are a few KB).
@@ -67,7 +68,7 @@ pub fn apply_commands(
             if lumens.is_finite() && lumens > 0.0 {
                 t.luminous_flux_lm = lumens;
             }
-            t.notes = format!("{} Fotometría medida: {file_name} ({}).", base.notes, phot.source);
+            t.notes = tf!("{notes} Measured photometry: {file} ({source}).", notes = base.notes, file = file_name, source = phot.source);
             t.beam_profile = Some(samples.clone());
             t.validate()?;
             commands.push(Command::SetFixtureType { id: new_id.clone(), fixture_type: Some(Box::new(t)) });

@@ -4,11 +4,14 @@ use glam::Vec3;
 use gnom3d_core::camera::Camera;
 use gnom3d_core::project::{self, ProjectFile};
 use gnom3d_core::{ObjectKind, dmx, fixtures, templates};
+use gnom3d_i18n::{t, tf};
 use gnom3d_renderer::{Look, Quality, RenderMode, RenderOptions, Renderer, ToneMapper};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-const USAGE: &str = "gnom3d-cli — GNOM3D command line
+/// Help text, in the user's language.
+fn usage() -> &'static str {
+    t!("gnom3d-cli — GNOM3D command line
 
 USAGE:
   gnom3d-cli new <file.g3d> [--template empty|concert|theatre|club|arena|outdoor] [--fixtures N] [--name NAME]
@@ -33,12 +36,14 @@ USAGE:
   gnom3d-cli import-splat <file.g3d> <capture.ply|.splat|.spz> [--scale METRES_PER_UNIT] [--at x,y,z]
   gnom3d-cli rest <file.g3d> [--only NAME_OR_LAYER_PART] [--together]   (stand objects on the ground under them)
 
-Quality: ultra_low | low | medium | high | ultra";
+Quality: ultra_low | low | medium | high | ultra")
+}
 
 fn main() {
+    gnom3d_i18n::init();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Err(e) = run(&args) {
-        eprintln!("error: {e}");
+        eprintln!("{}", tf!("error: {e}", e = e));
         std::process::exit(1);
     }
 }
@@ -52,34 +57,36 @@ fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
 }
 
 fn num<T: std::str::FromStr>(args: &[String], name: &str, default: T) -> Result<T, String> {
-    flag(args, name).map_or(Ok(default), |v| v.parse().map_err(|_| format!("{name}: invalid number '{v}'")))
+    flag(args, name).map_or(Ok(default), |v| v.parse().map_err(|_| tf!("{name}: invalid number '{v}'", name = name, v = v)))
 }
 
 fn vec3(s: &str) -> Result<Vec3, String> {
-    let v: Vec<f32> = s.split(',').map(|x| x.trim().parse::<f32>()).collect::<Result<_, _>>().map_err(|_| format!("bad vector '{s}'"))?;
-    (v.len() == 3).then(|| Vec3::new(v[0], v[1], v[2])).ok_or(format!("expected x,y,z, got '{s}'"))
+    let v: Vec<f32> =
+        s.split(',').map(|x| x.trim().parse::<f32>()).collect::<Result<_, _>>().map_err(|_| tf!("bad vector '{s}'", s = s))?;
+    (v.len() == 3).then(|| Vec3::new(v[0], v[1], v[2])).ok_or_else(|| tf!("expected x,y,z, got '{s}'", s = s))
 }
 
 fn quality(args: &[String]) -> Result<Quality, String> {
     flag(args, "--quality").map_or(Ok(Quality::Medium), |q| {
-        serde_json::from_value(serde_json::Value::String(q.into())).map_err(|_| format!("unknown quality '{q}'"))
+        serde_json::from_value(serde_json::Value::String(q.into())).map_err(|_| tf!("unknown quality '{q}'", q = q))
     })
 }
 
 fn mode(args: &[String]) -> Result<RenderMode, String> {
     flag(args, "--mode").map_or(Ok(RenderMode::Realistic), |m| {
-        serde_json::from_value(serde_json::Value::String(m.into())).map_err(|_| format!("unknown mode '{m}'"))
+        serde_json::from_value(serde_json::Value::String(m.into())).map_err(|_| tf!("unknown mode '{m}'", m = m))
     })
 }
 
 fn tone_mapper(args: &[String]) -> Result<ToneMapper, String> {
     flag(args, "--tonemap").map_or(Ok(ToneMapper::default()), |m| {
-        serde_json::from_value(serde_json::Value::String(m.into())).map_err(|_| format!("unknown tone mapper '{m}' (aces | agx | neutral)"))
+        serde_json::from_value(serde_json::Value::String(m.into()))
+            .map_err(|_| tf!("unknown tone mapper '{m}' (aces | agx | neutral)", m = m))
     })
 }
 
 fn positional(args: &[String], i: usize) -> Result<&str, String> {
-    args.get(i).map(String::as_str).filter(|a| !a.starts_with("--")).ok_or_else(|| USAGE.to_string())
+    args.get(i).map(String::as_str).filter(|a| !a.starts_with("--")).ok_or_else(|| usage().to_string())
 }
 
 fn run(args: &[String]) -> Result<(), String> {
@@ -93,11 +100,11 @@ fn run(args: &[String]) -> Result<(), String> {
                 "club" => templates::club(),
                 "arena" => templates::arena(),
                 "outdoor" => templates::outdoor(),
-                t => return Err(format!("unknown template '{t}'")),
+                other => return Err(tf!("unknown template '{t}'", t = other)),
             };
-            let name = flag(args, "--name").unwrap_or("Untitled show");
+            let name = flag(args, "--name").unwrap_or(t!("Untitled show"));
             project::save(Path::new(path), &ProjectFile::new(name, scene))?;
-            println!("created {path}");
+            println!("{}", tf!("created {path}", path = path));
             Ok(())
         }
         Some("import-gdtf") => {
@@ -108,7 +115,7 @@ fn run(args: &[String]) -> Result<(), String> {
             let mut doc = gnom3d_core::Document::new(p.scene);
             doc.execute(cmd).map_err(|e| e.to_string())?;
             project::save(path, &ProjectFile::new(p.name, doc.scene))?;
-            println!("imported {id}");
+            println!("{}", tf!("imported {id}", id = id));
             for w in warnings {
                 println!("  {w}");
             }
@@ -126,7 +133,7 @@ fn run(args: &[String]) -> Result<(), String> {
             let mut doc = gnom3d_core::Document::new(p.scene);
             doc.execute(gnom3d_core::Command::Batch { commands }).map_err(|e| e.to_string())?;
             project::save(path, &ProjectFile::new(p.name, doc.scene))?;
-            println!("{} fixtures now use {}", ids.len(), types.join(", "));
+            println!("{}", tf!("{n} fixtures now use {types}", n = ids.len(), types = types.join(", ")));
             Ok(())
         }
         Some("export-gdtf") => {
@@ -135,17 +142,17 @@ fn run(args: &[String]) -> Result<(), String> {
                 project::load(Path::new(project))?;
             }
             let id = positional(args, 1)?;
-            let t = gnom3d_core::fixtures::find(id).ok_or_else(|| format!("unknown fixture type {id}"))?;
+            let t = gnom3d_core::fixtures::find(id).ok_or_else(|| tf!("unknown fixture type {id}", id = id))?;
             let out = positional(args, 2)?;
             std::fs::write(out, gnom3d_gdtf::to_gdtf(t)?).map_err(|e| e.to_string())?;
-            println!("wrote {out}");
+            println!("{}", tf!("wrote {out}", out = out));
             Ok(())
         }
         Some("export-mvr") => {
             let p = project::load(Path::new(positional(args, 1)?))?;
             let out = positional(args, 2)?;
             std::fs::write(out, gnom3d_mvr::export_mvr(&p.scene, &p.name)?).map_err(|e| e.to_string())?;
-            println!("wrote {out}");
+            println!("{}", tf!("wrote {out}", out = out));
             Ok(())
         }
         Some("import-mvr") => {
@@ -156,7 +163,7 @@ fn run(args: &[String]) -> Result<(), String> {
             let mut doc = gnom3d_core::Document::new(p.scene);
             let out = doc.execute(gnom3d_core::Command::Batch { commands }).map_err(|e| e.to_string())?;
             project::save(path, &ProjectFile::new(p.name, doc.scene))?;
-            println!("imported {} objects", out.affected.len());
+            println!("{}", tf!("imported {n} objects", n = out.affected.len()));
             for w in warnings {
                 println!("  {w}");
             }
@@ -170,13 +177,21 @@ fn run(args: &[String]) -> Result<(), String> {
             let start = Instant::now();
             let cloud = gnom3d_core::splat::load_file(file)?;
             let (splats, triangles) = (cloud.splats.len(), cloud.proxy.indices.len() / 3);
-            let name = file.file_stem().map_or("Recinto".into(), |s| s.to_string_lossy().into_owned());
+            let name = file.file_stem().map_or(t!("Venue").into(), |s| s.to_string_lossy().into_owned());
             let commands =
                 gnom3d_core::splat::import_commands(&p.scene, &name, cloud, gnom3d_core::Transform::at(at), num(args, "--scale", 1.0)?);
             let mut doc = gnom3d_core::Document::new(p.scene);
             doc.execute(gnom3d_core::Command::Batch { commands }).map_err(|e| e.to_string())?;
             project::save(path, &ProjectFile::new(p.name, doc.scene))?;
-            println!("imported {splats} splats, proxy of {triangles} triangles, in {:.1} s", start.elapsed().as_secs_f32());
+            println!(
+                "{}",
+                tf!(
+                    "imported {splats} splats, proxy of {triangles} triangles, in {s} s",
+                    splats = splats,
+                    triangles = triangles,
+                    s = format!("{:.1}", start.elapsed().as_secs_f32())
+                )
+            );
             Ok(())
         }
         Some("rest") => {
@@ -190,27 +205,30 @@ fn run(args: &[String]) -> Result<(), String> {
             let out = doc.execute(gnom3d_core::Command::Batch { commands }).map_err(|e| e.to_string())?;
             project::save(path, &ProjectFile::new(p.name, doc.scene))?;
             let n = out.affected.iter().collect::<std::collections::BTreeSet<_>>().len();
-            println!("{n} objects on the ground, in {:.2} s", start.elapsed().as_secs_f32());
+            println!("{}", tf!("{n} objects on the ground, in {s} s", n = n, s = format!("{:.2}", start.elapsed().as_secs_f32())));
             Ok(())
         }
         Some("info") => {
             let p = project::load(Path::new(positional(args, 1)?))?;
             let count = |k: &str| p.scene.objects.iter().filter(|o| o.kind.label() == k).count();
-            println!("name: {}\nformat: {} v{}", p.name, p.format, p.version);
+            println!("{}", tf!("name: {name}\nformat: {format} v{version}", name = p.name, format = p.format, version = p.version));
             println!(
-                "objects: {} (stages {}, trusses {}, truss corners {}, fixtures {}, led_screens {}, blocks {}, haze machines {})",
-                p.scene.objects.len(),
-                count("stage"),
-                count("truss"),
-                count("truss_corner"),
-                count("fixture"),
-                count("led_screen"),
-                count("block"),
-                count("haze_machine")
+                "{}",
+                tf!(
+                    "objects: {n} (stages {stages}, trusses {trusses}, truss corners {corners}, fixtures {fixtures}, LED screens {screens}, blocks {blocks}, haze machines {haze})",
+                    n = p.scene.objects.len(),
+                    stages = count("stage"),
+                    trusses = count("truss"),
+                    corners = count("truss_corner"),
+                    fixtures = count("fixture"),
+                    screens = count("led_screen"),
+                    blocks = count("block"),
+                    haze = count("haze_machine")
+                )
             );
             let universes = dmx::encode(&p.scene);
-            println!("patched universes: {:?}", universes.keys().collect::<Vec<_>>());
-            println!("atmosphere: density {} /m, g {}", p.scene.atmosphere.density, p.scene.atmosphere.anisotropy);
+            println!("{}", tf!("patched universes: {list}", list = format!("{:?}", universes.keys().collect::<Vec<_>>())));
+            println!("{}", tf!("atmosphere: density {d} /m, g {g}", d = p.scene.atmosphere.density, g = p.scene.atmosphere.anisotropy));
             Ok(())
         }
         Some("validate") => {
@@ -228,7 +246,7 @@ fn run(args: &[String]) -> Result<(), String> {
             if issues.is_empty() && hierarchy.is_empty() {
                 Ok(())
             } else {
-                Err(format!("{} patch issue(s), {} hierarchy issue(s)", issues.len(), hierarchy.len()))
+                Err(tf!("{p} patch issue(s), {h} hierarchy issue(s)", p = issues.len(), h = hierarchy.len()))
             }
         }
         Some("render") => {
@@ -280,15 +298,27 @@ fn run(args: &[String]) -> Result<(), String> {
             let (img, stats) = r.capture(&scene, &cam, &opts)?;
             img.save(out).map_err(|e| e.to_string())?;
             println!(
-                "wrote {out} ({}x{}), {} active lights, {} draw calls",
-                img.width(),
-                img.height(),
-                stats.active_lights,
-                stats.draw_calls
+                "{}",
+                tf!(
+                    "wrote {out} ({w}x{h}), {lights} active lights, {calls} draw calls",
+                    out = out,
+                    w = img.width(),
+                    h = img.height(),
+                    lights = stats.active_lights,
+                    calls = stats.draw_calls
+                )
             );
             if opts.mode == RenderMode::PathTraced {
                 let s = start.elapsed().as_secs_f64();
-                println!("{} samples per pixel in {s:.1} s ({:.2} spp/s)", stats.samples, stats.samples as f64 / s);
+                println!(
+                    "{}",
+                    tf!(
+                        "{n} samples per pixel in {s} s ({rate} spp/s)",
+                        n = stats.samples,
+                        s = format!("{s:.1}"),
+                        rate = format!("{:.2}", stats.samples as f64 / s)
+                    )
+                );
             }
             Ok(())
         }
@@ -296,7 +326,7 @@ fn run(args: &[String]) -> Result<(), String> {
         Some("artnet-test") => artnet_test(args),
         Some("report") => report(args),
         Some("logo") => logo(args),
-        _ => Err(USAGE.into()),
+        _ => Err(usage().into()),
     }
 }
 
@@ -307,7 +337,7 @@ fn bench(args: &[String]) -> Result<(), String> {
     let counts: Vec<usize> = flag(args, "--fixtures")
         .unwrap_or("100,500")
         .split(',')
-        .map(|s| s.trim().parse().map_err(|_| format!("bad count '{s}'")))
+        .map(|s| s.trim().parse().map_err(|_| tf!("bad count '{s}'", s = s)))
         .collect::<Result<_, _>>()?;
     let frames: usize = num(args, "--frames", 60)?;
     let opts = RenderOptions {
@@ -377,7 +407,15 @@ fn artnet_test(args: &[String]) -> Result<(), String> {
     if target.starts_with("255.") || target.ends_with(".255:6454") {
         socket.set_broadcast(true).map_err(|e| e.to_string())?;
     }
-    println!("sending {} to {target} for {seconds} s (Ctrl+C to stop)", if sacn { "sACN" } else { "Art-Net" });
+    println!(
+        "{}",
+        tf!(
+            "sending {protocol} to {target} for {seconds} s (Ctrl+C to stop)",
+            protocol = if sacn { "sACN" } else { "Art-Net" },
+            target = target,
+            seconds = seconds
+        )
+    );
     let start = Instant::now();
     let mut seq = 1u8;
     while start.elapsed().as_secs_f32() < seconds {
@@ -436,7 +474,7 @@ fn bench_show(path: &str, args: &[String]) -> Result<(), String> {
             .objects
             .iter()
             .find(|o| o.name == name && matches!(o.kind, ObjectKind::Camera { .. }))
-            .ok_or(format!("no camera named '{name}'"))?;
+            .ok_or_else(|| tf!("no camera named '{name}'", name = name))?;
         let m = worlds.get(&o.id).copied().unwrap_or(o.transform).matrix();
         cam.eye = m.transform_point3(Vec3::ZERO);
         cam.target = cam.eye + m.transform_vector3(Vec3::NEG_Z);
@@ -493,7 +531,7 @@ fn bench_show(path: &str, args: &[String]) -> Result<(), String> {
         let t = frames as f32 / 60.0;
         let (img, _) = r.capture(&scene, &cam, &RenderOptions { frame: frames as u32, time_s: t, ..opts.clone() })?;
         img.save(out).map_err(|e| e.to_string())?;
-        println!("wrote {out}");
+        println!("{}", tf!("wrote {out}", out = out));
     }
     let passes: Vec<String> = gnom3d_renderer::gpu_timer::STAGES.iter().zip(gpu).map(|(k, v)| format!("{k} {:.2}", v / n)).collect();
     println!("gpu ms: {}", passes.join(" | "));
@@ -553,13 +591,13 @@ fn animate(scene: &mut gnom3d_core::Scene, t: f32) {
 
 /// Write the printed paperwork into `out_dir`: dossier, plan and elevation (PDF) and patch (CSV).
 fn logo(args: &[String]) -> Result<(), String> {
-    let path = gnom3d_reports::logo_path().ok_or("no config folder (APPDATA/HOME)")?;
+    let path = gnom3d_reports::logo_path().ok_or(t!("no config folder (APPDATA/HOME)"))?;
     if positional(args, 1)? == "--remove" {
         gnom3d_reports::remove_logo()?;
-        println!("logo removed");
+        println!("{}", t!("logo removed"));
     } else {
         gnom3d_reports::save_logo(Path::new(positional(args, 1)?))?;
-        println!("logo saved to {}", path.display());
+        println!("{}", tf!("logo saved to {path}", path = path.display()));
     }
     Ok(())
 }
@@ -567,11 +605,11 @@ fn logo(args: &[String]) -> Result<(), String> {
 fn report(args: &[String]) -> Result<(), String> {
     let p = project::load(Path::new(positional(args, 1)?))?;
     let out_dir = Path::new(positional(args, 2)?);
-    std::fs::create_dir_all(out_dir).map_err(|e| format!("cannot create {}: {e}", out_dir.display()))?;
+    std::fs::create_dir_all(out_dir).map_err(|e| tf!("cannot create {path}: {e}", path = out_dir.display(), e = e))?;
     for (name, content) in gnom3d_reports::paperwork(&gnom3d_reports::DocInfo::today(&p.name), &p.scene)? {
         let path = out_dir.join(name);
-        std::fs::write(&path, content).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-        println!("wrote {}", path.display());
+        std::fs::write(&path, content).map_err(|e| tf!("cannot write {path}: {e}", path = path.display(), e = e))?;
+        println!("{}", tf!("wrote {out}", out = path.display()));
     }
     Ok(())
 }

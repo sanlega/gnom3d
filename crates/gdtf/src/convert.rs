@@ -12,6 +12,7 @@
 use gnom3d_core::fixtures::{
     self, Attribute, Category, ChannelDef, ColorSlot, ColorSystem, DataSource, DmxMode, DmxRange, FixtureType, RangeEffect,
 };
+use gnom3d_i18n::{t, tf};
 use std::collections::BTreeMap;
 
 use crate::{Channel, ChannelFunction, GdtfFixture, Mode, Wheel};
@@ -37,7 +38,7 @@ pub fn to_fixture_type(g: &GdtfFixture) -> Result<(FixtureType, Vec<String>), St
         Category::Par => "generic.ledpar",
     };
     let base = fixtures::find(base_id).ok_or("generic base type missing")?;
-    let mut estimated = vec!["dimensiones del cuerpo"];
+    let mut estimated = vec![t!("body dimensions")];
 
     let range = |attr: &str| {
         let f = g.modes.iter().flat_map(|m| &m.channels).flat_map(|c| &c.functions).filter(|f| f.attribute == attr);
@@ -54,7 +55,7 @@ pub fn to_fixture_type(g: &GdtfFixture) -> Result<(FixtureType, Vec<String>), St
         (Some((lo, hi)), _) if lo >= 0.1 && hi <= 180.0 => (lo, hi),
         (_, Some(b)) => (b, b),
         _ => {
-            estimated.push("ángulo de haz");
+            estimated.push(t!("beam angle"));
             base.beam_angle_deg
         }
     };
@@ -64,9 +65,9 @@ pub fn to_fixture_type(g: &GdtfFixture) -> Result<(FixtureType, Vec<String>), St
             fallback
         })
     };
-    let luminous_flux_lm = pick(g.beam.as_ref().and_then(|b| b.luminous_flux_lm), base.luminous_flux_lm, "flujo luminoso");
-    let power_w = pick(g.power_w, base.power_w, "potencia");
-    let weight_kg = pick(g.weight_kg, base.weight_kg, "peso");
+    let luminous_flux_lm = pick(g.beam.as_ref().and_then(|b| b.luminous_flux_lm), base.luminous_flux_lm, t!("luminous flux"));
+    let power_w = pick(g.power_w, base.power_w, t!("power"));
+    let weight_kg = pick(g.weight_kg, base.weight_kg, t!("weight"));
 
     let mut ignored = std::collections::BTreeSet::new();
     let modes: Vec<DmxMode> = g.modes.iter().map(|m| mode(m, &g.wheels, &mut ignored)).filter(|m| !m.channels.is_empty()).collect();
@@ -90,21 +91,21 @@ pub fn to_fixture_type(g: &GdtfFixture) -> Result<(FixtureType, Vec<String>), St
     };
 
     if !ignored.is_empty() {
-        warnings.push(format!(
-            "Atributos con canal pero sin simular (sus tablas de funciones dependen de cada foco): {}",
-            ignored.into_iter().collect::<Vec<_>>().join(", ")
+        warnings.push(tf!(
+            "Attributes with a channel but not simulated (their function tables depend on each fixture): {list}",
+            list = ignored.into_iter().collect::<Vec<_>>().join(", ")
         ));
     }
     let gobo_images = gobo_images(g);
     if has("Gobo1") {
         warnings.push(if gobo_images.is_empty() {
-            "Gobos: el GDTF no trae imágenes de gobo legibles; se usan los gobos genéricos de GNOM3D".to_string()
+            t!("Gobos: the GDTF has no readable gobo images; GNOM3D's generic gobos are used").to_string()
         } else {
-            format!("Gobos: {} imágenes de la rueda del GDTF (64 × 64, en escala de grises)", gobo_images.len())
+            tf!("Gobos: {n} images from the GDTF wheel (64 × 64, greyscale)", n = gobo_images.len())
         });
     }
     if !estimated.is_empty() {
-        warnings.push(format!("Estimado a partir del tipo genérico: {}", estimated.join(", ")));
+        warnings.push(tf!("Estimated from the generic type: {list}", list = estimated.join(", ")));
     }
     let data_source = if estimated.len() > 1 { DataSource::Estimated } else { DataSource::Manufacturer };
     let t = FixtureType {
@@ -113,7 +114,7 @@ pub fn to_fixture_type(g: &GdtfFixture) -> Result<(FixtureType, Vec<String>), St
         model: g.name.clone(),
         category,
         data_source,
-        notes: format!("Importado de GDTF. {}", warnings.join(". ")),
+        notes: tf!("Imported from GDTF. {warnings}", warnings = warnings.join(". ")),
         body: base.body,
         weight_kg,
         power_w,
@@ -431,7 +432,7 @@ mod tests {
         let (t, warnings) = to_fixture_type(&g).unwrap();
         assert_eq!(t.category, Category::LedBar);
         assert_eq!(t.data_source, DataSource::Estimated);
-        assert!(warnings.iter().any(|w| w.contains("peso")));
+        assert!(warnings.iter().any(|w| w.contains("weight")));
         assert!(t.id.starts_with("gdtf.unnamed."));
     }
 
@@ -709,7 +710,7 @@ mod tests {
         assert!(t.supports(&Attribute::Shutter) && t.supports(&Attribute::Gobo) && t.supports(&Attribute::GoboRotation));
         assert!(t.supports(&Attribute::Prism));
         assert!(!warnings.iter().any(|w| w.contains("Shutter1") || w.contains("Prism1")), "{warnings:?}");
-        assert!(warnings.iter().any(|w| w.contains("gobos genéricos")));
+        assert!(warnings.iter().any(|w| w.contains("generic gobos")));
 
         fixtures::register(t.clone()).unwrap();
         let mut scene = gnom3d_core::Scene::default();

@@ -8,13 +8,14 @@ use std::fmt::Write as _;
 use std::sync::{Arc, OnceLock};
 
 use gnom3d_core::{ObjectKind, Scene};
+use gnom3d_i18n::{t, tf};
 use krilla::Document;
 use krilla::geom::Size;
 use krilla::page::PageSettings;
 use krilla_svg::{SurfaceExt, SvgSettings};
 
 use crate::svg::{A3_H, A3_W, FONT, PlotView, drawing_svg, escape_xml, fit, fixture_types, series, type_color, type_letter, wrap};
-use crate::{DocInfo, EquipmentKind, PHASE_VOLTAGE_V, Severity, checks, equipment, fmt_num, patch_sheet, truss_loads};
+use crate::{DocInfo, EquipmentKind, PHASE_VOLTAGE_V, Severity, checks, checks_with, equipment, fmt_num, patch_sheet, truss_loads};
 
 const A4_W: f32 = 595.28;
 const A4_H: f32 = 841.89;
@@ -31,6 +32,11 @@ type Toc = Vec<(String, usize)>;
 
 /// A column: title, width (points), right-aligned.
 type Col = (&'static str, f32, bool);
+
+/// Column titles translated as one text (`|`-separated), so they stay consistent.
+fn titles(joined: &'static str) -> Vec<&'static str> {
+    joined.split('|').collect()
+}
 
 #[derive(Clone, Copy, Default)]
 struct RowStyle {
@@ -198,11 +204,15 @@ fn a4_page(info: &DocInfo, section: &str, body: &str, n: usize, total: usize) ->
 <line x1=\"{LEFT}\" y1=\"46\" x2=\"{RIGHT}\" y2=\"46\" stroke=\"{ACCENT}\" stroke-width=\"1\"/>\
 {body}\
 <line x1=\"{LEFT}\" y1=\"{fy}\" x2=\"{RIGHT}\" y2=\"{fy}\" stroke=\"#c9ced8\" stroke-width=\"0.5\"/>\
-<text x=\"{LEFT}\" y=\"{ty}\" font-size=\"7\" fill=\"#666\">Dossier técnico · {show} · {date}</text>\
-<text x=\"{RIGHT}\" y=\"{ty}\" font-size=\"7\" fill=\"#666\" text-anchor=\"end\">Página {n} de {total}</text></svg>",
+<text x=\"{LEFT}\" y=\"{ty}\" font-size=\"7\" fill=\"#666\">{footer}</text>\
+<text x=\"{RIGHT}\" y=\"{ty}\" font-size=\"7\" fill=\"#666\" text-anchor=\"end\">{page}</text></svg>",
+        footer = tf!(
+            "Technical dossier · {show} · {date}",
+            show = escape_xml(&fit(&info.show, 7.0, false, 300.0)),
+            date = escape_xml(&info.date)
+        ),
+        page = tf!("Page {n} of {total}", n = n, total = total),
         right = escape_xml(&fit(&format!("{} · {section}", info.show), 8.0, false, 300.0)),
-        show = escape_xml(&fit(&info.show, 7.0, false, 300.0)),
-        date = escape_xml(&info.date),
         fy = A4_H - 38.0,
         ty = A4_H - 26.0,
     )
@@ -239,7 +249,8 @@ fn cover(info: &DocInfo, scene: &Scene, toc: &[(String, usize)], total: usize) -
     let mut y = 300.0;
     let _ = write!(
         s,
-        "<text x=\"{LEFT}\" y=\"{y}\" font-size=\"10\" font-weight=\"bold\" letter-spacing=\"1.6\" fill=\"{ACCENT}\">DOSSIER TÉCNICO DE ILUMINACIÓN</text>"
+        "<text x=\"{LEFT}\" y=\"{y}\" font-size=\"10\" font-weight=\"bold\" letter-spacing=\"1.6\" fill=\"{ACCENT}\">{}</text>",
+        t!("LIGHTING TECHNICAL DOSSIER")
     );
     y += 40.0;
     for l in wrap(&info.show, 30.0, true, RIGHT - LEFT).iter().take(3) {
@@ -248,25 +259,25 @@ fn cover(info: &DocInfo, scene: &Scene, toc: &[(String, usize)], total: usize) -
     }
     let _ = write!(
         s,
-        "<text x=\"{LEFT}\" y=\"{}\" font-size=\"10\" fill=\"#555\">Fecha de emisión: {}</text>",
+        "<text x=\"{LEFT}\" y=\"{}\" font-size=\"10\" fill=\"#555\">{}</text>",
         y - 8.0,
-        escape_xml(&info.date)
+        tf!("Issue date: {date}", date = escape_xml(&info.date))
     );
     y += 18.0;
 
     let cards = [
-        ("LUMINARIAS", scene.fixtures().count().to_string(), format!("{} tipos", types.len())),
+        (t!("FIXTURES"), scene.fixtures().count().to_string(), tf!("{n} types", n = types.len())),
         (
-            "UNIVERSOS DMX",
+            t!("DMX UNIVERSES"),
             universes.len().to_string(),
-            if unpatched > 0 { format!("{unpatched} sin patch") } else { "todo parcheado".to_owned() },
+            if unpatched > 0 { tf!("{n} not patched", n = unpatched) } else { t!("all patched").to_owned() },
         ),
         (
-            "POTENCIA",
+            t!("POWER"),
             format!("{} kW", fmt_num((power / 100.0).round() / 10.0)),
-            format!("{:.0} A a {PHASE_VOLTAGE_V:.0} V{est}", power / PHASE_VOLTAGE_V),
+            tf!("{a} A at {v} V{est}", a = format!("{:.0}", power / PHASE_VOLTAGE_V), v = format!("{PHASE_VOLTAGE_V:.0}"), est = est),
         ),
-        ("PESO", format!("{weight:.0} kg"), format!("luminarias{est}")),
+        (t!("WEIGHT"), format!("{weight:.0} kg"), tf!("fixtures{est}", est = est)),
     ];
     let cw = (RIGHT - LEFT - 18.0) / 4.0;
     for (i, (k, v, sub)) in cards.iter().enumerate() {
@@ -292,9 +303,9 @@ fn cover(info: &DocInfo, scene: &Scene, toc: &[(String, usize)], total: usize) -
     let errors = found.iter().filter(|c| c.severity == Severity::Error).count();
     let warnings = found.iter().filter(|c| c.severity == Severity::Aviso).count();
     let (color, status) = match (errors, warnings) {
-        (0, 0) => ("#2f9e44", "Comprobaciones: sin errores ni avisos.".to_owned()),
-        (0, w) => ("#c77700", format!("Comprobaciones: {w} aviso(s). Ver el apartado de comprobaciones.")),
-        (e, w) => ("#b3261e", format!("Comprobaciones: {e} error(es) y {w} aviso(s). Ver el apartado de comprobaciones.")),
+        (0, 0) => ("#2f9e44", t!("Checks: no errors or warnings.").to_owned()),
+        (0, w) => ("#c77700", tf!("Checks: {w} warning(s). See the checks section.", w = w)),
+        (e, w) => ("#b3261e", tf!("Checks: {e} error(s) and {w} warning(s). See the checks section.", e = e, w = w)),
     };
     let _ = write!(
         s,
@@ -308,13 +319,14 @@ fn cover(info: &DocInfo, scene: &Scene, toc: &[(String, usize)], total: usize) -
 
     let _ = write!(
         s,
-        "<text x=\"{LEFT}\" y=\"{y}\" font-size=\"9\" font-weight=\"bold\" letter-spacing=\"1.2\" fill=\"{ACCENT}\">CONTENIDO</text>"
+        "<text x=\"{LEFT}\" y=\"{y}\" font-size=\"9\" font-weight=\"bold\" letter-spacing=\"1.2\" fill=\"{ACCENT}\">{}</text>",
+        t!("CONTENTS")
     );
     y += 8.0;
     let mut entries: Vec<(String, String, usize)> =
         toc.iter().enumerate().map(|(i, (t, p))| ((i + 1).to_string(), t.clone(), p + 2)).collect();
-    entries.push(("A3".to_owned(), "Planta de iluminación".to_owned(), total - 1));
-    entries.push(("A3".to_owned(), "Alzado frontal".to_owned(), total));
+    entries.push(("A3".to_owned(), PlotView::Top.title().to_owned(), total - 1));
+    entries.push(("A3".to_owned(), PlotView::Front.title().to_owned(), total));
     for (num, title, page) in entries {
         y += 18.0;
         let tw = crate::svg::text_w(&title, 10.0, false);
@@ -332,7 +344,9 @@ fn cover(info: &DocInfo, scene: &Scene, toc: &[(String, usize)], total: usize) -
     }
 
     let note = wrap(
-        "Generado con GNOM3D. Potencias y pesos de tipos genéricos de la biblioteca son estimados (marcados con *): confirmar con el proveedor y verificar en obra.",
+        t!(
+            "Made with GNOM3D. Power and weight of generic library types are estimates (marked with *): confirm with the supplier and check on site."
+        ),
         7.0,
         false,
         RIGHT - LEFT,
@@ -352,22 +366,23 @@ fn dossier_pages(scene: &Scene) -> (Vec<(String, String)>, Toc) {
     let mut f = Flow::new();
     let equip = equipment(scene);
     let patch = patch_sheet(scene);
-    let found = checks(scene);
+    let found = checks_with(scene, false);
     let types = fixture_types(scene);
     let index_of: BTreeMap<&str, usize> = types.iter().enumerate().map(|(i, (t, _))| (t.as_str(), i)).collect();
     let worlds = scene.world_transforms();
 
     // 1. Equipment.
-    f.section("Equipo");
-    f.heading("Luminarias");
+    f.section(t!("Equipment"));
+    f.heading(t!("Luminaires"));
+    let h = titles(t!("Type|Qty|Model|Manufacturer|W / unit|Power|Weight"));
     let cols: [Col; 7] = [
-        ("Tipo", 34.0, false),
-        ("Cant.", 34.0, true),
-        ("Modelo", 172.0, false),
-        ("Fabricante", 76.0, false),
-        ("W / ud.", 56.0, true),
-        ("Potencia", 66.0, true),
-        ("Peso", 73.28, true),
+        (h[0], 34.0, false),
+        (h[1], 34.0, true),
+        (h[2], 172.0, false),
+        (h[3], 76.0, false),
+        (h[4], 56.0, true),
+        (h[5], 66.0, true),
+        (h[6], 73.28, true),
     ];
     f.table_header(&cols);
     let mut fixtures: Vec<_> = equip.iter().filter(|l| l.kind == EquipmentKind::Fixture).collect();
@@ -394,7 +409,7 @@ fn dossier_pages(scene: &Scene) -> (Vec<(String, String)>, Toc) {
         let cells = [
             String::new(),
             n.to_string(),
-            "Total luminarias".to_owned(),
+            t!("Total fixtures").to_owned(),
             String::new(),
             String::new(),
             format!("{power:.0} W"),
@@ -403,11 +418,12 @@ fn dossier_pages(scene: &Scene) -> (Vec<(String, String)>, Toc) {
         f.row(&cols, &cells, RowStyle { bold: true, ..Default::default() });
         f.gap(4.0);
         f.paragraph(
-            &format!(
-                "{} kW en total: {:.0} A en una fase de {PHASE_VOLTAGE_V:.0} V (I = P / 230), o unos {:.0} A por fase repartido en trifásica. * Estimado: tipo genérico de la biblioteca, no hoja de fabricante.",
-                fmt_num((power / 100.0).round() / 10.0),
-                power / PHASE_VOLTAGE_V,
-                power / PHASE_VOLTAGE_V / 3.0
+            &tf!(
+                "{kw} kW in total: {a} A on one {v} V phase (I = P / 230), or about {a3} A per phase spread over three phases. * Estimated: generic library type, not a manufacturer data sheet.",
+                kw = fmt_num((power / 100.0).round() / 10.0),
+                a = format!("{:.0}", power / PHASE_VOLTAGE_V),
+                v = format!("{PHASE_VOLTAGE_V:.0}"),
+                a3 = format!("{:.0}", power / PHASE_VOLTAGE_V / 3.0)
             ),
             7.0,
             "#555",
@@ -416,8 +432,9 @@ fn dossier_pages(scene: &Scene) -> (Vec<(String, String)>, Toc) {
     let others: Vec<_> = equip.iter().filter(|l| l.kind != EquipmentKind::Fixture).collect();
     if !others.is_empty() {
         f.gap(10.0);
-        f.heading("Escenografía, estructuras y otros equipos");
-        let cols: [Col; 3] = [("Cant.", 44.0, true), ("Elemento", 330.0, false), ("Clase", 137.28, false)];
+        f.heading(t!("Scenery, structures and other equipment"));
+        let h = titles(t!("Qty|Item|Class"));
+        let cols: [Col; 3] = [(h[0], 44.0, true), (h[1], 330.0, false), (h[2], 137.28, false)];
         f.table_header(&cols);
         for (i, l) in others.iter().enumerate() {
             f.row(
@@ -429,21 +446,22 @@ fn dossier_pages(scene: &Scene) -> (Vec<(String, String)>, Toc) {
     }
 
     // 2. Patch by universe.
-    f.section("Hoja de patch DMX");
+    f.section(t!("DMX patch sheet"));
     f.paragraph(
-        "Ordenada por universo y dirección. El color y la letra de cada tipo son los mismos que en el equipo y en los planos.",
+        t!("Sorted by universe and address. Each type keeps the same colour and letter as in the equipment list and the drawings."),
         8.0,
         "#555",
     );
     f.gap(4.0);
+    let h = titles(t!("Type|Address|Name|Model|Mode|Ch|Position"));
     let cols: [Col; 7] = [
-        ("Tipo", 34.0, false),
-        ("Dirección", 50.0, false),
-        ("Nombre", 100.0, false),
-        ("Modelo", 156.0, false),
-        ("Modo", 60.0, false),
-        ("Ch", 24.0, true),
-        ("Posición", 87.28, false),
+        (h[0], 34.0, false),
+        (h[1], 50.0, false),
+        (h[2], 100.0, false),
+        (h[3], 156.0, false),
+        (h[4], 60.0, false),
+        (h[5], 24.0, true),
+        (h[6], 87.28, false),
     ];
     let mut groups: BTreeMap<Option<u16>, Vec<&crate::PatchLine>> = BTreeMap::new();
     for l in &patch {
@@ -455,23 +473,23 @@ fn dossier_pages(scene: &Scene) -> (Vec<(String, String)>, Toc) {
         let used: u32 = rows.iter().filter_map(|l| l.footprint).map(u32::from).sum();
         match key {
             Some(u) => {
-                f.heading(&format!("Universo {u}"));
+                f.heading(&tf!("Universe {u}", u = u));
                 // Channel use bar beside the heading.
                 let (bw, by) = (150.0, f.y - 13.0);
                 let fill = (used as f32 / 512.0).min(1.0) * bw;
                 let color = if used > 512 { "#b3261e" } else { ACCENT };
                 let _ = write!(
                     f.body(),
-                    "<text x=\"{}\" y=\"{}\" font-size=\"7.5\" fill=\"#555\" text-anchor=\"end\">{} aparato(s) · {used} de 512 canales</text>\
+                    "<text x=\"{}\" y=\"{}\" font-size=\"7.5\" fill=\"#555\" text-anchor=\"end\">{}</text>\
 <rect x=\"{}\" y=\"{by}\" width=\"{bw}\" height=\"6\" fill=\"#e3e6ec\"/><rect x=\"{}\" y=\"{by}\" width=\"{fill:.2}\" height=\"6\" fill=\"{color}\"/>",
                     RIGHT - bw - 8.0,
                     by + 6.0,
-                    rows.len(),
+                    tf!("{n} unit(s) · {used} of 512 channels", n = rows.len(), used = used),
                     RIGHT - bw,
                     RIGHT - bw
                 );
             }
-            None => f.heading(&format!("Sin parchear · {} aparato(s)", rows.len())),
+            None => f.heading(&tf!("Not patched · {n} unit(s)", n = rows.len())),
         }
         f.table_header(&cols);
         for (i, l) in rows.iter().enumerate() {
@@ -480,7 +498,7 @@ fn dossier_pages(scene: &Scene) -> (Vec<(String, String)>, Toc) {
             let position = obj.and_then(|o| o.parent).and_then(|p| scene.get(p)).map_or_else(
                 || {
                     if obj.is_some_and(|o| matches!(o.kind, ObjectKind::HazeMachine { .. })) {
-                        "Suelo".to_owned()
+                        t!("Floor").to_owned()
                     } else {
                         "—".to_owned()
                     }
@@ -507,9 +525,11 @@ fn dossier_pages(scene: &Scene) -> (Vec<(String, String)>, Toc) {
     // 3. Truss loads.
     let mut loads = truss_loads(scene);
     if !loads.is_empty() {
-        f.section("Cargas en truss");
+        f.section(t!("Truss loads"));
         f.paragraph(
-            "Peso de las luminarias colgadas de cada truss (el más cercano por encima de cada una). No incluye pantallas, máquinas, cableado, motores ni accesorios. Compáralo con la tabla de carga del fabricante del truss para su luz y apoyos: GNOM3D no conoce el modelo de truss.",
+            t!(
+                "Weight of the fixtures hung on each truss (the nearest one above each fixture). Screens, machines, cabling, hoists and accessories are not included. Compare it with the truss manufacturer's load table for its span and supports: GNOM3D does not know the truss model."
+            ),
             8.0,
             "#555",
         );
@@ -521,19 +541,14 @@ fn dossier_pages(scene: &Scene) -> (Vec<(String, String)>, Toc) {
                 natural_key(&name(a.id)).cmp(&natural_key(&name(b.id)))
             })
         });
-        let cols: [Col; 6] = [
-            ("Truss", 170.0, false),
-            ("Altura", 60.0, true),
-            ("Longitud", 62.0, true),
-            ("Luminarias", 70.0, true),
-            ("Carga", 70.0, true),
-            ("kg/m", 79.28, true),
-        ];
+        let h = titles(t!("Truss|Height|Length|Fixtures|Load|kg/m"));
+        let cols: [Col; 6] =
+            [(h[0], 170.0, false), (h[1], 60.0, true), (h[2], 62.0, true), (h[3], 70.0, true), (h[4], 70.0, true), (h[5], 79.28, true)];
         f.table_header(&cols);
         let (mut total_n, mut total_kg) = (0, 0.0);
         for (i, l) in loads.iter().enumerate() {
             let mark = if l.estimated { " *" } else { "" };
-            let unknown = if l.unknown > 0 { format!(" (+{} sin peso)", l.unknown) } else { String::new() };
+            let unknown = if l.unknown > 0 { tf!(" (+{n} without weight)", n = l.unknown) } else { String::new() };
             total_n += l.count;
             total_kg += l.kg;
             let cells = [
@@ -547,13 +562,13 @@ fn dossier_pages(scene: &Scene) -> (Vec<(String, String)>, Toc) {
             f.row(&cols, &cells, RowStyle { shade: i % 2 == 1, ..Default::default() });
         }
         let cells =
-            ["Total colgado".to_owned(), String::new(), String::new(), total_n.to_string(), format!("{total_kg:.0} kg"), String::new()];
+            [t!("Total hung").to_owned(), String::new(), String::new(), total_n.to_string(), format!("{total_kg:.0} kg"), String::new()];
         f.row(&cols, &cells, RowStyle { bold: true, ..Default::default() });
     }
 
     // 4. Checks (truss loads are the table above).
-    f.section("Comprobaciones");
-    let shown: Vec<_> = found.iter().filter(|c| !c.message.starts_with("Carga colgada en")).collect();
+    f.section(t!("Checks"));
+    let shown: Vec<_> = found.iter().collect();
     for c in &shown {
         let (bg, fg) = match c.severity {
             Severity::Error => ("#b3261e", "#fff"),
@@ -584,7 +599,7 @@ fn dossier_pages(scene: &Scene) -> (Vec<(String, String)>, Toc) {
         f.y += h + 5.0;
     }
     if shown.is_empty() {
-        f.paragraph("Sin observaciones.", 9.0, "#333");
+        f.paragraph(t!("Nothing to report."), 9.0, "#333");
     }
     (f.pages, f.toc)
 }
@@ -604,15 +619,15 @@ fn to_pdf(pages: &[(f32, f32, String)]) -> Result<Vec<u8>, String> {
     let opts = usvg::Options { fontdb: fonts(), ..Default::default() };
     let mut doc = Document::new();
     for (w, h, svg) in pages {
-        let tree = usvg::Tree::from_str(svg, &opts).map_err(|e| format!("página no válida: {e}"))?;
-        let size = Size::from_wh(*w, *h).ok_or("tamaño de página no válido")?;
+        let tree = usvg::Tree::from_str(svg, &opts).map_err(|e| tf!("invalid page: {e}", e = e))?;
+        let size = Size::from_wh(*w, *h).ok_or(t!("invalid page size"))?;
         let mut page = doc.start_page_with(PageSettings::new(size));
         let mut surface = page.surface();
-        surface.draw_svg(&tree, size, SvgSettings::default()).ok_or("no se pudo dibujar la página")?;
+        surface.draw_svg(&tree, size, SvgSettings::default()).ok_or(t!("could not draw the page"))?;
         surface.finish();
         page.finish();
     }
-    doc.finish().map_err(|e| format!("no se pudo generar el PDF: {e:?}"))
+    doc.finish().map_err(|e| tf!("could not make the PDF: {e}", e = format!("{e:?}")))
 }
 
 /// All dossier pages as (width, height, svg): cover, A4 sections, then plan and elevation in A3.
@@ -639,7 +654,7 @@ pub(crate) fn check_logo(logo: &crate::Logo) -> Result<(), String> {
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"50\">{}</svg>",
         logo.svg_image(0.0, 0.0, 100.0, 50.0, "xMidYMid")
     );
-    to_pdf(&[(100.0, 50.0, svg)]).map(drop).map_err(|_| "la imagen del logo está dañada o no se puede leer".to_owned())
+    to_pdf(&[(100.0, 50.0, svg)]).map(drop).map_err(|_| t!("the logo image is damaged or cannot be read").to_owned())
 }
 
 /// One drawing (plan or front elevation) as a single A3 PDF page.
@@ -663,6 +678,7 @@ mod tests {
 
     #[test]
     fn dossier_paginates_and_converts_to_pdf() {
+        let _lang = crate::lang_lock(gnom3d_i18n::Language::Spanish);
         let logo = Logo::from_bytes(PNG.to_vec()).unwrap();
         let info = DocInfo { show: "Prueba & <show>".into(), date: "2026-12-16".into(), logo: Some(logo) };
         let scene = templates::concert(120);

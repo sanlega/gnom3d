@@ -286,14 +286,14 @@ fn reports_mvr_and_gdtf_stay_inside_the_root() {
     let mut s = server(root.clone(), false);
     ok(&mut s, "project_create", json!({ "name": "R", "template": "club" }));
     let rider = ok(&mut s, "report_get", json!({ "kind": "rider" }));
-    assert!(rider["markdown"].as_str().unwrap().contains("Rider"));
+    assert!(rider["markdown"].as_str().unwrap().contains("Technical rider"));
     assert!(ok(&mut s, "report_get", json!({ "kind": "checks" }))["checks"].is_array());
     ok(&mut s, "report_export", json!({ "path": "plot.svg" }));
     assert!(std::fs::read_to_string(root.join("plot.svg")).unwrap().contains("<svg"));
     assert_eq!(call(&mut s, "report_export", json!({ "path": "plot.svg" }))["isError"], true, "overwrite needs confirm");
     assert_eq!(call(&mut s, "report_export", json!({ "path": "../escape.md" }))["isError"], true);
     assert_eq!(call(&mut s, "report_export", json!({ "path": "x.exe" }))["isError"], true);
-    assert!(ok(&mut s, "report_get", json!({ "kind": "elevation_svg" }))["svg"].as_str().unwrap().contains("Alzado frontal"));
+    assert!(ok(&mut s, "report_get", json!({ "kind": "elevation_svg" }))["svg"].as_str().unwrap().contains("Front elevation"));
     ok(&mut s, "report_export", json!({ "path": "elevation.svg", "view": "front" }));
     assert_eq!(call(&mut s, "report_export", json!({ "path": "side.svg", "view": "side" }))["isError"], true);
     // MVR out and back in doubles the fixtures, in one undo step.

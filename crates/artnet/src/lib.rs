@@ -95,7 +95,7 @@ pub enum TimeCodeSource {
 impl TimeCodeSource {
     pub fn label(self) -> &'static str {
         match self {
-            TimeCodeSource::None => "Ninguno",
+            TimeCodeSource::None => gnom3d_i18n::t!("None"),
             TimeCodeSource::ArtNet => "Art-Net",
             TimeCodeSource::Midi => "MIDI",
             TimeCodeSource::Ltc => "LTC",

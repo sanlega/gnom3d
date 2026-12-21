@@ -8,6 +8,7 @@ use eframe::egui::{self, Color32, RichText, Sense};
 use glam::Vec2;
 use gnom3d_core::camera::Camera;
 use gnom3d_core::{ObjectId, ObjectKind, Scene};
+use gnom3d_i18n::{t, tf};
 use gnom3d_renderer::{FrameStats, Look, Quality, RenderMode, RenderOptions, Renderer, ToneMapper};
 use std::time::{Duration, Instant};
 
@@ -23,32 +24,34 @@ pub enum Source {
 }
 
 /// Camera presets: how a kind of camera would record the show.
-const LOOKS: [(&str, &str, ToneMapper, Look); 4] = [
-    (
-        "Natural",
-        "Lo que ve el ojo: colores de los LED tal cual, sin retoque",
-        ToneMapper::Neutral,
-        Look { white_balance_k: 6500.0, contrast: 1.0, saturation: 1.0, vignette: 0.0 },
-    ),
-    (
-        "Cine",
-        "Cámara de cine: las luces fuertes se van a blanco con suavidad, algo más de contraste",
-        ToneMapper::Agx,
-        Look { white_balance_k: 6000.0, contrast: 1.15, saturation: 1.15, vignette: 0.2 },
-    ),
-    (
-        "Foto concierto",
-        "Negros profundos, color intenso y viñeta, como una foto de festival",
-        ToneMapper::Agx,
-        Look { white_balance_k: 5600.0, contrast: 1.35, saturation: 1.3, vignette: 0.35 },
-    ),
-    (
-        "Televisión",
-        "Cámara de broadcast balanceada a 5600 K: imagen limpia y brillante",
-        ToneMapper::Aces,
-        Look { white_balance_k: 5600.0, contrast: 0.9, saturation: 1.05, vignette: 0.0 },
-    ),
-];
+fn looks() -> [(&'static str, &'static str, ToneMapper, Look); 4] {
+    [
+        (
+            t!("Natural"),
+            t!("What the eye sees: LED colors as they are, untouched"),
+            ToneMapper::Neutral,
+            Look { white_balance_k: 6500.0, contrast: 1.0, saturation: 1.0, vignette: 0.0 },
+        ),
+        (
+            t!("Cinema"),
+            t!("Cinema camera: bright lights roll off to white smoothly, a bit more contrast"),
+            ToneMapper::Agx,
+            Look { white_balance_k: 6000.0, contrast: 1.15, saturation: 1.15, vignette: 0.2 },
+        ),
+        (
+            t!("Concert photo"),
+            t!("Deep blacks, strong color and vignette, like a festival photo"),
+            ToneMapper::Agx,
+            Look { white_balance_k: 5600.0, contrast: 1.35, saturation: 1.3, vignette: 0.35 },
+        ),
+        (
+            t!("Television"),
+            t!("Broadcast camera balanced to 5600 K: clean, bright picture"),
+            ToneMapper::Aces,
+            Look { white_balance_k: 5600.0, contrast: 0.9, saturation: 1.05, vignette: 0.0 },
+        ),
+    ]
+}
 
 pub struct RenderView {
     pub open: bool,
@@ -92,7 +95,7 @@ pub struct RenderView {
     /// Path tracing: the scene as it was when the refinement started, and the document revision.
     frozen: Option<(Scene, u64, f32)>,
     refreeze: bool,
-    /// Bumped by "Capturar el show ahora", so the refinement restarts even when converged.
+    /// Bumped by "Capture the show now", so the refinement restarts even when converged.
     freeze_gen: u32,
     minimized: bool,
     /// Last message about saving an image.
@@ -198,7 +201,7 @@ impl App {
     fn realistic_options(&self) -> RenderOptions {
         let rv = &self.rview;
         let (w, h) = rv.size;
-        // The Resolución control is the internal resolution: undo the quality's own scale, which
+        // The Resolution control is the internal resolution: undo the quality's own scale, which
         // the renderer applies on top (Ultra would otherwise trace 2.25× the pixels).
         let s = rv.scale.clamp(0.25, 1.0) / rv.quality.render_scale();
         RenderOptions {
@@ -310,7 +313,7 @@ impl App {
         // needs one more frame to show.
         let before = self.render_state_key();
         let id = egui::ViewportId::from_hash_of("gnom3d-realistic-render");
-        let builder = egui::ViewportBuilder::default().with_title("GNOM3D · Render realista").with_inner_size([1440.0, 820.0]);
+        let builder = egui::ViewportBuilder::default().with_title(t!("GNOM3D · Realistic render")).with_inner_size([1440.0, 820.0]);
         ctx.show_viewport_immediate(id, builder, |ui, _class| {
             if ui.input(|i| i.viewport().close_requested()) {
                 self.rview.open = false;
@@ -340,20 +343,20 @@ impl App {
                 ui,
                 &mut self.rview.mode,
                 &[
-                    (RenderMode::Realistic, "Realista", "Simulación fotométrica en tiempo real: haces, haze, sombras, reflejos"),
+                    (RenderMode::Realistic, t!("Realistic"), t!("Real-time photometric simulation: beams, haze, shadows, reflections")),
                     (
                         RenderMode::PathTraced,
-                        "Fotorrealista",
-                        "Path tracing: luz rebotada exacta. Congela la escena y la refina hasta las muestras elegidas",
+                        t!("Photorealistic"),
+                        t!("Path tracing: exact bounced light. Freezes the scene and refines it up to the chosen samples"),
                     ),
-                    (RenderMode::LuxMap, "Lux", "Iluminancia sobre las superficies, solo con la luz del show"),
-                    (RenderMode::Clay, "Arcilla", "Luz y sombras sobre material gris neutro, sin haze"),
-                    (RenderMode::BeamsOnly, "Haces", "Solo los haces y las lentes sobre negro"),
-                    (RenderMode::Wireframe, "Alambre", "Aristas sobre relleno oscuro"),
+                    (RenderMode::LuxMap, t!("Lux"), t!("Illuminance on surfaces, from the show's light only")),
+                    (RenderMode::Clay, t!("Clay"), t!("Light and shadows on a neutral gray material, no haze")),
+                    (RenderMode::BeamsOnly, t!("Beams"), t!("Only the beams and lenses on black")),
+                    (RenderMode::Wireframe, t!("Wireframe"), t!("Edges over a dark fill")),
                 ],
             );
             ui.separator();
-            ui.label(RichText::new("Calidad").color(theme::MUTED));
+            ui.label(RichText::new(t!("Quality")).color(theme::MUTED));
             egui::ComboBox::from_id_salt("render-quality").selected_text(quality_name(self.rview.quality)).show_ui(ui, |ui| {
                 for q in Quality::ALL {
                     ui.selectable_value(&mut self.rview.quality, q, quality_name(q));
@@ -361,8 +364,8 @@ impl App {
             });
             ui.separator();
             if ui
-                .button("Guardar imagen…")
-                .on_hover_text("Guarda en PNG la imagen tal como se ve, a la resolución interna del render")
+                .button(t!("Save image…"))
+                .on_hover_text(t!("Saves the picture as PNG, as seen, at the render's internal resolution"))
                 .clicked()
             {
                 self.save_render();
@@ -371,18 +374,24 @@ impl App {
                 let s = &self.rview.stats;
                 let detail = if self.rview.mode == RenderMode::PathTraced {
                     let rt = self.rview.renderer.as_ref().is_some_and(|r| r.path_hardware_active());
-                    format!(
-                        "{} / {} muestras · {}",
-                        s.samples.min(self.rview.max_samples),
-                        self.rview.max_samples,
-                        if rt { "RT por hardware" } else { "RT por software" }
+                    tf!(
+                        "{n} / {max} samples · {rt}",
+                        n = s.samples.min(self.rview.max_samples),
+                        max = self.rview.max_samples,
+                        rt = if rt { t!("Hardware RT") } else { t!("Software RT") }
                     )
                 } else {
                     format!("CPU {:.1} ms", s.cpu_ms)
                 };
                 ui.label(
-                    RichText::new(format!("{}×{} · {} luces · {detail}", s.internal_width, s.internal_height, s.active_lights))
-                        .color(theme::MUTED),
+                    RichText::new(tf!(
+                        "{w}×{h} · {n} lights · {detail}",
+                        w = s.internal_width,
+                        h = s.internal_height,
+                        n = s.active_lights,
+                        detail = detail
+                    ))
+                    .color(theme::MUTED),
                 );
                 if !self.rview.note.is_empty() {
                     ui.label(RichText::new(&self.rview.note).color(theme::status_color(&self.rview.note)));
@@ -392,28 +401,28 @@ impl App {
     }
 
     fn path_section(&mut self, ui: &mut egui::Ui) {
-        theme::section(ui, "Fotorrealista", true, |ui| {
+        theme::section(ui, t!("Photorealistic"), true, |ui| {
             let max = self.rview.max_samples;
             let s = self.rview.stats.samples.min(max);
             ui.add(egui::ProgressBar::new(s as f32 / max as f32).text(if s >= max {
-                format!("Terminado · {max} muestras")
+                tf!("Done · {max} samples", max = max)
             } else {
-                format!("{s} / {max} muestras")
+                tf!("{n} / {max} samples", n = s, max = max)
             }));
             theme::props(ui, "render-path", |ui| {
-                theme::prop(ui, "Muestras", |ui| {
-                    for (n, tip) in [(64, "Vista previa rápida"), (256, "Buena para revisar"), (1024, "Imagen final, la más limpia")] {
+                theme::prop(ui, t!("Samples"), |ui| {
+                    for (n, tip) in [(64, t!("Quick preview")), (256, t!("Good for checking")), (1024, t!("Final image, the cleanest"))] {
                         ui.selectable_value(&mut self.rview.max_samples, n, n.to_string()).on_hover_text(tip);
                     }
                 });
-                theme::prop(ui, "Quitar ruido", |ui| {
-                    theme::toggle(ui, &mut self.rview.denoise, "Activado")
-                        .on_hover_text("Filtro que respeta bordes: imagen limpia desde las primeras muestras; se retira solo al refinarse");
+                theme::prop(ui, t!("Denoise"), |ui| {
+                    theme::toggle(ui, &mut self.rview.denoise, t!("Enabled"))
+                        .on_hover_text(t!("Edge-aware filter: a clean picture from the first samples; it fades out as the image refines"));
                 });
             });
             if ui
-                .button("Capturar el show ahora")
-                .on_hover_text("Vuelve a tomar la escena (DMX, vídeo, haze) tal como está en este momento y empieza de nuevo")
+                .button(t!("Capture the show now"))
+                .on_hover_text(t!("Takes the scene again (DMX, video, haze) as it is right now and starts over"))
                 .clicked()
             {
                 self.rview.refreeze = true;
@@ -421,7 +430,9 @@ impl App {
             }
             theme::hint(
                 ui,
-                "La escena se congela al empezar para que el show en marcha no reinicie el cálculo. Mover la cámara o editar el documento empieza de nuevo.",
+                t!(
+                    "The scene is frozen at the start so the running show does not restart the calculation. Moving the camera or editing the document starts over."
+                ),
             );
         });
     }
@@ -431,7 +442,7 @@ impl App {
         if path {
             self.path_section(ui);
         }
-        theme::section(ui, "Vista", true, |ui| {
+        theme::section(ui, t!("Viewpoint"), true, |ui| {
             let cameras: Vec<(ObjectId, String)> = self
                 .scene()
                 .objects
@@ -446,15 +457,15 @@ impl App {
             }
             let was = self.rview.source;
             let label = match self.rview.source {
-                Source::Viewport => "Igual que el visor".to_string(),
-                Source::Free => "Cámara libre".to_string(),
-                Source::Scene(id) => cameras.iter().find(|c| c.0 == id).map_or("Cámara libre".into(), |c| c.1.clone()),
+                Source::Viewport => t!("Same as viewport").to_string(),
+                Source::Free => t!("Free camera").to_string(),
+                Source::Scene(id) => cameras.iter().find(|c| c.0 == id).map_or(t!("Free camera").into(), |c| c.1.clone()),
             };
             theme::props(ui, "render-view", |ui| {
-                theme::prop(ui, "Cámara", |ui| {
+                theme::prop(ui, t!("Camera"), |ui| {
                     egui::ComboBox::from_id_salt("render-source").selected_text(label).width(170.0).show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.rview.source, Source::Viewport, "Igual que el visor");
-                        ui.selectable_value(&mut self.rview.source, Source::Free, "Cámara libre");
+                        ui.selectable_value(&mut self.rview.source, Source::Viewport, t!("Same as viewport"));
+                        ui.selectable_value(&mut self.rview.source, Source::Free, t!("Free camera"));
                         for (id, name) in &cameras {
                             ui.selectable_value(&mut self.rview.source, Source::Scene(*id), name);
                         }
@@ -466,21 +477,25 @@ impl App {
                     self.rview.focal_mm = focal_mm(cam.fov_y_deg).clamp(12.0, 200.0);
                     self.rview.orbit = orbit_from(&cam, fov_deg(self.rview.focal_mm));
                 }
-                theme::prop(ui, "Objetivo", |ui| {
+                theme::prop(ui, t!("Lens"), |ui| {
                     ui.add_enabled(
                         self.rview.source == Source::Free,
                         egui::Slider::new(&mut self.rview.focal_mm, 12.0..=200.0)
                             .logarithmic(true)
                             .custom_formatter(|v, _| format!("{v:.0} mm")),
                     )
-                    .on_hover_text(format!(
-                        "Distancia focal (equivalente full frame): {:.0}° de campo vertical. Solo en la cámara libre: la del visor y las del show tienen su propio objetivo.",
-                        fov_deg(self.rview.focal_mm)
+                    .on_hover_text(tf!(
+                        "Focal length (full-frame equivalent): {fov}° vertical field of view. Free camera only: the viewport's and the show's cameras have their own lens.",
+                        fov = format!("{:.0}", fov_deg(self.rview.focal_mm))
                     ));
                 });
             });
             ui.horizontal(|ui| {
-                if ui.button("Traer vista del visor").on_hover_text("La cámara libre se coloca donde está la del visor").clicked() {
+                if ui
+                    .button(t!("Take viewport view"))
+                    .on_hover_text(t!("Moves the free camera to where the viewport's camera is"))
+                    .clicked()
+                {
                     let cam = self.view_camera();
                     self.rview.focal_mm = focal_mm(cam.fov_y_deg).clamp(12.0, 200.0);
                     self.rview.orbit = orbit_from(&cam, fov_deg(self.rview.focal_mm));
@@ -489,16 +504,18 @@ impl App {
             });
             theme::hint(
                 ui,
-                "Sobre la imagen: arrastra para girar, con la rueda pulsada o Mayús para desplazar; la rueda acerca. Mover la imagen pasa a la cámara libre.",
+                t!(
+                    "On the picture: drag to orbit, middle button or Shift to pan; the wheel zooms. Moving the picture switches to the free camera."
+                ),
             );
         });
-        theme::section(ui, "Exposición", true, |ui| {
+        theme::section(ui, t!("Exposure"), true, |ui| {
             theme::props(ui, "render-exposure", |ui| {
-                theme::prop(ui, "Modo", |ui| {
+                theme::prop(ui, t!("Mode"), |ui| {
                     let mut auto = self.rview.auto_exposure && !path;
                     ui.add_enabled_ui(!path, |ui| {
                         let mut m = auto;
-                        theme::segmented(ui, &mut m, &[(false, "Manual", "Exposición fija: la imagen no cambia con el show"), (true, "Auto", "Mide la imagen como una cámara (ponderada al centro, ignora el cielo negro y las lentes) y se adapta en ~0,5 s")]);
+                        theme::segmented(ui, &mut m, &[(false, t!("Manual"), t!("Fixed exposure: the picture does not change with the show")), (true, t!("Auto"), t!("Meters the picture like a camera (center-weighted, ignores black sky and lenses) and adapts in ~0.5 s"))]);
                         auto = m;
                     });
                     if !path {
@@ -506,25 +523,25 @@ impl App {
                     }
                 });
                 if self.rview.auto_exposure && !path {
-                    theme::prop(ui, "Compensación", |ui| ev_slider(ui, &mut self.rview.ae_comp, 3.0))
-                        .on_hover_text("Más claro (+) o más oscuro (−) que lo que mide la cámara");
+                    theme::prop(ui, t!("Compensation"), |ui| ev_slider(ui, &mut self.rview.ae_comp, 3.0))
+                        .on_hover_text(t!("Brighter (+) or darker (−) than the camera meters"));
                 } else {
-                    theme::prop(ui, "Exposición", |ui| ev_slider(ui, &mut self.rview.ev, 6.0));
+                    theme::prop(ui, t!("Exposure"), |ui| ev_slider(ui, &mut self.rview.ev, 6.0));
                 }
-                theme::prop(ui, "Luz de sala", |ui| {
+                theme::prop(ui, t!("House light"), |ui| {
                     let r = ui
                         .add(egui::Slider::new(&mut self.rview.house_lux, 0.0..=100.0).logarithmic(true).smallest_positive(0.5).custom_formatter(|v, _| format!("{v:.1} lx")))
-                        .on_hover_text("Luz del recinto sin el show (luna, pantallas de servicio, rebote). 0: negro total; 3: noche de festival; 50+: pabellón con luz. Doble clic: 3 lx.");
+                        .on_hover_text(t!("Venue light without the show (moon, service screens, bounce). 0: pitch black; 3: festival night; 50+: lit arena. Double-click: 3 lx."));
                     reset(&r, &mut self.rview.house_lux, 3.0);
                 });
             });
             if path {
-                theme::hint(ui, "En fotorrealista la exposición es manual: un cambio no reinicia el cálculo.");
+                theme::hint(ui, t!("In photorealistic mode exposure is manual: a change does not restart the calculation."));
             }
         });
-        theme::section(ui, "Color", true, |ui| {
+        theme::section(ui, t!("Color"), true, |ui| {
             ui.horizontal_wrapped(|ui| {
-                for (name, tip, tone, look) in LOOKS {
+                for (name, tip, tone, look) in looks() {
                     let on = self.rview.tone == tone && self.rview.look == look;
                     if ui.selectable_label(on, name).on_hover_text(tip).clicked() {
                         self.rview.tone = tone;
@@ -534,34 +551,34 @@ impl App {
             });
             ui.add_space(4.0);
             theme::props(ui, "render-color", |ui| {
-                theme::prop(ui, "Balance blancos", |ui| {
+                theme::prop(ui, t!("White balance"), |ui| {
                     let r = ui.add(egui::Slider::new(&mut self.rview.look.white_balance_k, 2500.0..=10000.0).step_by(50.0).custom_formatter(|v, _| format!("{v:.0} K")))
-                        .on_hover_text("La luz de esta temperatura se ve blanca. 3200 K: el tungsteno se ve blanco y los LED fríos azules. 6500 K: neutro. Doble clic: 6500 K.");
+                        .on_hover_text(t!("Light of this temperature looks white. 3200 K: tungsten looks white and cool LEDs blue. 6500 K: neutral. Double-click: 6500 K."));
                     reset(&r, &mut self.rview.look.white_balance_k, 6500.0);
                 });
                 theme::prop(ui, "", |ui| {
-                    for (k, name) in [(3200.0, "Tungsteno"), (5600.0, "Día"), (6500.0, "Neutro")] {
+                    for (k, name) in [(3200.0, t!("Tungsten")), (5600.0, t!("Daylight")), (6500.0, t!("Neutral"))] {
                         if ui.small_button(name).clicked() {
                             self.rview.look.white_balance_k = k;
                         }
                     }
                 });
-                theme::prop(ui, "Contraste", |ui| {
+                theme::prop(ui, t!("Contrast"), |ui| {
                     let r = ui
                         .add(egui::Slider::new(&mut self.rview.look.contrast, 0.5..=2.0).step_by(0.01))
-                        .on_hover_text("Separa sombras y luces alrededor del gris medio; el blanco sigue siendo blanco. Doble clic: 1.");
+                        .on_hover_text(t!("Spreads shadows and lights around mid gray; white stays white. Double-click: 1."));
                     reset(&r, &mut self.rview.look.contrast, 1.0);
                 });
-                theme::prop(ui, "Saturación", |ui| {
+                theme::prop(ui, t!("Saturation"), |ui| {
                     let r = ui
                         .add(
                             egui::Slider::new(&mut self.rview.look.saturation, 0.0..=2.0)
                                 .custom_formatter(|v, _| format!("{:.0} %", v * 100.0)),
                         )
-                        .on_hover_text("Intensidad del color. Doble clic: 100 %.");
+                        .on_hover_text(t!("Color intensity. Double-click: 100 %."));
                     reset(&r, &mut self.rview.look.saturation, 1.0);
                 });
-                theme::prop(ui, "Altas luces", |ui| {
+                theme::prop(ui, t!("Highlights"), |ui| {
                     egui::ComboBox::from_id_salt("render-curve").selected_text(curve_name(self.rview.tone)).width(170.0).show_ui(
                         ui,
                         |ui| {
@@ -573,47 +590,47 @@ impl App {
                 });
             });
         });
-        theme::section(ui, "Lente", true, |ui| {
+        theme::section(ui, t!("Lens effects"), true, |ui| {
             theme::props(ui, "render-lens", |ui| {
-                theme::prop(ui, "Halo (bloom)", |ui| {
-                    let r = ui.add(theme::percent(&mut self.rview.bloom)).on_hover_text(
-                        "Brillo que se abre alrededor de lentes y puntos calientes, como en una lente real. Doble clic: 25 %.",
-                    );
+                theme::prop(ui, t!("Glow (bloom)"), |ui| {
+                    let r = ui
+                        .add(theme::percent(&mut self.rview.bloom))
+                        .on_hover_text(t!("Glow that opens around lenses and hot spots, as in a real lens. Double-click: 25 %."));
                     reset(&r, &mut self.rview.bloom, 0.25);
                 });
-                theme::prop(ui, "Viñeta", |ui| {
+                theme::prop(ui, t!("Vignette"), |ui| {
                     let r = ui
                         .add(theme::percent(&mut self.rview.look.vignette))
-                        .on_hover_text("Oscurece las esquinas como un objetivo real. Doble clic: 0.");
+                        .on_hover_text(t!("Darkens the corners like a real lens. Double-click: 0."));
                     reset(&r, &mut self.rview.look.vignette, 0.0);
                 });
             });
         });
-        theme::section(ui, "Rendimiento", !path, |ui| {
+        theme::section(ui, t!("Performance"), !path, |ui| {
             theme::props(ui, "render-perf", |ui| {
-                theme::prop(ui, "Resolución", |ui| {
+                theme::prop(ui, t!("Resolution"), |ui| {
                     for (v, name) in [(0.5, "50 %"), (0.75, "75 %"), (1.0, "100 %")] {
                         ui.selectable_value(&mut self.rview.scale, v, name);
                     }
                 });
                 // Photoreal refines as fast as the GPU allows and then stops: the cap does not apply.
                 if self.rview.mode != RenderMode::PathTraced {
-                    theme::prop(ui, "Límite fps", |ui| {
-                        for (v, name) in [(15, "15"), (30, "30"), (60, "60"), (0, "Sin límite")] {
+                    theme::prop(ui, t!("FPS limit"), |ui| {
+                        for (v, name) in [(15, "15"), (30, "30"), (60, "60"), (0, t!("Unlimited"))] {
                             ui.selectable_value(&mut self.rview.fps, v, name);
                         }
                     });
                 }
-                theme::prop(ui, "Luz de trabajo", |ui| {
-                    theme::toggle(ui, &mut self.rview.work_light, "Encendida").on_hover_text(
-                        "Luz blanca cenital solo en esta ventana, para ver la escena sin show. No es DMX y no brilla en el haze.",
+                theme::prop(ui, t!("Work light"), |ui| {
+                    theme::toggle(ui, &mut self.rview.work_light, t!("On")).on_hover_text(
+                        t!("Plain white top light in this window only, to see the scene without the show. It is not DMX and does not glow in the haze."),
                     );
                 });
             });
-            theme::hint(ui, "Con la escena quieta la ventana deja de dibujar y no gasta GPU.");
+            theme::hint(ui, t!("With the scene still, the window stops drawing and uses no GPU."));
         });
         ui.add_space(6.0);
-        if ui.button("Restablecer ajustes de cámara").clicked() {
+        if ui.button(t!("Reset camera settings")).clicked() {
             let d = RenderView::default();
             let rv = &mut self.rview;
             (rv.focal_mm, rv.ev, rv.auto_exposure, rv.ae_comp, rv.tone, rv.look, rv.bloom, rv.house_lux) =
@@ -679,11 +696,11 @@ impl App {
         let Some(p) = rfd::FileDialog::new().add_filter("PNG", &["png"]).set_file_name("render.png").save_file() else { return };
         let result = match &self.rview.renderer {
             Some(r) => r.read_output().and_then(|img| img.save(&p).map_err(|e| e.to_string())),
-            None => Err("todavía no hay imagen".into()),
+            None => Err(t!("no image yet").into()),
         };
         self.rview.note = match result {
-            Ok(()) => format!("Guardado {}", p.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned())),
-            Err(e) => format!("Error: no se pudo guardar: {e}"),
+            Ok(()) => tf!("Saved {file}", file = p.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned())),
+            Err(e) => tf!("Error: could not save: {e}", e = e),
         };
     }
 }
@@ -698,7 +715,7 @@ fn reset(r: &egui::Response, v: &mut f32, default: f32) {
 fn ev_slider(ui: &mut egui::Ui, ev: &mut f32, range: f32) -> egui::Response {
     let r = ui
         .add(egui::Slider::new(ev, -range..=range).step_by(0.1).custom_formatter(|v, _| format!("{v:+.1} EV")))
-        .on_hover_text("Doble clic: 0 EV");
+        .on_hover_text(t!("Double-click: 0 EV"));
     if r.double_clicked() {
         *ev = 0.0;
     }
@@ -707,20 +724,20 @@ fn ev_slider(ui: &mut egui::Ui, ev: &mut f32, range: f32) -> egui::Response {
 
 fn curve_name(t: ToneMapper) -> &'static str {
     match t {
-        ToneMapper::Neutral => "Neutra (color fiel)",
-        ToneMapper::Agx => "Fílmica (AgX)",
-        ToneMapper::Aces => "Contraste (ACES)",
+        ToneMapper::Neutral => t!("Neutral (true color)"),
+        ToneMapper::Agx => t!("Filmic (AgX)"),
+        ToneMapper::Aces => t!("Contrast (ACES)"),
     }
 }
 
 fn curve_tip(t: ToneMapper) -> &'static str {
     match t {
         ToneMapper::Neutral => {
-            "Los colores bajo el blanco quedan tal cual; solo se comprimen las luces muy fuertes. Para juzgar colores de LED."
+            t!("Colors below white stay as they are; only very bright lights are compressed. For judging LED colors.")
         }
         ToneMapper::Agx => {
-            "Las luces fuertes se van a blanco como en una cámara de cine, sin virar de tono. Más natural en haces saturados."
+            t!("Bright lights roll off to white like a cinema camera, without shifting hue. More natural on saturated beams.")
         }
-        ToneMapper::Aces => "Curva de cine con más contraste; los colores muy saturados viran (azul a violeta, rojo a naranja).",
+        ToneMapper::Aces => t!("Cinema curve with more contrast; very saturated colors shift (blue to violet, red to orange)."),
     }
 }

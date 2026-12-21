@@ -5,6 +5,7 @@
 //! with the slope. Every person of an audience stands on the ground under them, stands included.
 
 use glam::{Quat, Vec2, Vec3, Vec3Swizzles};
+use gnom3d_i18n::t;
 
 use crate::command::Command;
 use crate::geometry;
@@ -367,8 +368,8 @@ fn commands(scene: &Scene, ids: &[ObjectId], together: bool, rests: impl Fn(&Sce
     }
     ok &= settle[0].iter().all(|&id| job.lay(id, riding).is_some()) && settle[1].iter().all(|&id| job.crowd(id).is_some());
     match job.cmds {
-        _ if !ok => Err("no hay suelo debajo".into()),
-        c if c.is_empty() => Err("nada que apoyar: elige objetos sin bloquear que puedan ir en el suelo".into()),
+        _ if !ok => Err(t!("there is no ground below").into()),
+        c if c.is_empty() => Err(t!("nothing to rest: choose unlocked objects that can stand on the ground").into()),
         c => Ok(c),
     }
 }

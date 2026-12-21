@@ -1,4 +1,5 @@
 use glam::{EulerRot, Mat4, Quat, Vec3};
+use gnom3d_i18n::t;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -354,10 +355,10 @@ impl TrussProfile {
     }
     pub fn label(self) -> &'static str {
         match self {
-            TrussProfile::Box => "cuadrado",
-            TrussProfile::Triangle => "triangular",
-            TrussProfile::Ladder => "plano (escalera)",
-            TrussProfile::Pipe => "tubo",
+            TrussProfile::Box => t!("box"),
+            TrussProfile::Triangle => t!("triangular"),
+            TrussProfile::Ladder => t!("flat (ladder)"),
+            TrussProfile::Pipe => t!("pipe"),
         }
     }
 }
@@ -383,10 +384,10 @@ impl DrapeStyle {
     pub const ALL: [DrapeStyle; 4] = [DrapeStyle::Pleated, DrapeStyle::Flat, DrapeStyle::Threads, DrapeStyle::Gauze];
     pub fn label(self) -> &'static str {
         match self {
-            DrapeStyle::Pleated => "telón plisado",
-            DrapeStyle::Flat => "tela lisa / ciclorama",
-            DrapeStyle::Threads => "cortina de hilo",
-            DrapeStyle::Gauze => "gasa",
+            DrapeStyle::Pleated => t!("pleated curtain"),
+            DrapeStyle::Flat => t!("flat cloth / cyclorama"),
+            DrapeStyle::Threads => t!("string curtain"),
+            DrapeStyle::Gauze => t!("gauze"),
         }
     }
 }
@@ -406,9 +407,9 @@ impl SpeakerModel {
     pub const ALL: [SpeakerModel; 3] = [SpeakerModel::PointSource, SpeakerModel::Sub, SpeakerModel::Wedge];
     pub fn label(self) -> &'static str {
         match self {
-            SpeakerModel::PointSource => "altavoz",
-            SpeakerModel::Sub => "subgrave",
-            SpeakerModel::Wedge => "monitor de suelo",
+            SpeakerModel::PointSource => t!("speaker"),
+            SpeakerModel::Sub => t!("subwoofer"),
+            SpeakerModel::Wedge => t!("floor monitor"),
         }
     }
 }

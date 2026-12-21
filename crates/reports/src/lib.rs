@@ -1,6 +1,6 @@
 //! GNOM3D production reports generated strictly from `&gnom3d_core::Scene`.
 //!
-//! All user-facing text is in Spanish (sentence case). Electrical power and weight values
+//! User-facing text follows the current `gnom3d_i18n` language (sentence case). Electrical power and weight values
 //! derived from built-in generic fixture types (`DataSource::Estimated`) are always marked
 //! as estimates.
 
@@ -15,6 +15,7 @@ use glam::{Mat4, Vec3};
 use gnom3d_core::dmx::{self, DmxAddress, PatchIssue};
 use gnom3d_core::fixtures::{self, DataSource};
 use gnom3d_core::{ObjectId, ObjectKind, Scene, SceneObject, geometry};
+use gnom3d_i18n::{t, tf};
 use serde::Serialize;
 
 pub use logo::{Logo, logo_path, remove_logo, save_logo, saved_logo};
@@ -52,7 +53,7 @@ impl DocInfo {
         let days = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() / 86_400) as i64;
         let (y, m, d) = civil_from_days(days);
         Self {
-            show: if show.trim().is_empty() { "Show sin título".to_owned() } else { show.to_owned() },
+            show: if show.trim().is_empty() { t!("Untitled show").to_owned() } else { show.to_owned() },
             date: format!("{y:04}-{m:02}-{d:02}"),
             logo: saved_logo(),
         }
@@ -96,18 +97,18 @@ pub enum EquipmentKind {
 impl EquipmentKind {
     pub fn label(self) -> &'static str {
         match self {
-            EquipmentKind::Fixture => "Luminaria",
-            EquipmentKind::Stage => "Escenario",
+            EquipmentKind::Fixture => t!("Luminaire"),
+            EquipmentKind::Stage => t!("Stage"),
             EquipmentKind::Truss => "Truss",
-            EquipmentKind::LedScreen => "Pantalla LED",
-            EquipmentKind::Block => "Muro / bloque",
-            EquipmentKind::Steps => "Escalera / grada",
-            EquipmentKind::Model => "Modelo 3D",
-            EquipmentKind::Camera => "Cámara",
-            EquipmentKind::HazeMachine => "Máquina de haze",
+            EquipmentKind::LedScreen => t!("LED screen"),
+            EquipmentKind::Block => t!("Wall / block"),
+            EquipmentKind::Steps => t!("Steps / riser"),
+            EquipmentKind::Model => t!("3D model"),
+            EquipmentKind::Camera => t!("Camera"),
+            EquipmentKind::HazeMachine => t!("Haze machine"),
             EquipmentKind::Rigging => "Rigging",
-            EquipmentKind::Scenery => "Escenografía",
-            EquipmentKind::Audio => "Sonido",
+            EquipmentKind::Scenery => t!("Scenery"),
+            EquipmentKind::Audio => t!("Sound"),
         }
     }
 }
@@ -156,9 +157,9 @@ pub enum Severity {
 impl Severity {
     pub fn label(self) -> &'static str {
         match self {
-            Severity::Error => "Error",
-            Severity::Aviso => "Aviso",
-            Severity::Info => "Info",
+            Severity::Error => t!("Error"),
+            Severity::Aviso => t!("Warning"),
+            Severity::Info => t!("Info"),
         }
     }
 }
@@ -220,9 +221,9 @@ pub fn equipment(scene: &Scene) -> Vec<EquipmentLine> {
             ObjectKind::Truss { length, profile, arc_radius } => {
                 let l = geometry::truss_length(*length, *arc_radius);
                 let name = if *arc_radius > 0.0 {
-                    format!("Truss {} curvo (radio {} m)", profile.label(), fmt_num(*arc_radius))
+                    cap(&tf!("Curved {profile} truss (radius {r} m)", profile = profile.label(), r = fmt_num(*arc_radius)))
                 } else {
-                    format!("Truss {}", profile.label())
+                    cap(&tf!("{profile} truss", profile = profile.label()))
                 };
                 let e = trusses.entry(name).or_default();
                 e.0 += 1;
@@ -280,7 +281,7 @@ pub fn equipment(scene: &Scene) -> Vec<EquipmentLine> {
                 kind: EquipmentKind::Fixture,
                 type_id: Some(type_id.to_owned()),
                 count,
-                model: format!("Tipo desconocido ({type_id})"),
+                model: tf!("Unknown type ({type_id})", type_id = type_id),
                 manufacturer: None,
                 total_length_m: None,
                 total_power_w: None,
@@ -295,7 +296,7 @@ pub fn equipment(scene: &Scene) -> Vec<EquipmentLine> {
             kind: EquipmentKind::Stage,
             type_id: None,
             count: g.count,
-            model: format!("Escenario {} × {} × {} m", fmt_num(g.width), fmt_num(g.depth), fmt_num(g.height)),
+            model: tf!("Stage {w} × {d} × {h} m", w = fmt_num(g.width), d = fmt_num(g.depth), h = fmt_num(g.height)),
             manufacturer: None,
             total_length_m: None,
             total_power_w: None,
@@ -309,7 +310,7 @@ pub fn equipment(scene: &Scene) -> Vec<EquipmentLine> {
             kind: EquipmentKind::Truss,
             type_id: None,
             count,
-            model: format!("{name} ({} m totales)", fmt_num(length)),
+            model: tf!("{name} ({len} m in total)", name = name, len = fmt_num(length)),
             manufacturer: None,
             total_length_m: Some(length),
             total_power_w: None,
@@ -322,7 +323,7 @@ pub fn equipment(scene: &Scene) -> Vec<EquipmentLine> {
             kind: EquipmentKind::Truss,
             type_id: None,
             count: corner_count,
-            model: "Esquina de truss (bloque genérico ~290 mm)".to_owned(),
+            model: t!("Truss corner (generic ~290 mm block)").to_owned(),
             manufacturer: None,
             total_length_m: None,
             total_power_w: None,
@@ -336,7 +337,13 @@ pub fn equipment(scene: &Scene) -> Vec<EquipmentLine> {
             kind: EquipmentKind::LedScreen,
             type_id: None,
             count: g.count,
-            model: format!("Pantalla LED {} × {} m ({}×{} px)", fmt_num(g.width), fmt_num(g.height), g.pixels_x, g.pixels_y),
+            model: tf!(
+                "LED screen {w} × {h} m ({px}×{py} px)",
+                w = fmt_num(g.width),
+                h = fmt_num(g.height),
+                px = g.pixels_x,
+                py = g.pixels_y
+            ),
             manufacturer: None,
             total_length_m: None,
             total_power_w: None,
@@ -350,7 +357,7 @@ pub fn equipment(scene: &Scene) -> Vec<EquipmentLine> {
             kind: EquipmentKind::Block,
             type_id: None,
             count: block_count,
-            model: "Muro / bloque".to_owned(),
+            model: EquipmentKind::Block.label().to_owned(),
             manufacturer: None,
             total_length_m: None,
             total_power_w: None,
@@ -364,7 +371,7 @@ pub fn equipment(scene: &Scene) -> Vec<EquipmentLine> {
             kind: EquipmentKind::Steps,
             type_id: None,
             count: steps_count,
-            model: "Escalera / grada".to_owned(),
+            model: EquipmentKind::Steps.label().to_owned(),
             manufacturer: None,
             total_length_m: None,
             total_power_w: None,
@@ -378,7 +385,7 @@ pub fn equipment(scene: &Scene) -> Vec<EquipmentLine> {
             kind: EquipmentKind::Model,
             type_id: None,
             count: model_count,
-            model: "Modelo 3D".to_owned(),
+            model: EquipmentKind::Model.label().to_owned(),
             manufacturer: None,
             total_length_m: None,
             total_power_w: None,
@@ -392,7 +399,7 @@ pub fn equipment(scene: &Scene) -> Vec<EquipmentLine> {
             kind: EquipmentKind::Camera,
             type_id: None,
             count: camera_count,
-            model: "Cámara".to_owned(),
+            model: EquipmentKind::Camera.label().to_owned(),
             manufacturer: None,
             total_length_m: None,
             total_power_w: None,
@@ -405,7 +412,7 @@ pub fn equipment(scene: &Scene) -> Vec<EquipmentLine> {
             kind: EquipmentKind::HazeMachine,
             type_id: None,
             count: hazer_count,
-            model: "Máquina de haze (genérica)".to_owned(),
+            model: t!("Haze machine (generic)").to_owned(),
             manufacturer: None,
             total_length_m: None,
             total_power_w: None,
@@ -418,7 +425,7 @@ pub fn equipment(scene: &Scene) -> Vec<EquipmentLine> {
             kind: EquipmentKind::HazeMachine,
             type_id: None,
             count: fog_count,
-            model: "Máquina de humo bajo (genérica)".to_owned(),
+            model: t!("Low fog machine (generic)").to_owned(),
             manufacturer: None,
             total_length_m: None,
             total_power_w: None,
@@ -429,7 +436,7 @@ pub fn equipment(scene: &Scene) -> Vec<EquipmentLine> {
 
     for ((kind, name), (count, length)) in pieces {
         let model = match length {
-            Some(l) => format!("{name} ({} m totales)", fmt_num(l)),
+            Some(l) => tf!("{name} ({len} m in total)", name = name, len = fmt_num(l)),
             None => name,
         };
         out.push(EquipmentLine {
@@ -452,45 +459,52 @@ pub fn equipment(scene: &Scene) -> Vec<EquipmentLine> {
 /// or audio piece; `None` for every other kind. Pieces are generic: no make, model or weight.
 fn set_piece(kind: &ObjectKind) -> Option<(EquipmentKind, String, Option<f32>)> {
     let f = fmt_num;
-    let cap = |s: &str| {
-        let mut c = s.chars();
-        c.next().map(|x| x.to_uppercase().chain(c).collect::<String>()).unwrap_or_default()
-    };
     Some(match kind {
-        ObjectKind::Tower { height, .. } => (EquipmentKind::Rigging, format!("Torre ground support de {} m", f(*height)), None),
-        ObjectKind::Hoist { .. } => (EquipmentKind::Rigging, "Motor de cadena".to_owned(), None),
-        ObjectKind::Stand { height } => (EquipmentKind::Rigging, format!("Trípode con barra en T, {} m", f(*height)), None),
+        ObjectKind::Tower { height, .. } => (EquipmentKind::Rigging, tf!("Ground support tower, {h} m", h = f(*height)), None),
+        ObjectKind::Hoist { .. } => (EquipmentKind::Rigging, t!("Chain hoist").to_owned(), None),
+        ObjectKind::Stand { height } => (EquipmentKind::Rigging, tf!("Tripod stand with T-bar, {h} m", h = f(*height)), None),
         ObjectKind::Platform { width, depth, height, skirt, casters } => {
             let (nx, nz) = geometry::platform_modules(*width, *depth);
             let extra = match (skirt, casters) {
-                (true, true) => ", con faldón y ruedas",
-                (true, false) => ", con faldón",
-                (false, true) => ", sobre ruedas",
+                (true, true) => t!(", with skirt and casters"),
+                (true, false) => t!(", with skirt"),
+                (false, true) => t!(", on casters"),
                 (false, false) => "",
             };
             (
                 EquipmentKind::Scenery,
-                format!("Tarima {} × {} m a {} m{extra} ({} módulos)", f(*width), f(*depth), f(*height), nx * nz),
+                tf!(
+                    "Platform {w} × {d} m at {h} m{extra} ({n} modules)",
+                    w = f(*width),
+                    d = f(*depth),
+                    h = f(*height),
+                    extra = extra,
+                    n = nx * nz
+                ),
                 None,
             )
         }
         ObjectKind::Ramp { width, length, height } => {
-            (EquipmentKind::Scenery, format!("Rampa {} × {} m, sube {} m", f(*width), f(*length), f(*height)), None)
+            (EquipmentKind::Scenery, tf!("Ramp {w} × {l} m, rises {h} m", w = f(*width), l = f(*length), h = f(*height)), None)
         }
-        ObjectKind::Railing { length, height } => {
-            (EquipmentKind::Scenery, format!("Barandilla de {} m de alto", f(*height)), Some(*length))
-        }
-        ObjectKind::Barrier { length } => (EquipmentKind::Scenery, "Valla antiavalancha".to_owned(), Some(*length)),
-        ObjectKind::Lectern => (EquipmentKind::Scenery, "Atril".to_owned(), None),
-        ObjectKind::Table { width, depth, .. } => (EquipmentKind::Scenery, format!("Mesa {} × {} m", f(*width), f(*depth)), None),
-        ObjectKind::Tent { width, depth, .. } => (EquipmentKind::Scenery, format!("Carpa {} × {} m", f(*width), f(*depth)), None),
+        ObjectKind::Railing { length, height } => (EquipmentKind::Scenery, tf!("Railing, {h} m high", h = f(*height)), Some(*length)),
+        ObjectKind::Barrier { length } => (EquipmentKind::Scenery, t!("Crowd barrier").to_owned(), Some(*length)),
+        ObjectKind::Lectern => (EquipmentKind::Scenery, t!("Lectern").to_owned(), None),
+        ObjectKind::Table { width, depth, .. } => (EquipmentKind::Scenery, tf!("Table {w} × {d} m", w = f(*width), d = f(*depth)), None),
+        ObjectKind::Tent { width, depth, .. } => (EquipmentKind::Scenery, tf!("Tent {w} × {d} m", w = f(*width), d = f(*depth)), None),
         ObjectKind::Drape { width, height, style, .. } => {
             (EquipmentKind::Scenery, format!("{} {} × {} m", cap(style.label()), f(*width), f(*height)), None)
         }
-        ObjectKind::LineArray { boxes, .. } => (EquipmentKind::Audio, format!("Line array de {boxes} cajas"), None),
+        ObjectKind::LineArray { boxes, .. } => (EquipmentKind::Audio, tf!("Line array, {boxes} boxes", boxes = boxes), None),
         ObjectKind::Speaker { model } => (EquipmentKind::Audio, cap(model.label()), None),
         _ => return None,
     })
+}
+
+/// `s` with its first letter in upper case.
+fn cap(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map(|x| x.to_uppercase().chain(c).collect::<String>()).unwrap_or_default()
 }
 
 fn object_name(scene: &Scene, id: ObjectId) -> String {
@@ -507,11 +521,15 @@ pub fn patch_sheet(scene: &Scene) -> Vec<PatchLine> {
                 let name_a = object_name(scene, a);
                 let name_b = object_name(scene, b);
                 let ch = DmxAddress { universe, address: first_channel };
-                notes.entry(a).or_default().push(format!("Solape con {name_b} en {ch}"));
-                notes.entry(b).or_default().push(format!("Solape con {name_a} en {ch}"));
+                notes.entry(a).or_default().push(tf!("Overlaps {name} at {ch}", name = name_b, ch = ch));
+                notes.entry(b).or_default().push(tf!("Overlaps {name} at {ch}", name = name_a, ch = ch));
             }
             PatchIssue::OutOfUniverse { id, universe, last_channel } => {
-                notes.entry(id).or_default().push(format!("Excede el universo {universe} (canal final {last_channel})"));
+                notes.entry(id).or_default().push(tf!(
+                    "Exceeds universe {universe} (last channel {last})",
+                    universe = universe,
+                    last = last_channel
+                ));
             }
         }
     }
@@ -521,10 +539,10 @@ pub fn patch_sheet(scene: &Scene) -> Vec<PatchLine> {
         .map(|(obj, f)| {
             let (model, mode) = match fixtures::find(&f.type_id) {
                 Some(t) => {
-                    let mode_name = t.mode(f.mode).map_or_else(|| format!("Modo desconocido ({})", f.mode), |m| m.name.to_owned());
+                    let mode_name = t.mode(f.mode).map_or_else(|| tf!("Unknown mode ({mode})", mode = f.mode), |m| m.name.to_owned());
                     (t.model.to_owned(), mode_name)
                 }
-                None => (format!("Tipo desconocido ({})", f.type_id), "Desconocido".to_owned()),
+                None => (tf!("Unknown type ({type_id})", type_id = f.type_id), t!("Unknown").to_owned()),
             };
             let conflict = notes.get(&obj.id).map(|v| v.join("; "));
             PatchLine {
@@ -542,12 +560,12 @@ pub fn patch_sheet(scene: &Scene) -> Vec<PatchLine> {
     // Haze machines take one channel and are patched on the console like any fixture.
     for o in &scene.objects {
         if let ObjectKind::HazeMachine { patch, low_fog, .. } = o.kind {
-            let model = if low_fog { "Máquina de humo bajo (genérica)" } else { "Máquina de haze (genérica)" };
+            let model = if low_fog { t!("Low fog machine (generic)") } else { t!("Haze machine (generic)") };
             rows.push(PatchLine {
                 id: o.id,
                 name: o.name.clone(),
                 model: model.to_owned(),
-                mode: "1 canal".to_owned(),
+                mode: t!("1 channel").to_owned(),
                 patch,
                 address: patch.map(|p| p.to_string()),
                 footprint: Some(1),
@@ -659,6 +677,11 @@ pub(crate) fn truss_loads(scene: &Scene) -> Vec<TrussLoad> {
 }
 
 pub fn checks(scene: &Scene) -> Vec<Check> {
+    checks_with(scene, true)
+}
+
+/// [`checks`], with or without the per-truss load lines (the dossier prints those as a table).
+pub(crate) fn checks_with(scene: &Scene, with_truss_loads: bool) -> Vec<Check> {
     let mut out = Vec::new();
 
     // 1. DMX patch overlaps and out-of-universe errors.
@@ -668,16 +691,23 @@ pub fn checks(scene: &Scene) -> Vec<Check> {
                 let ch = DmxAddress { universe, address: first_channel };
                 out.push(Check {
                     severity: Severity::Error,
-                    message: format!("Solape DMX entre «{}» y «{}» en el canal {ch}.", object_name(scene, a), object_name(scene, b)),
+                    message: tf!(
+                        "DMX overlap between “{a}” and “{b}” at channel {ch}.",
+                        a = object_name(scene, a),
+                        b = object_name(scene, b),
+                        ch = ch
+                    ),
                     objects: vec![a, b],
                 });
             }
             PatchIssue::OutOfUniverse { id, universe, last_channel } => {
                 out.push(Check {
                     severity: Severity::Error,
-                    message: format!(
-                        "La luminaria «{}» excede el universo {universe} (llega al canal {last_channel}).",
-                        object_name(scene, id)
+                    message: tf!(
+                        "Fixture “{name}” exceeds universe {universe} (reaches channel {last}).",
+                        name = object_name(scene, id),
+                        universe = universe,
+                        last = last_channel
                     ),
                     objects: vec![id],
                 });
@@ -707,7 +737,7 @@ pub fn checks(scene: &Scene) -> Vec<Check> {
                 if t.mode(f.mode).is_none() {
                     out.push(Check {
                         severity: Severity::Error,
-                        message: format!("La luminaria «{}» tiene un modo DMX inválido ({}).", obj.name, f.mode),
+                        message: tf!("Fixture “{name}” has an invalid DMX mode ({mode}).", name = obj.name, mode = f.mode),
                         objects: vec![obj.id],
                     });
                 }
@@ -716,7 +746,7 @@ pub fn checks(scene: &Scene) -> Vec<Check> {
                 unknown_count += 1;
                 out.push(Check {
                     severity: Severity::Error,
-                    message: format!("La luminaria «{}» usa un tipo desconocido («{}»).", obj.name, f.type_id),
+                    message: tf!("Fixture “{name}” uses an unknown type (“{type_id}”).", name = obj.name, type_id = f.type_id),
                     objects: vec![obj.id],
                 });
             }
@@ -727,11 +757,11 @@ pub fn checks(scene: &Scene) -> Vec<Check> {
     if !unpatched.is_empty() {
         let ids: Vec<ObjectId> = unpatched.iter().map(|(id, _)| *id).collect();
         let message = if unpatched.len() == 1 {
-            format!("La luminaria «{}» está sin parchear.", unpatched[0].1)
+            tf!("Fixture “{name}” is not patched.", name = unpatched[0].1)
         } else {
             let names: Vec<&str> = unpatched.iter().take(8).map(|(_, n)| n.as_str()).collect();
-            let suffix = if unpatched.len() > 8 { format!(" y {} más", unpatched.len() - 8) } else { String::new() };
-            format!("{} luminarias sin parchear: {}{suffix}.", unpatched.len(), names.join(", "))
+            let suffix = if unpatched.len() > 8 { tf!(" and {n} more", n = unpatched.len() - 8) } else { String::new() };
+            tf!("{n} fixtures not patched: {names}{more}.", n = unpatched.len(), names = names.join(", "), more = suffix)
         };
         out.push(Check { severity: Severity::Aviso, message, objects: ids });
     }
@@ -751,9 +781,9 @@ pub fn checks(scene: &Scene) -> Vec<Check> {
         let min_dist = structure_parts.iter().map(|part| point_to_part_distance(pos, part.matrix)).fold(f32::INFINITY, f32::min);
         if min_dist > FLOATING_THRESHOLD_M {
             let message = if min_dist.is_finite() {
-                format!("La luminaria «{}» está a {} m de la estructura más cercana (puede estar flotando).", obj.name, fmt_num(min_dist))
+                tf!("Fixture “{name}” is {d} m from the nearest structure (it may be floating).", name = obj.name, d = fmt_num(min_dist))
             } else {
-                format!("La luminaria «{}» no tiene ninguna estructura cercana (puede estar flotando).", obj.name)
+                tf!("Fixture “{name}” has no structure nearby (it may be floating).", name = obj.name)
             };
             out.push(Check { severity: Severity::Aviso, message, objects: vec![obj.id] });
         }
@@ -761,18 +791,18 @@ pub fn checks(scene: &Scene) -> Vec<Check> {
 
     // 4b. Hierarchy integrity (cycles or dangling parent links).
     for issue in scene.hierarchy_issues() {
-        out.push(Check { severity: Severity::Error, message: format!("Error de jerarquía: {issue}."), objects: Vec::new() });
+        out.push(Check { severity: Severity::Error, message: tf!("Hierarchy error: {issue}.", issue = issue), objects: Vec::new() });
     }
 
     // 5. Universes in use.
     if universes.is_empty() {
-        out.push(Check { severity: Severity::Info, message: "No hay universos DMX en uso.".to_owned(), objects: Vec::new() });
+        out.push(Check { severity: Severity::Info, message: t!("No DMX universes in use.").to_owned(), objects: Vec::new() });
     } else {
         let list = universes.iter().map(|u| format!("U{u}")).collect::<Vec<_>>().join(", ");
         let msg = if universes.len() == 1 {
-            format!("Universo DMX en uso: {list}.")
+            tf!("DMX universe in use: {list}.", list = list)
         } else {
-            format!("Universos DMX en uso ({}): {list}.", universes.len())
+            tf!("DMX universes in use ({n}): {list}.", n = universes.len(), list = list)
         };
         out.push(Check { severity: Severity::Info, message: msg, objects: Vec::new() });
     }
@@ -785,27 +815,36 @@ pub fn checks(scene: &Scene) -> Vec<Check> {
         .collect();
     if !idle.is_empty() {
         let names: Vec<&str> = idle.iter().take(8).map(|o| o.name.as_str()).collect();
-        let suffix = if idle.len() > 8 { format!(" y {} más", idle.len() - 8) } else { String::new() };
+        let suffix = if idle.len() > 8 { tf!(" and {n} more", n = idle.len() - 8) } else { String::new() };
         out.push(Check {
             severity: Severity::Aviso,
-            message: format!("Pantallas LED o máquinas sin parchear (no siguen a la consola): {}{suffix}.", names.join(", ")),
+            message: tf!(
+                "LED screens or machines not patched (they do not follow the console): {names}{more}.",
+                names = names.join(", "),
+                more = suffix
+            ),
             objects: idle.iter().map(|o| o.id).collect(),
         });
     }
 
     // 5c. Weight hung on each truss (fixtures whose nearest truss ancestor it is). Data only: the
     // allowed load depends on the truss model and span, which GNOM3D does not know.
-    for TrussLoad { id, length, count, kg, estimated, unknown } in truss_loads(scene) {
+    let loads = if with_truss_loads { truss_loads(scene) } else { Vec::new() };
+    for TrussLoad { id, length, count, kg, estimated, unknown } in loads {
         let length = &length;
-        let source = if estimated { "pesos estimados" } else { "pesos de biblioteca" };
-        let unknown = if unknown > 0 { format!(", {unknown} sin peso conocido (no sumadas)") } else { String::new() };
+        let source = if estimated { t!("estimated weights") } else { t!("library weights") };
+        let unknown = if unknown > 0 { tf!(", {n} with no known weight (not added)", n = unknown) } else { String::new() };
         out.push(Check {
             severity: Severity::Info,
-            message: format!(
-                "Carga colgada en «{}» ({} m): {count} luminaria(s){unknown}, {kg:.0} kg ({:.1} kg/m; {source}; sin pantallas, máquinas, cableado ni accesorios). Compárala con la tabla de carga del fabricante de ese truss.",
-                object_name(scene, id),
-                fmt_num(*length),
-                kg / length
+            message: tf!(
+                "Load hung on “{truss}” ({len} m): {count} fixture(s){unknown}, {kg} kg ({kgm} kg/m; {source}; without screens, machines, cabling or accessories). Compare it with the load table of that truss's manufacturer.",
+                truss = object_name(scene, id),
+                len = fmt_num(*length),
+                count = count,
+                unknown = unknown,
+                kg = format!("{kg:.0}"),
+                kgm = format!("{:.1}", kg / length),
+                source = source
             ),
             objects: vec![id],
         });
@@ -813,22 +852,38 @@ pub fn checks(scene: &Scene) -> Vec<Check> {
 
     // 6. Total estimated power and 230 V phase current (I = P / 230).
     let current_a = total_power_w / PHASE_VOLTAGE_V;
-    let source_note = if any_estimated { "datos estimados de biblioteca" } else { "cálculo estimado I = P/230" };
+    let source_note = if any_estimated { t!("estimated library data") } else { t!("estimated calculation I = P/230") };
     let missing_note =
-        if unknown_count > 0 { format!(" No incluye {unknown_count} luminaria(s) de tipo desconocido.") } else { String::new() };
+        if unknown_count > 0 { tf!(" Does not include {n} fixture(s) of unknown type.", n = unknown_count) } else { String::new() };
     out.push(Check {
         severity: Severity::Info,
-        message: format!("Potencia total estimada: {total_power_w:.0} W ({current_a:.1} A en fase de 230 V; {source_note}).{missing_note}"),
+        message: tf!(
+            "Estimated total power: {w} W ({a} A on a 230 V phase; {source}).{missing}",
+            w = format!("{total_power_w:.0}"),
+            a = format!("{current_a:.1}"),
+            source = source_note,
+            missing = missing_note
+        ),
         objects: Vec::new(),
     });
 
     out
 }
 
+/// Tests that check text hold this: the language is process-wide and tests run in parallel.
+#[cfg(test)]
+pub(crate) fn lang_lock(lang: gnom3d_i18n::Language) -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let guard = LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    gnom3d_i18n::use_language(lang);
+    guard
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use gnom3d_core::{Fixture, FixtureState, SceneObject, Transform, templates};
+    use gnom3d_i18n::Language;
 
     /// Simple well-formedness check for our generated standalone SVG:
     /// verifies `<svg ...>` root, balanced open/close tags, and no unescaped `<` inside text.
@@ -863,6 +918,7 @@ mod tests {
 
     #[test]
     fn concert_totals_match_scene_and_mark_estimates() {
+        let _lang = lang_lock(Language::Spanish);
         let scene = templates::concert(8);
         let equip = equipment(&scene);
 
@@ -906,6 +962,7 @@ mod tests {
 
     #[test]
     fn theatre_totals_structures_and_clean_checks() {
+        let _lang = lang_lock(Language::Spanish);
         let scene = templates::theatre();
         let equip = equipment(&scene);
 
@@ -936,6 +993,7 @@ mod tests {
 
     #[test]
     fn csv_header_and_rfc4180_quoting() {
+        let _lang = lang_lock(Language::Spanish);
         let mut scene = templates::theatre();
         scene.objects.iter_mut().find(|o| o.fixture().is_some()).unwrap().name = "FOH 1, \"principal\"".to_owned();
 
@@ -951,6 +1009,7 @@ mod tests {
 
     #[test]
     fn overlapping_patch_and_unpatched_and_unknown_type_show_up() {
+        let _lang = lang_lock(Language::Spanish);
         let mut scene = templates::concert(8);
         // Deliberately overlap two fixtures on universe 1, address 1.
         let mut fixtures_mut = scene.objects.iter_mut().filter_map(|o| match &mut o.kind {
@@ -1000,6 +1059,7 @@ mod tests {
 
     #[test]
     fn truss_loads_and_unpatched_screens_are_reported() {
+        let _lang = lang_lock(Language::Spanish);
         let mut scene = templates::concert(8);
         let mut screen = SceneObject::new(
             "Pantalla",
@@ -1023,6 +1083,7 @@ mod tests {
 
     #[test]
     fn floating_fixture_5m_away_is_flagged() {
+        let _lang = lang_lock(Language::Spanish);
         let mut scene = templates::theatre();
         let mut floater = SceneObject::new(
             "Spot flotante",
@@ -1046,6 +1107,7 @@ mod tests {
 
     #[test]
     fn svg_plot_is_valid_balanced_and_contains_every_fixture() {
+        let _lang = lang_lock(Language::Spanish);
         for mut scene in [templates::concert(8), templates::theatre()] {
             // Also include a camera, an LED bar, and special XML characters in a name.
             let mut cam =
@@ -1116,6 +1178,7 @@ mod tests {
 
     #[test]
     fn set_pieces_are_listed_without_weights_and_plotted() {
+        let _lang = lang_lock(Language::Spanish);
         let s = templates::outdoor();
         let eq = equipment(&s);
         let line = |kind: EquipmentKind, model: &str| eq.iter().find(|l| l.kind == kind && l.model.contains(model));
@@ -1143,5 +1206,17 @@ mod tests {
         let svg = plot_svg(&ring);
         assert!(svg.contains("<polyline") && svg.contains("Ring · +6 m"), "a closed ring is drawn and labelled");
         assert!(equipment(&ring).iter().any(|l| l.model.contains("curvo")));
+    }
+
+    #[test]
+    fn english_text_when_english_is_chosen() {
+        let _lang = lang_lock(Language::English);
+        let scene = templates::concert(8);
+        let md = rider_markdown("Test", &scene);
+        assert!(md.contains("# Technical rider — Test") && md.contains("## DMX patch sheet"), "{md}");
+        assert!(patch_csv(&scene).starts_with("\u{feff}Universe,Channel,Fixture,Model,Mode,Channels,Position,Conflict\r\n"));
+        assert!(checks(&scene).iter().any(|c| c.message.starts_with("Load hung on")));
+        let svg = plot_svg(&scene);
+        assert!(svg.contains("Lighting plan") && svg.contains("LEGEND"));
     }
 }

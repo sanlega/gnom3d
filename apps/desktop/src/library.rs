@@ -7,6 +7,7 @@ use gnom3d_core::{
     Atmosphere, DrapeStyle, Fixture, FixtureState, ObjectId, ObjectKind, Scene, SceneObject, SpeakerModel, Transform, TrussProfile,
     geometry,
 };
+use gnom3d_i18n::{t, tf};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Item {
@@ -31,76 +32,80 @@ pub enum Filter {
     Models,
 }
 
-pub const FILTERS: [(Filter, &str); 5] = [
-    (Filter::All, "Todo"),
-    (Filter::Moving, "Cabezas móviles"),
-    (Filter::Static, "PAR y barras"),
-    (Filter::Structures, "Estructuras"),
-    (Filter::Models, "Modelos"),
-];
+/// The library's filters with their names in the current language.
+pub fn filters() -> [(Filter, &'static str); 5] {
+    [
+        (Filter::All, t!("All")),
+        (Filter::Moving, t!("Moving heads")),
+        (Filter::Static, t!("PARs and bars")),
+        (Filter::Structures, t!("Structures")),
+        (Filter::Models, t!("Models")),
+    ]
+}
 
 pub struct Structure {
-    pub name: &'static str,
-    pub hint: &'static str,
+    /// Name and one-line description, in the current language.
+    pub name: fn() -> &'static str,
+    pub hint: fn() -> &'static str,
     /// Default height of its origin and its parametric definition.
     pub make: fn() -> (f32, ObjectKind),
 }
 
 pub const STRUCTURES: &[Structure] = &[
     Structure {
-        name: "Escenario",
-        hint: "Tarima de 12 × 8 m, 1,2 m de alto",
+        name: || t!("Stage"),
+        hint: || t!("12 × 8 m deck, 1.2 m high"),
         make: || (0.0, ObjectKind::Stage { width: 12.0, depth: 8.0, height: 1.2 }),
     },
-    Structure { name: "Truss", hint: "Truss cuadrado de 6 m, colgado a 6 m", make: || (6.0, ObjectKind::truss(6.0)) },
+    Structure { name: || t!("Truss"), hint: || t!("6 m box truss, hung at 6 m"), make: || (6.0, ObjectKind::truss(6.0)) },
     Structure {
-        name: "Esquina de truss",
-        hint: "Bloque de unión de ~290 mm para esquinas, T y cruces, a 6 m",
+        name: || t!("Truss corner"),
+        hint: || t!("~290 mm junction block for corners, Ts and crosses, at 6 m"),
         make: || (6.0, ObjectKind::TrussCorner),
     },
     Structure {
-        name: "Bloque",
-        hint: "Cubo de 1 m: peanas, flight cases, escenografía",
+        name: || t!("Block"),
+        hint: || t!("1 m cube: plinths, flight cases, set pieces"),
         make: || (0.5, ObjectKind::Block { size: Vec3::ONE, color: [0.4, 0.4, 0.42] }),
     },
     Structure {
-        name: "Pared",
-        hint: "6 × 3 m, 20 cm de grosor",
+        name: || t!("Wall"),
+        hint: || t!("6 × 3 m, 20 cm thick"),
         make: || (1.5, ObjectKind::Block { size: Vec3::new(6.0, 3.0, 0.2), color: [0.2, 0.19, 0.22] }),
     },
     Structure {
-        name: "Escalera",
-        hint: "6 peldaños, 1,2 m de ancho",
+        name: || t!("Stairs"),
+        hint: || t!("6 steps, 1.2 m wide"),
         make: || (0.0, ObjectKind::Steps { width: 1.2, count: 6, step_depth: 0.3, step_height: 0.2 }),
     },
     Structure {
-        name: "Gradas",
-        hint: "Gradas de público, 6 filas",
+        name: || t!("Bleachers"),
+        hint: || t!("Audience bleachers, 6 rows"),
         make: || (0.0, ObjectKind::Steps { width: 10.0, count: 6, step_depth: 0.9, step_height: 0.35 }),
     },
     Structure {
-        name: "Público",
-        hint: "Zona de público de pie, 12 × 8 m, una persona cada 0,8 m",
+        name: || t!("Audience"),
+        hint: || t!("Standing audience area, 12 × 8 m, one person every 0.8 m"),
         make: || (0.0, ObjectKind::Audience { width: 12.0, depth: 8.0, spacing: 0.8 }),
     },
     Structure {
-        name: "Haze local",
-        hint: "Volumen de haze de 8 × 5 × 8 m que se suma al haze general",
+        name: || t!("Local haze"),
+        hint: || t!("8 × 5 × 8 m haze volume added to the overall haze"),
         make: || (2.5, ObjectKind::HazeVolume { size: Vec3::new(8.0, 5.0, 8.0), density: 0.08 }),
     },
     Structure {
-        name: "Máquina de haze",
-        hint: "Hazer en el suelo que sopla hacia +Z, al 50 %",
+        name: || t!("Haze machine"),
+        hint: || t!("Floor hazer blowing towards +Z, at 50 %"),
         make: || (0.0, ObjectKind::HazeMachine { output: 0.5, patch: None, low_fog: false, fill: 0.0 }),
     },
     Structure {
-        name: "Máquina de humo bajo",
-        hint: "Low fog: capa densa a ras de suelo hacia +Z, al 50 %",
+        name: || t!("Low fog machine"),
+        hint: || t!("Low fog: a dense layer at floor level towards +Z, at 50 %"),
         make: || (0.0, ObjectKind::HazeMachine { output: 0.5, patch: None, low_fog: true, fill: 0.0 }),
     },
     Structure {
-        name: "Pantalla LED",
-        hint: "Pantalla LED DMX de 4 × 2,25 m (16 × 9 px)",
+        name: || t!("LED screen"),
+        hint: || t!("4 × 2.25 m DMX LED screen (16 × 9 px)"),
         make: || {
             (
                 2.5,
@@ -109,107 +114,115 @@ pub const STRUCTURES: &[Structure] = &[
         },
     },
     Structure {
-        name: "Truss triangular",
-        hint: "Truss de 3 cordones de 6 m, colgado a 6 m",
+        name: || t!("Triangle truss"),
+        hint: || t!("6 m three-chord truss, hung at 6 m"),
         make: || (6.0, ObjectKind::Truss { length: 6.0, profile: TrussProfile::Triangle, arc_radius: 0.0 }),
     },
     Structure {
-        name: "Truss plano",
-        hint: "Truss de escalera (2 cordones) de 6 m, colgado a 6 m",
+        name: || t!("Ladder truss"),
+        hint: || t!("6 m ladder truss (2 chords), hung at 6 m"),
         make: || (6.0, ObjectKind::Truss { length: 6.0, profile: TrussProfile::Ladder, arc_radius: 0.0 }),
     },
     Structure {
-        name: "Barra / tubo",
-        hint: "Tubo de 48 mm de 6 m (barra de teatro), a 6 m",
+        name: || t!("Bar / pipe"),
+        hint: || t!("6 m, 48 mm pipe (theater bar), at 6 m"),
         make: || (6.0, ObjectKind::Truss { length: 6.0, profile: TrussProfile::Pipe, arc_radius: 0.0 }),
     },
     Structure {
-        name: "Truss circular",
-        hint: "Círculo de truss cuadrado de Ø 4 m, a 6 m; el origen es el centro",
+        name: || t!("Circular truss"),
+        hint: || t!("Ø 4 m box truss circle, at 6 m; the origin is the center"),
         make: || (6.0, ObjectKind::Truss { length: std::f32::consts::TAU * 2.0, profile: TrussProfile::Box, arc_radius: 2.0 }),
     },
     Structure {
-        name: "Torre ground support",
-        hint: "Torre de 7 m con sleeve block a 6 m",
+        name: || t!("Ground support tower"),
+        hint: || t!("7 m tower with sleeve block at 6 m"),
         make: || (0.0, ObjectKind::Tower { height: 7.0, sleeve: 6.0 }),
     },
     Structure {
-        name: "Motor de cadena",
-        hint: "Polipasto con el gancho a 6 m y 2 m de cadena",
+        name: || t!("Chain hoist"),
+        hint: || t!("Hoist with the hook at 6 m and 2 m of chain"),
         make: || (6.0, ObjectKind::Hoist { chain: 2.0 }),
     },
-    Structure { name: "Trípode", hint: "Trípode con barra en T a 3 m", make: || (0.0, ObjectKind::Stand { height: 3.0 }) },
+    Structure { name: || t!("Tripod"), hint: || t!("Tripod with a T-bar at 3 m"), make: || (0.0, ObjectKind::Stand { height: 3.0 }) },
     Structure {
-        name: "Tarima",
-        hint: "Tarima de 2 × 1 m a 40 cm, sobre patas",
+        name: || t!("Platform"),
+        hint: || t!("2 × 1 m platform at 40 cm, on legs"),
         make: || (0.0, ObjectKind::Platform { width: 2.0, depth: 1.0, height: 0.4, skirt: false, casters: false }),
     },
     Structure {
-        name: "Riser de batería",
-        hint: "Tarima de 2 × 2 m a 40 cm, con faldón y ruedas",
+        name: || t!("Drum riser"),
+        hint: || t!("2 × 2 m platform at 40 cm, with skirt and casters"),
         make: || (0.0, ObjectKind::Platform { width: 2.0, depth: 2.0, height: 0.4, skirt: true, casters: true }),
     },
     Structure {
-        name: "Rampa",
-        hint: "Rampa de 1,2 m de ancho que sube 60 cm en 4 m",
+        name: || t!("Ramp"),
+        hint: || t!("1.2 m wide ramp rising 60 cm over 4 m"),
         make: || (0.0, ObjectKind::Ramp { width: 1.2, length: 4.0, height: 0.6 }),
     },
     Structure {
-        name: "Barandilla",
-        hint: "Barandilla de 3 m, 1,1 m de alto",
+        name: || t!("Railing"),
+        hint: || t!("3 m railing, 1.1 m high"),
         make: || (0.0, ObjectKind::Railing { length: 3.0, height: 1.1 }),
     },
     Structure {
-        name: "Valla antiavalancha",
-        hint: "Valla de foso de 10 m; el público en su +Z",
+        name: || t!("Crowd barrier"),
+        hint: || t!("10 m pit barrier; audience on its +Z side"),
         make: || (0.0, ObjectKind::Barrier { length: 10.0 }),
     },
-    Structure { name: "Atril", hint: "Atril de orador mirando a +Z", make: || (0.0, ObjectKind::Lectern) },
+    Structure { name: || t!("Lectern"), hint: || t!("Speaker's lectern facing +Z"), make: || (0.0, ObjectKind::Lectern) },
     Structure {
-        name: "Mesa",
-        hint: "Mesa de 2 × 0,8 m (FOH, catering)",
+        name: || t!("Table"),
+        hint: || t!("2 × 0.8 m table (FOH, catering)"),
         make: || (0.0, ObjectKind::Table { width: 2.0, depth: 0.8, height: 0.75 }),
     },
     Structure {
-        name: "Carpa FOH",
-        hint: "Carpa de 4 × 4 m, aleros a 2,5 m",
+        name: || t!("FOH tent"),
+        hint: || t!("4 × 4 m tent, eaves at 2.5 m"),
         make: || (0.0, ObjectKind::Tent { width: 4.0, depth: 4.0, height: 2.5 }),
     },
     Structure {
-        name: "Telón negro",
-        hint: "Telón plisado de 8 × 6 m",
+        name: || t!("Black drape"),
+        hint: || t!("8 × 6 m pleated drape"),
         make: || (0.0, ObjectKind::Drape { width: 8.0, height: 6.0, style: DrapeStyle::Pleated, color: [0.02, 0.02, 0.025] }),
     },
     Structure {
-        name: "Ciclorama",
-        hint: "Tela lisa blanca de 10 × 6 m para proyectar luz",
+        name: || t!("Cyclorama"),
+        hint: || t!("10 × 6 m plain white cloth to light onto"),
         make: || (0.0, ObjectKind::Drape { width: 10.0, height: 6.0, style: DrapeStyle::Flat, color: [0.85, 0.85, 0.85] }),
     },
     Structure {
-        name: "Cortina de hilo",
-        hint: "Cortina de hilos plateados de 6 × 5 m",
+        name: || t!("String curtain"),
+        hint: || t!("6 × 5 m silver string curtain"),
         make: || (0.0, ObjectKind::Drape { width: 6.0, height: 5.0, style: DrapeStyle::Threads, color: [0.75, 0.75, 0.8] }),
     },
     Structure {
-        name: "Gasa",
-        hint: "Gasa de 8 × 6 m (se ve a través)",
+        name: || t!("Scrim"),
+        hint: || t!("8 × 6 m scrim (see-through)"),
         make: || (0.0, ObjectKind::Drape { width: 8.0, height: 6.0, style: DrapeStyle::Gauze, color: [0.6, 0.6, 0.62] }),
     },
     Structure {
-        name: "Line array",
-        hint: "12 cajas colgadas a 9 m, 3° entre cajas",
+        name: || t!("Line array"),
+        hint: || t!("12 boxes hung at 9 m, 3° between boxes"),
         make: || (9.0, ObjectKind::LineArray { boxes: 12, splay_deg: 3.0 }),
     },
-    Structure { name: "Subgrave", hint: "Subgrave en el suelo", make: || (0.0, ObjectKind::Speaker { model: SpeakerModel::Sub }) },
-    Structure { name: "Monitor de suelo", hint: "Cuña de escenario", make: || (0.0, ObjectKind::Speaker { model: SpeakerModel::Wedge }) },
     Structure {
-        name: "Altavoz",
-        hint: "Altavoz de punto fuente",
+        name: || t!("Subwoofer"),
+        hint: || t!("Subwoofer on the floor"),
+        make: || (0.0, ObjectKind::Speaker { model: SpeakerModel::Sub }),
+    },
+    Structure {
+        name: || t!("Floor monitor"),
+        hint: || t!("Stage wedge"),
+        make: || (0.0, ObjectKind::Speaker { model: SpeakerModel::Wedge }),
+    },
+    Structure {
+        name: || t!("Speaker"),
+        hint: || t!("Point source speaker"),
         make: || (0.0, ObjectKind::Speaker { model: SpeakerModel::PointSource }),
     },
     Structure {
-        name: "Columna",
-        hint: "Pilar del recinto de 6 m, Ø 50 cm",
+        name: || t!("Column"),
+        hint: || t!("6 m venue pillar, Ø 50 cm"),
         make: || (0.0, ObjectKind::Column { height: 6.0, diameter: 0.5 }),
     },
 ];
@@ -247,7 +260,7 @@ pub fn items(scene: &Scene, filter: Filter, query: &str, maker: &str) -> Vec<Ite
         return out;
     }
     if matches!(filter, Filter::All | Filter::Structures) {
-        out.extend(STRUCTURES.iter().enumerate().filter(|(_, s)| hit(s.name) || hit(s.hint)).map(|(i, _)| Item::Structure(i)));
+        out.extend(STRUCTURES.iter().enumerate().filter(|(_, s)| hit((s.name)()) || hit((s.hint)())).map(|(i, _)| Item::Structure(i)));
     }
     if matches!(filter, Filter::All | Filter::Models) {
         out.extend(scene.assets.keys().filter(|k| hit(k)).map(|k| Item::Model(k.clone())));
@@ -257,30 +270,32 @@ pub fn items(scene: &Scene, filter: Filter, query: &str, maker: &str) -> Vec<Ite
 
 pub fn category(c: Category) -> &'static str {
     match c {
-        Category::MovingSpot => "Cabeza móvil spot",
-        Category::MovingBeam => "Cabeza móvil beam",
-        Category::MovingWash => "Cabeza móvil wash",
+        Category::MovingSpot => t!("Moving head spot"),
+        Category::MovingBeam => t!("Moving head beam"),
+        Category::MovingWash => t!("Moving head wash"),
         Category::Par => "PAR",
-        Category::LedBar => "Barra LED",
+        Category::LedBar => t!("LED bar"),
     }
 }
 
 /// Names of the gobo slots (0 = open), in the order of `fixtures::GOBO_COUNT`.
-pub const GOBOS: [&str; 1 + gnom3d_core::fixtures::GOBO_COUNT as usize] = ["Abierto", "Puntos", "Estrella", "Breakup", "Anillo", "Barras"];
+pub fn gobos() -> [&'static str; 1 + gnom3d_core::fixtures::GOBO_COUNT as usize] {
+    [t!("Open"), t!("Dots"), t!("Star"), "Breakup", t!("Ring"), t!("Bars")]
+}
 
 pub fn source_short(d: DataSource) -> &'static str {
     match d {
-        DataSource::Estimated => "Estimados",
-        DataSource::Manufacturer => "Fabricante",
-        DataSource::Measured => "Medidos",
+        DataSource::Estimated => t!("Estimated"),
+        DataSource::Manufacturer => t!("Manufacturer"),
+        DataSource::Measured => t!("Measured"),
     }
 }
 
 pub fn source(d: DataSource) -> &'static str {
     match d {
-        DataSource::Estimated => "Valores estimados de la clase, no de un producto concreto",
-        DataSource::Manufacturer => "Datos del fabricante",
-        DataSource::Measured => "Medidos",
+        DataSource::Estimated => t!("Values estimated for the class, not a specific product"),
+        DataSource::Manufacturer => t!("Manufacturer data"),
+        DataSource::Measured => t!("Measured"),
     }
 }
 
@@ -291,17 +306,17 @@ pub fn caption(scene: &Scene, item: &Item) -> (String, String) {
             Some(t) => (t.model.to_owned(), format!("{} · {:.0} W · {}", category(t.category), t.power_w, beam(t))),
             None => ((*id).to_owned(), String::new()),
         },
-        Item::Structure(i) => (STRUCTURES[*i].name.to_owned(), STRUCTURES[*i].hint.to_owned()),
+        Item::Structure(i) => ((STRUCTURES[*i].name)().to_owned(), (STRUCTURES[*i].hint)().to_owned()),
         Item::Model(k) => {
             let tris = scene.assets.get(k).map_or(0, |m| m.indices.len() / 3);
-            (k.split('#').next().unwrap_or(k).to_owned(), format!("Modelo importado · {tris} triángulos"))
+            (k.split('#').next().unwrap_or(k).to_owned(), tf!("Imported model · {tris} triangles", tris = tris))
         }
     }
 }
 
 pub fn beam(t: &FixtureType) -> String {
     let (a, b) = t.beam_angle_deg;
-    if b > a { format!("zoom {a:.0}–{b:.0}°") } else { format!("haz {a:.0}°") }
+    if b > a { format!("zoom {a:.0}–{b:.0}°") } else { tf!("beam {a}°", a = format!("{a:.0}")) }
 }
 
 /// The object the item adds, at the origin (structures at their usual height).
@@ -318,7 +333,7 @@ pub fn object(scene: &Scene, item: &Item) -> Option<SceneObject> {
         }
         Item::Structure(i) => {
             let (y, kind) = (STRUCTURES.get(*i)?.make)();
-            Some(SceneObject::new(STRUCTURES[*i].name, Transform::at(Vec3::Y * y), kind))
+            Some(SceneObject::new((STRUCTURES[*i].name)(), Transform::at(Vec3::Y * y), kind))
         }
         Item::Model(k) => {
             scene.assets.get(k)?;
@@ -456,8 +471,8 @@ mod tests {
         assert!(
             items(&scene, Filter::Moving, "", "").iter().all(|i| matches!(i, Item::Fixture(id) if fixtures::find(id).unwrap().is_moving()))
         );
-        let gradas = STRUCTURES.iter().position(|s| s.name == "Gradas").unwrap();
-        assert_eq!(items(&scene, Filter::Structures, "grada", ""), vec![Item::Structure(gradas)]);
+        let bleachers = STRUCTURES.iter().position(|s| (s.name)() == "Bleachers").unwrap();
+        assert_eq!(items(&scene, Filter::Structures, "bleacher", ""), vec![Item::Structure(bleachers)]);
         // Imported models appear under Models and preview alone, with their mesh.
         let mut doc = gnom3d_core::Document::default();
         let glb = gnom3d_core::model::sample_triangle_glb();

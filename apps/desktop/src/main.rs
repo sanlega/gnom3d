@@ -131,7 +131,7 @@ fn lux_legend(p: &egui::Painter, rect: egui::Rect) {
     p.text(
         bar.left_top() - egui::vec2(0.0, 4.0),
         egui::Align2::LEFT_BOTTOM,
-        "Iluminancia (lux)",
+        t!("Illuminance (lux)"),
         egui::FontId::proportional(11.0),
         theme::TEXT,
     );
@@ -209,12 +209,16 @@ enum Tool {
     Measure,
 }
 
-const HELP: &str = "Clic: seleccionar (Ctrl+clic: añadir o quitar) · arrastrar en vacío: selección por área\n\
-Arrastrar un objeto: moverlo (Mayús: altura, Ctrl: rejilla de 25 cm; los truss se unen por los extremos)\n\
-W mover · E rotar · G apoyar en el suelo · M medir · F encuadrar · L biblioteca · R render realista · 1-4 espacios de trabajo\n\
-Clic derecho: menú del objeto · arrastrar con botón derecho: orbitar · central o Mayús+derecho: desplazar · rueda: zoom";
+fn help_text() -> &'static str {
+    t!("Click: select (Ctrl+click: add or remove) · drag on empty space: box select\n\
+Drag an object: move it (Shift: height, Ctrl: 25 cm grid; trusses join at their ends)\n\
+W move · E rotate · G rest on the ground · M measure · F frame · L library · R realistic render · 1-4 workspaces\n\
+Right click: object menu · right drag: orbit · middle or Shift+right: pan · wheel: zoom")
+}
 
-const SPLAT_TIP: &str = "Gaussian splat de un sitio real (.ply, .splat o .spz)";
+fn splat_tip() -> &'static str {
+    t!("Gaussian splat of a real place (.ply, .splat or .spz)")
+}
 
 const AXES: [(Vec3, Color32); 3] =
     [(Vec3::X, Color32::from_rgb(230, 70, 70)), (Vec3::Y, Color32::from_rgb(90, 210, 90)), (Vec3::Z, Color32::from_rgb(70, 130, 240))];
@@ -228,7 +232,7 @@ fn autosave_path() -> PathBuf {
 /// Warning for a show whose captures are not next to it.
 fn missing_captures(scene: &Scene) -> Option<String> {
     let missing = splat::missing(scene);
-    (!missing.is_empty()).then(|| format!("Aviso: falta la captura {} junto al proyecto", missing.join(", ")))
+    (!missing.is_empty()).then(|| tf!("Warning: capture {names} missing next to the project", names = missing.join(", ")))
 }
 
 /// Network DMX input: Art-Net and sACN listen from launch (receive only) into one shared state.
@@ -340,7 +344,7 @@ struct Input {
 impl Input {
     fn listen(p: Protocol, state: &Arc<Mutex<InputState>>) -> Result<Receiver, String> {
         Receiver::start(p, &format!("0.0.0.0:{}", p.port()), state.clone())
-            .map_err(|e| format!("No se puede escuchar en UDP {} (¿otra aplicación lo usa?): {e}", p.port()))
+            .map_err(|e| tf!("Cannot listen on UDP {port} (is another app using it?): {e}", port = p.port(), e = e))
     }
 
     fn new() -> Self {
@@ -468,13 +472,13 @@ impl App {
         theme::apply(&cc.egui_ctx);
         let flag = |n: &str| args.iter().position(|a| a == n).and_then(|i| args.get(i + 1)).cloned();
         let file = args.iter().find(|a| a.ends_with(".g3d")).map(PathBuf::from);
-        let mut status = "Modo simulación: no se envía DMX a equipos físicos.".to_string();
+        let mut status = t!("Simulation mode: no DMX is sent to physical devices.").to_string();
         let session = match &file {
             Some(p) => Session::open(p).unwrap_or_else(|e| {
                 status = e;
-                Session::new("Show sin título", templates::empty())
+                Session::new(t!("Untitled show"), templates::empty())
             }),
-            None => Session::new("Show sin título", templates::concert(24)),
+            None => Session::new(t!("Untitled show"), templates::concert(24)),
         };
         // A bare file name ("show.g3d") has an empty parent: that means the current directory.
         let root = file
@@ -579,7 +583,7 @@ impl App {
                 Some(o)
             }
             Err(e) => {
-                self.status = format!("Error: {e}");
+                self.status = tf!("Error: {e}", e = e);
                 None
             }
         }
@@ -587,7 +591,7 @@ impl App {
 
     fn exec_gesture(&mut self, key: String, cmd: Command) {
         if let Err(e) = self.mcp.session.doc.execute_gesture(&key, cmd) {
-            self.status = format!("Error: {e}");
+            self.status = tf!("Error: {e}", e = e);
         }
     }
 
@@ -595,14 +599,14 @@ impl App {
     fn exec_step(&mut self, key: &str, cmd: Command) -> Option<gnom3d_core::Outcome> {
         let doc = &mut self.mcp.session.doc;
         doc.end_gesture();
-        doc.execute_gesture(key, cmd).map_err(|e| self.status = format!("Error: {e}")).ok()
+        doc.execute_gesture(key, cmd).map_err(|e| self.status = tf!("Error: {e}", e = e)).ok()
     }
 
     fn start_http(&mut self, ctx: &egui::Context, addr: &str) {
         let wake = ctx.clone();
         match http::start(addr, None, move || wake.request_repaint()) {
             Ok(h) => {
-                self.status = format!("Servidor MCP escuchando en http://{}/mcp", h.addr);
+                self.status = tf!("MCP server listening on http://{addr}/mcp", addr = h.addr);
                 self.http = Some(h);
                 self.http_error = None;
             }
@@ -646,7 +650,7 @@ impl App {
         let path = autosave_path();
         let _ = std::fs::create_dir_all(path.parent().expect("in a folder")); // a failure shows up in `save`
         if let Err(e) = project::save(&path, &ProjectFile::new(s.name.clone(), s.doc.scene.clone())) {
-            self.status = format!("Error: no se pudo autoguardar: {e}");
+            self.status = tf!("Error: could not autosave: {e}", e = e);
         }
     }
 
@@ -708,7 +712,7 @@ impl App {
     fn title(&self) -> String {
         let s = &self.mcp.session;
         let file =
-            s.path.as_ref().and_then(|p| p.file_name()).map(|f| f.to_string_lossy().into_owned()).unwrap_or_else(|| "sin guardar".into());
+            s.path.as_ref().and_then(|p| p.file_name()).map(|f| f.to_string_lossy().into_owned()).unwrap_or_else(|| t!("unsaved").into());
         format!("GNOM3D — {} ({}){}", s.name, file, if s.is_dirty() { " •" } else { "" })
     }
 
@@ -717,10 +721,10 @@ impl App {
     fn new_project(&mut self, make: fn() -> Scene) {
         let scene = make();
         self.splat_job = None; // it was for the other show
-        self.mcp.session = Session::new("Show sin título", scene);
+        self.mcp.session = Session::new(t!("Untitled show"), scene);
         self.haze = Default::default(); // ids restart: another show's machine must not start full
         self.select(None);
-        self.status = "Proyecto nuevo".into();
+        self.status = t!("New project").into();
     }
 
     fn open_dialog(&mut self) {
@@ -731,9 +735,9 @@ impl App {
                     self.mcp.session = s;
                     self.haze = Default::default();
                     self.select(None);
-                    self.status = missing_captures(self.scene()).unwrap_or_else(|| format!("Abierto {}", p.display()));
+                    self.status = missing_captures(self.scene()).unwrap_or_else(|| tf!("Opened {path}", path = p.display()));
                 }
-                Err(e) => self.status = format!("Error: {e}"),
+                Err(e) => self.status = tf!("Error: {e}", e = e),
             }
         }
     }
@@ -748,13 +752,13 @@ impl App {
         };
         match self.mcp.session.save(&path) {
             Ok(()) => {
-                self.status = format!("Guardado {}", path.display());
+                self.status = tf!("Saved {path}", path = path.display());
                 let _ = std::fs::remove_file(autosave_path());
                 splat::discard_all(&autosave_path());
                 true
             }
             Err(e) => {
-                self.status = format!("Error: {e}");
+                self.status = tf!("Error: {e}", e = e);
                 false
             }
         }
@@ -766,8 +770,8 @@ impl App {
         let scene = self.scene().clone();
         let result = self.renderer.capture(&scene, &self.view_camera(), &opts).and_then(|(img, _)| img.save(&p).map_err(|e| e.to_string()));
         self.status = match result {
-            Ok(()) => format!("Vista exportada a {}", p.display()),
-            Err(e) => format!("Error: no se pudo exportar la vista: {e}"),
+            Ok(()) => tf!("View exported to {path}", path = p.display()),
+            Err(e) => tf!("Error: could not export the view: {e}", e = e),
         };
     }
 
@@ -782,20 +786,20 @@ impl App {
             Ok(commands) => {
                 if let Some(o) = self.exec(Command::Batch { commands }) {
                     self.select(o.affected.last().copied());
-                    self.status = format!("Importado {}", p.display());
+                    self.status = tf!("Imported {path}", path = p.display());
                 }
             }
-            Err(e) => self.status = format!("Error: no se pudo importar: {e}"),
+            Err(e) => self.status = tf!("Error: could not import: {e}", e = e),
         }
     }
 
     /// Import a capture of a real venue. Reading it and building its proxy takes seconds: on a thread.
     fn import_splat_dialog(&mut self, ctx: &egui::Context) {
-        let Some(p) = rfd::FileDialog::new().add_filter("Captura gaussian splat", &["ply", "splat", "spz"]).pick_file() else { return };
-        let name = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Recinto".into());
-        self.splat_work(ctx, format!("Importando {} y creando su malla de sombras…", p.display()), move || {
+        let Some(p) = rfd::FileDialog::new().add_filter(t!("Gaussian splat capture"), &["ply", "splat", "spz"]).pick_file() else { return };
+        let name = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| t!("Venue").into());
+        self.splat_work(ctx, tf!("Importing {path} and building its shadow mesh…", path = p.display()), move || {
             let cloud = splat::load_file(&p)?;
-            let done = format!("Importado {}: {} splats", p.display(), cloud.splats.len());
+            let done = tf!("Imported {path}: {n} splats", path = p.display(), n = cloud.splats.len());
             Ok((done, Box::new(move |scene| Ok(splat::import_commands(scene, &name, cloud, Transform::default(), 1.0)))))
         });
     }
@@ -816,7 +820,7 @@ impl App {
         let result = match self.splat_job.as_ref().map(|rx| rx.try_recv()) {
             None | Some(Err(mpsc::TryRecvError::Empty)) => return,
             Some(Ok(r)) => r,
-            Some(Err(mpsc::TryRecvError::Disconnected)) => Err("el archivo no se pudo leer".into()),
+            Some(Err(mpsc::TryRecvError::Disconnected)) => Err(t!("the file could not be read").into()),
         };
         self.splat_job = None;
         match result.and_then(|(done, apply)| Ok((done, apply(self.scene())?))) {
@@ -827,7 +831,7 @@ impl App {
                     self.status = done;
                 }
             }
-            Err(e) => self.status = format!("Error: captura no válida: {e}"),
+            Err(e) => self.status = tf!("Error: invalid capture: {e}", e = e),
         }
     }
 
@@ -838,12 +842,14 @@ impl App {
                 if let Some(o) = self.exec(Command::Batch { commands }) {
                     let n = o.affected.len();
                     self.status = match warnings.first() {
-                        Some(w) => format!("Aviso: {n} objetos importados de MVR ({} avisos). {w}", warnings.len()),
-                        None => format!("{n} objetos importados de {}", p.display()),
+                        Some(w) => {
+                            tf!("Warning: {n} objects imported from MVR ({count} warnings). {w}", n = n, count = warnings.len(), w = w)
+                        }
+                        None => tf!("{n} objects imported from {path}", n = n, path = p.display()),
                     };
                 }
             }
-            Err(e) => self.status = format!("Error: no se pudo importar el MVR: {e}"),
+            Err(e) => self.status = tf!("Error: could not import the MVR: {e}", e = e),
         }
     }
 
@@ -853,26 +859,26 @@ impl App {
         self.status = match gnom3d_mvr::export_mvr(&session.doc.scene, &session.name)
             .and_then(|b| std::fs::write(&p, b).map_err(|e| e.to_string()))
         {
-            Ok(()) => format!("MVR exportado a {}", p.display()),
-            Err(e) => format!("Error: no se pudo exportar el MVR: {e}"),
+            Ok(()) => tf!("MVR exported to {path}", path = p.display()),
+            Err(e) => tf!("Error: could not export the MVR: {e}", e = e),
         };
     }
 
     fn export_reports_dialog(&mut self) {
-        let Some(dir) = rfd::FileDialog::new().set_title("Carpeta para los informes").pick_folder() else { return };
+        let Some(dir) = rfd::FileDialog::new().set_title(t!("Folder for the reports")).pick_folder() else { return };
         let (name, scene) = (&self.mcp.session.name, &self.mcp.session.doc.scene);
         let files = match gnom3d_reports::paperwork(&gnom3d_reports::DocInfo::today(name), scene) {
             Ok(files) => files,
             Err(e) => {
-                self.status = format!("Error: no se pudieron generar los informes: {e}");
+                self.status = tf!("Error: could not generate the reports: {e}", e = e);
                 return;
             }
         };
         let existing: Vec<&str> = files.iter().map(|(f, _)| *f).filter(|f| dir.join(f).exists()).collect();
         if !existing.is_empty()
             && rfd::MessageDialog::new()
-                .set_title("Sobrescribir informes")
-                .set_description(format!("Ya existen en esa carpeta: {}. ¿Sobrescribirlos?", existing.join(", ")))
+                .set_title(t!("Overwrite reports"))
+                .set_description(tf!("Already in that folder: {files}. Overwrite them?", files = existing.join(", ")))
                 .set_buttons(rfd::MessageButtons::YesNo)
                 .show()
                 != rfd::MessageDialogResult::Yes
@@ -880,27 +886,27 @@ impl App {
             return;
         }
         self.status = match files.iter().try_for_each(|(f, text)| std::fs::write(dir.join(f), text)) {
-            Ok(()) => format!("Informes guardados en {}", dir.display()),
-            Err(e) => format!("Error: no se pudieron guardar los informes: {e}"),
+            Ok(()) => tf!("Reports saved in {path}", path = dir.display()),
+            Err(e) => tf!("Error: could not save the reports: {e}", e = e),
         };
     }
 
     fn logo_dialog(&mut self) {
         let Some(p) = rfd::FileDialog::new()
-            .set_title("Logo para los informes")
-            .add_filter("Imagen", &["png", "jpg", "jpeg", "svg", "PNG", "JPG", "JPEG", "SVG"])
+            .set_title(t!("Logo for the reports"))
+            .add_filter(t!("Image"), &["png", "jpg", "jpeg", "svg", "PNG", "JPG", "JPEG", "SVG"])
             .pick_file()
         else {
             return;
         };
         self.status = match gnom3d_reports::save_logo(&p) {
-            Ok(()) => "Logo guardado: saldrá en los próximos informes".to_owned(),
-            Err(e) => format!("Error: {e}"),
+            Ok(()) => t!("Logo saved: it will appear in the next reports").to_owned(),
+            Err(e) => tf!("Error: {e}", e = e),
         };
     }
 
     fn apply_photometry_dialog(&mut self) {
-        let Some(p) = rfd::FileDialog::new().add_filter("Fotometría", &["ies", "ldt", "IES", "LDT"]).pick_file() else { return };
+        let Some(p) = rfd::FileDialog::new().add_filter(t!("Photometry"), &["ies", "ldt", "IES", "LDT"]).pick_file() else { return };
         let ids = self.fixture_targets().0;
         let name = p.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
         let result =
@@ -908,10 +914,10 @@ impl App {
         match result {
             Ok((commands, _)) => {
                 if self.exec(Command::Batch { commands }).is_some() {
-                    self.status = format!("Fotometría {name} aplicada a {} focos", ids.len());
+                    self.status = tf!("Photometry {name} applied to {n} fixtures", name = name, n = ids.len());
                 }
             }
-            Err(e) => self.status = format!("Error: no se pudo leer la fotometría: {e}"),
+            Err(e) => self.status = tf!("Error: could not read the photometry: {e}", e = e),
         }
     }
 
@@ -924,12 +930,12 @@ impl App {
                     self.library_filter = model.clone();
                     self.lib_filter = library::Filter::All;
                     self.status = match warnings.first() {
-                        Some(w) => format!("Aviso: importado {model}. {w}"),
-                        None => format!("Importado {model}"),
+                        Some(w) => tf!("Warning: imported {model}. {w}", model = model, w = w),
+                        None => tf!("Imported {model}", model = model),
                     };
                 }
             }
-            Err(e) => self.status = format!("Error: no se pudo importar el GDTF: {e}"),
+            Err(e) => self.status = tf!("Error: could not import the GDTF: {e}", e = e),
         }
     }
 
@@ -982,7 +988,7 @@ impl App {
             self.mcp.session.doc.execute_joined(key, Command::Batch { commands }).map(|_| ()).map_err(|e| e.to_string())
         });
         if let Err(e) = &done {
-            self.status = format!("Error: {e}");
+            self.status = tf!("Error: {e}", e = e);
         }
         done.is_ok()
     }
@@ -990,7 +996,7 @@ impl App {
     fn rest_selected(&mut self, together: bool) {
         self.mcp.session.doc.end_gesture();
         if self.rest(&self.selection.clone(), together, "rest") {
-            self.status = if together { "Apoyados juntos, a la misma altura" } else { "Apoyado en el suelo" }.into();
+            self.status = if together { t!("Rested together, at the same height") } else { t!("Rested on the ground") }.into();
         }
         self.mcp.session.doc.end_gesture();
     }
@@ -1040,8 +1046,8 @@ impl App {
             }
         }
         self.status = match (obj_is_fixture(item), hung, self.lib_hang.is_some()) {
-            (true, false, true) => format!("{name}: el truss está lleno, colocado en el suelo"),
-            _ => format!("Añadido {name}"),
+            (true, false, true) => tf!("{name}: the truss is full, placed on the ground", name = name),
+            _ => tf!("Added {name}", name = name),
         };
     }
 
@@ -1050,7 +1056,7 @@ impl App {
             return;
         }
         let mut open = true;
-        egui::Window::new("Biblioteca")
+        egui::Window::new(t!("Library"))
             .open(&mut open)
             .default_size([1040.0, 640.0])
             .min_size([720.0, 460.0])
@@ -1066,27 +1072,30 @@ impl App {
         }
         ui.horizontal(|ui| {
             ui.add(
-                egui::TextEdit::singleline(&mut self.library_filter).hint_text("Buscar focos, estructuras, modelos…").desired_width(260.0),
+                egui::TextEdit::singleline(&mut self.library_filter)
+                    .hint_text(t!("Search fixtures, structures, models…"))
+                    .desired_width(260.0),
             );
-            let filters: Vec<_> = library::FILTERS.iter().map(|&(f, label)| (f, label, "")).collect();
+            let filters: Vec<_> = library::filters().iter().map(|&(f, label)| (f, label, "")).collect();
             theme::segmented(ui, &mut self.lib_filter, &filters);
             egui::ComboBox::from_id_salt("lib-maker")
-                .selected_text(if self.lib_maker.is_empty() { "Todas las marcas" } else { self.lib_maker.as_str() })
+                .selected_text(if self.lib_maker.is_empty() { t!("All brands") } else { self.lib_maker.as_str() })
                 .height(420.0)
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.lib_maker, String::new(), "Todas las marcas");
+                    ui.selectable_value(&mut self.lib_maker, String::new(), t!("All brands"));
                     for (maker, n) in library::manufacturers() {
                         ui.selectable_value(&mut self.lib_maker, maker.to_owned(), format!("{maker}  ({n})"));
                     }
                 });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Importar GLB…").clicked() {
+                if ui.button(t!("Import GLB…")).clicked() {
                     self.import_dialog();
                 }
-                if ui.add_enabled(self.splat_job.is_none(), egui::Button::new("Importar captura…")).on_hover_text(SPLAT_TIP).clicked() {
+                if ui.add_enabled(self.splat_job.is_none(), egui::Button::new(t!("Import capture…"))).on_hover_text(splat_tip()).clicked()
+                {
                     self.import_splat_dialog(ui.ctx());
                 }
-                if ui.button("Importar GDTF…").on_hover_text("Añadir un foco real desde su archivo GDTF").clicked() {
+                if ui.button(t!("Import GDTF…")).on_hover_text(t!("Add a real fixture from its GDTF file")).clicked() {
                     self.import_gdtf_dialog();
                 }
             });
@@ -1115,7 +1124,7 @@ impl App {
                 }
             });
             if items.is_empty() {
-                theme::empty(ui, "Nada coincide", "Prueba con otra palabra o cambia el filtro.");
+                theme::empty(ui, t!("No matches"), t!("Try another word or change the filter."));
             }
         });
         let mut dui = ui.new_child(egui::UiBuilder::new().max_rect(detail).layout(egui::Layout::top_down(egui::Align::Min)));
@@ -1203,7 +1212,7 @@ impl App {
                 Some(id)
             }
             Err(e) => {
-                self.status = format!("Error: no se pudo previsualizar: {e}");
+                self.status = tf!("Error: could not preview: {e}", e = e);
                 None
             }
         }
@@ -1211,7 +1220,7 @@ impl App {
 
     fn library_detail(&mut self, ui: &mut egui::Ui) {
         let Some(item) = self.lib_selected.clone() else {
-            theme::empty(ui, "Nada elegido", "Elige una tarjeta para verla en 3D.");
+            theme::empty(ui, t!("Nothing chosen"), t!("Pick a card to see it in 3D."));
             return;
         };
         // Live turntable preview: drag to rotate, scroll to zoom, double-click to reset.
@@ -1254,7 +1263,7 @@ impl App {
             p.text(
                 rect.left_bottom() + egui::vec2(8.0, -6.0),
                 egui::Align2::LEFT_BOTTOM,
-                "Arrastra para girar · rueda para zoom · doble clic para reiniciar",
+                t!("Drag to rotate · wheel to zoom · double click to reset"),
                 egui::FontId::proportional(11.0),
                 theme::MUTED,
             );
@@ -1271,8 +1280,8 @@ impl App {
         let truss = self.lib_hang.and_then(|id| self.scene().get(id)).filter(|o| matches!(o.kind, ObjectKind::Truss { .. }));
         let truss_name = truss.map(|o| o.name.clone());
         let label = match (&truss_name, is_fixture) {
-            (Some(n), true) => format!("Colgar en {n}"),
-            _ => "Añadir a la escena".to_owned(),
+            (Some(n), true) => tf!("Hang on {n}", n = n),
+            _ => t!("Add to the scene").to_owned(),
         };
         if theme::primary_wide(ui, &label).clicked() {
             self.library_add(&item);
@@ -1280,19 +1289,19 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             match (&truss_name, is_fixture) {
                 (Some(_), true) => {
-                    theme::hint(ui, "Ocupa el siguiente hueco libre de 60 cm.");
-                    if ui.small_button("Mejor en el suelo").clicked() {
+                    theme::hint(ui, t!("Takes the next free 60 cm slot."));
+                    if ui.small_button(t!("On the ground instead")).clicked() {
                         self.lib_hang = None;
                     }
                 }
                 (None, true) => {
-                    theme::hint(ui, "Selecciona un truss en la escena para colgar los focos en él.");
+                    theme::hint(ui, t!("Select a truss in the scene to hang the fixtures on it."));
                 }
                 _ => {
-                    theme::hint(ui, "Se coloca en el centro de la vista.");
+                    theme::hint(ui, t!("It is placed at the centre of the view."));
                 }
             }
-            theme::hint(ui, "Doble clic en una tarjeta para añadirla.");
+            theme::hint(ui, t!("Double click a card to add it."));
         });
         ui.add_space(8.0);
         self.library_specs(ui, &item);
@@ -1307,51 +1316,51 @@ impl App {
         egui::Grid::new("lib-specs").num_columns(2).spacing([16.0, 4.0]).striped(true).show(ui, |ui| match item {
             library::Item::Fixture(id) => {
                 let Some(t) = fixtures::find(id) else { return };
-                row(ui, "Fabricante", t.manufacturer.to_owned());
-                row(ui, "Tipo", library::category(t.category).to_owned());
-                row(ui, "Potencia", format!("{:.0} W", t.power_w));
-                row(ui, "Flujo", format!("{:.0} lm", t.luminous_flux_lm));
-                row(ui, "Haz", library::beam(t));
+                row(ui, t!("Manufacturer"), t.manufacturer.to_owned());
+                row(ui, t!("Type"), library::category(t.category).to_owned());
+                row(ui, t!("Power"), format!("{:.0} W", t.power_w));
+                row(ui, t!("Flux"), format!("{:.0} lm", t.luminous_flux_lm));
+                row(ui, t!("Beam"), library::beam(t));
                 if t.is_moving() {
                     row(ui, "Pan / tilt", format!("{:.0}° / {:.0}°", t.pan_range_deg, t.tilt_range_deg));
-                    row(ui, "Velocidad", format!("{:.0}°/s pan, {:.0}°/s tilt", t.pan_speed_deg_s, t.tilt_speed_deg_s));
+                    row(ui, t!("Speed"), format!("{:.0}°/s pan, {:.0}°/s tilt", t.pan_speed_deg_s, t.tilt_speed_deg_s));
                 }
                 let color = match t.color {
-                    fixtures::ColorSystem::Rgb => "Mezcla RGB".to_owned(),
-                    fixtures::ColorSystem::Rgbw => "Mezcla RGBW".to_owned(),
+                    fixtures::ColorSystem::Rgb => t!("RGB mixing").to_owned(),
+                    fixtures::ColorSystem::Rgbw => t!("RGBW mixing").to_owned(),
                     fixtures::ColorSystem::Cmy => match (
                         t.supports(&Attribute::Cyan) || t.supports(&Attribute::Magenta) || t.supports(&Attribute::Yellow),
                         t.supports(&Attribute::Cto),
                         t.supports(&Attribute::ColorWheel { slots: Vec::new() }),
                     ) {
-                        (true, true, true) => "CMY + CTO + rueda de color".to_owned(),
-                        (true, true, false) => "Mezcla CMY + CTO".to_owned(),
-                        (true, false, true) => "CMY + rueda de color".to_owned(),
-                        (true, false, false) => "Mezcla CMY".to_owned(),
-                        (false, true, true) => "CTO + rueda de color".to_owned(),
-                        (false, true, false) => "Blanco con CTO".to_owned(),
-                        (false, false, _) => "Mezcla sustractiva".to_owned(),
+                        (true, true, true) => t!("CMY + CTO + color wheel").to_owned(),
+                        (true, true, false) => t!("CMY + CTO mixing").to_owned(),
+                        (true, false, true) => t!("CMY + color wheel").to_owned(),
+                        (true, false, false) => t!("CMY mixing").to_owned(),
+                        (false, true, true) => t!("CTO + color wheel").to_owned(),
+                        (false, true, false) => t!("White with CTO").to_owned(),
+                        (false, false, _) => t!("Subtractive mixing").to_owned(),
                     },
-                    fixtures::ColorSystem::ColorWheel => "Rueda de color".to_owned(),
-                    fixtures::ColorSystem::FixedCct { kelvin } => format!("Blanco, {kelvin:.0} K"),
+                    fixtures::ColorSystem::ColorWheel => t!("Color wheel").to_owned(),
+                    fixtures::ColorSystem::FixedCct { kelvin } => tf!("White, {k} K", k = format!("{kelvin:.0}")),
                 };
-                row(ui, "Color", color);
+                row(ui, t!("Color"), color);
                 if t.is_pixel() {
-                    row(ui, "Celdas", format!("{} celdas", t.cell_count()));
+                    row(ui, t!("Cells"), tf!("{n} cells", n = t.cell_count()));
                 }
-                row(ui, "Peso", format!("{:.1} kg", t.weight_kg));
-                let modes: Vec<_> = t.modes.iter().map(|m| format!("{} ({} can.)", m.name, m.footprint())).collect();
-                row(ui, "Modos DMX", modes.join(", "));
-                row(ui, "Datos", library::source(t.data_source).to_owned());
+                row(ui, t!("Weight"), format!("{:.1} kg", t.weight_kg));
+                let modes: Vec<_> = t.modes.iter().map(|m| tf!("{mode} ({n} ch.)", mode = m.name, n = m.footprint())).collect();
+                row(ui, t!("DMX modes"), modes.join(", "));
+                row(ui, t!("Data"), library::source(t.data_source).to_owned());
             }
             _ => {
                 let Some(scene) = library::preview_scene(self.scene(), item) else { return };
                 let (lo, hi) = library::bounds(&scene);
                 let (f, u) = (self.units.factor(), self.units.suffix());
                 let d = (hi - lo) * f;
-                row(ui, "Tamaño (an × al × fo)", format!("{:.2} × {:.2} × {:.2}{u}", d.x, d.y, d.z));
+                row(ui, t!("Size (w × h × d)"), format!("{:.2} × {:.2} × {:.2}{u}", d.x, d.y, d.z));
                 if let library::Item::Model(k) = item {
-                    row(ui, "Triángulos", self.scene().assets.get(k).map_or(0, |m| m.indices.len() / 3).to_string());
+                    row(ui, t!("Triangles"), self.scene().assets.get(k).map_or(0, |m| m.indices.len() / 3).to_string());
                 }
             }
         });
@@ -1500,102 +1509,104 @@ impl App {
         egui::MenuBar::new().ui(ui, |ui| {
             ui.label(RichText::new("GNOM3D").strong().color(ACCENT));
             ui.add_space(4.0);
-            ui.menu_button("Archivo", |ui| {
-                if ui.button("Nuevo proyecto vacío").clicked() {
+            ui.menu_button(t!("File"), |ui| {
+                if ui.button(t!("New empty project")).clicked() {
                     self.request(Pending::New(templates::empty));
                 }
-                if ui.button("Nuevo desde plantilla de concierto").clicked() {
+                if ui.button(t!("New from concert template")).clicked() {
                     self.request(Pending::New(|| templates::concert(24)));
                 }
-                if ui.button("Nuevo desde plantilla de teatro").clicked() {
+                if ui.button(t!("New from theatre template")).clicked() {
                     self.request(Pending::New(templates::theatre));
                 }
-                if ui.button("Nuevo desde plantilla de club").clicked() {
+                if ui.button(t!("New from club template")).clicked() {
                     self.request(Pending::New(templates::club));
                 }
-                if ui.button("Nuevo desde plantilla de pabellón").clicked() {
+                if ui.button(t!("New from arena template")).clicked() {
                     self.request(Pending::New(templates::arena));
                 }
-                if ui.button("Nuevo desde plantilla de exterior").clicked() {
+                if ui.button(t!("New from outdoor template")).clicked() {
                     self.request(Pending::New(templates::outdoor));
                 }
                 ui.separator();
-                if ui.button("Abrir…   Ctrl+O").clicked() {
+                if ui.button(t!("Open…   Ctrl+O")).clicked() {
                     self.request(Pending::Open);
                 }
-                if ui.button("Guardar   Ctrl+S").clicked() {
+                if ui.button(t!("Save   Ctrl+S")).clicked() {
                     self.save(false);
                 }
-                if ui.button("Guardar como…").clicked() {
+                if ui.button(t!("Save as…")).clicked() {
                     self.save(true);
                 }
                 ui.separator();
-                if ui.button("Importar MVR…").clicked() {
+                if ui.button(t!("Import MVR…")).clicked() {
                     self.import_mvr_dialog();
                 }
-                if ui.button("Exportar MVR…").clicked() {
+                if ui.button(t!("Export MVR…")).clicked() {
                     self.export_mvr_dialog();
                 }
                 if ui
-                    .button("Exportar informes…")
-                    .on_hover_text("Dossier técnico, planta y alzado en PDF y hoja de patch CSV en una carpeta")
+                    .button(t!("Export reports…"))
+                    .on_hover_text(t!("Technical dossier, top and front plots in PDF and CSV patch sheet in a folder"))
                     .clicked()
                 {
                     self.export_reports_dialog();
                 }
                 let has_logo = gnom3d_reports::logo_path().is_some_and(|p| p.exists());
                 if ui
-                    .button(if has_logo { "Cambiar logo de los informes…" } else { "Logo de los informes…" })
-                    .on_hover_text("PNG, JPEG o SVG. Sale en la portada, en las cabeceras y en el cajetín de los planos de todos los shows")
+                    .button(if has_logo { t!("Change report logo…") } else { t!("Report logo…") })
+                    .on_hover_text(t!(
+                        "PNG, JPEG or SVG. It appears on the cover, the headers and the title block of the plots of every show"
+                    ))
                     .clicked()
                 {
                     self.logo_dialog();
                 }
-                if has_logo && ui.button("Quitar logo de los informes").clicked() {
+                if has_logo && ui.button(t!("Remove report logo")).clicked() {
                     self.status = match gnom3d_reports::remove_logo() {
-                        Ok(()) => "Logo quitado de los informes".to_owned(),
-                        Err(e) => format!("Error: {e}"),
+                        Ok(()) => t!("Logo removed from the reports").to_owned(),
+                        Err(e) => tf!("Error: {e}", e = e),
                     };
                 }
-                if ui.button("Importar modelo GLB…").clicked() {
+                if ui.button(t!("Import GLB model…")).clicked() {
                     self.import_dialog();
                 }
                 let idle = self.splat_job.is_none();
-                if ui.add_enabled(idle, egui::Button::new("Importar captura del recinto…")).on_hover_text(SPLAT_TIP).clicked() {
+                if ui.add_enabled(idle, egui::Button::new(t!("Import venue capture…"))).on_hover_text(splat_tip()).clicked() {
                     self.import_splat_dialog(ui.ctx());
                 }
-                if ui.button("Exportar vista como PNG (1920×1080)…").clicked() {
+                if ui.button(t!("Export view as PNG (1920×1080)…")).clicked() {
                     self.capture_dialog();
                 }
             });
-            ui.menu_button("Editar", |ui| {
-                if ui.add_enabled(self.doc().can_undo(), egui::Button::new("Deshacer   Ctrl+Z")).clicked() {
+            ui.menu_button(t!("Edit"), |ui| {
+                if ui.add_enabled(self.doc().can_undo(), egui::Button::new(t!("Undo   Ctrl+Z"))).clicked() {
                     let _ = self.mcp.session.doc.undo();
                 }
-                if ui.add_enabled(self.doc().can_redo(), egui::Button::new("Rehacer   Ctrl+Y")).clicked() {
+                if ui.add_enabled(self.doc().can_redo(), egui::Button::new(t!("Redo   Ctrl+Y"))).clicked() {
                     let _ = self.mcp.session.doc.redo();
                 }
                 ui.separator();
-                if ui.add_enabled(!self.selection.is_empty(), egui::Button::new("Duplicar   Ctrl+D")).clicked() {
+                if ui.add_enabled(!self.selection.is_empty(), egui::Button::new(t!("Duplicate   Ctrl+D"))).clicked() {
                     self.duplicate_selected();
                 }
-                if ui.add_enabled(!self.selection.is_empty(), egui::Button::new("Eliminar   Supr")).clicked() {
+                if ui.add_enabled(!self.selection.is_empty(), egui::Button::new(t!("Delete   Del"))).clicked() {
                     self.delete_selected();
                 }
                 ui.separator();
-                if ui.button("Seleccionar todo   Ctrl+A").clicked() {
+                if ui.button(t!("Select all   Ctrl+A")).clicked() {
                     self.select_all();
                 }
             });
-            ui.menu_button("Ver", |ui| {
-                ui.menu_button("Calidad de render", |ui| {
+            ui.menu_button(t!("View"), |ui| {
+                ui.menu_button(t!("Render quality"), |ui| {
                     for q in Quality::ALL {
                         if ui.radio(self.quality == q, quality_name(q)).clicked() {
                             self.quality = q;
                         }
                     }
                 });
-                ui.menu_button("Unidades", |ui| {
+                ui.menu_button(t!("Units"), |ui| {
                     for u in Units::ALL {
                         if ui.radio(self.units == u, u.suffix().trim()).clicked() {
                             self.units = u;
@@ -1604,33 +1615,33 @@ impl App {
                 });
                 language_menu(ui);
                 ui.separator();
-                ui.checkbox(&mut self.rview.open, "Ventana de render realista   R");
-                if ui.button("Biblioteca   L").clicked() {
+                ui.checkbox(&mut self.rview.open, t!("Realistic render window   R"));
+                if ui.button(t!("Library   L")).clicked() {
                     self.library_open = true;
                 }
-                if ui.button("Guardar cámara desde esta vista").on_hover_text("Añade una cámara fija con el encuadre actual").clicked() {
+                if ui.button(t!("Save camera from this view")).on_hover_text(t!("Adds a fixed camera with the current framing")).clicked() {
                     let c = self.view_camera();
                     let n = self.scene().objects.iter().filter(|o| matches!(o.kind, ObjectKind::Camera { .. })).count() + 1;
-                    self.add_object(format!("Cámara {n}"), c.object_transform(), ObjectKind::Camera { fov_y_deg: c.fov_y_deg });
+                    self.add_object(tf!("Camera {n}", n = n), c.object_transform(), ObjectKind::Camera { fov_y_deg: c.fov_y_deg });
                     ui.close();
                 }
             });
             ui.add_space(12.0);
             let mut m = self.mode;
             let spaces = [
-                (Mode::Design, "Diseño", "1 · Montar el recinto y el rig"),
-                (Mode::Live, "En vivo", "2 · Ver lo que manda tu consola por Art-Net o sACN"),
-                (Mode::Patch, "Patch", "3 · Direcciones DMX y monitor"),
-                (Mode::Ai, "Agentes", "4 · Servidor MCP para agentes de IA"),
+                (Mode::Design, t!("Design"), t!("1 · Build the venue and the rig")),
+                (Mode::Live, t!("Live"), t!("2 · See what your console sends over Art-Net or sACN")),
+                (Mode::Patch, t!("Patch"), t!("3 · DMX addresses and monitor")),
+                (Mode::Ai, t!("Agents"), t!("4 · MCP server for AI agents")),
             ];
             if theme::tabs(ui, &mut m, &spaces) {
                 self.set_mode(m);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                theme::badge(ui, "SIMULACIÓN", theme::INFO)
-                    .on_hover_text("GNOM3D no envía nada a equipos reales. Art-Net y sACN solo escuchan.");
+                theme::badge(ui, t!("SIMULATION"), theme::INFO)
+                    .on_hover_text(t!("GNOM3D sends nothing to real devices. Art-Net and sACN only listen."));
                 let name = &self.mcp.session.name;
-                let text = if self.mcp.session.is_dirty() { format!("{name} · sin guardar") } else { name.clone() };
+                let text = if self.mcp.session.is_dirty() { tf!("{name} · unsaved", name = name) } else { name.clone() };
                 ui.label(RichText::new(text).color(theme::MUTED));
             });
         });
@@ -1641,23 +1652,29 @@ impl App {
             ui.label(RichText::new(&self.status).color(theme::status_color(&self.status)));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let s = self.stats;
-                ui.label(RichText::new(format!("{:.1} ms", self.frame_ms)).small().color(theme::FAINT)).on_hover_text(format!(
-                    "CPU por fotograma (GPU: gnom3d-cli bench)\n{} focos · {} luces activas · {} instancias · {} draws · {} triángulos · {}×{} px",
-                    s.fixtures, s.active_lights, s.instances, s.draw_calls, s.triangles, s.internal_width, s.internal_height
+                ui.label(RichText::new(format!("{:.1} ms", self.frame_ms)).small().color(theme::FAINT)).on_hover_text(tf!(
+                    "CPU per frame (GPU: gnom3d-cli bench)\n{fixtures} fixtures · {lights} active lights · {instances} instances · {draws} draws · {triangles} triangles · {w}×{h} px",
+                    fixtures = s.fixtures,
+                    lights = s.active_lights,
+                    instances = s.instances,
+                    draws = s.draw_calls,
+                    triangles = s.triangles,
+                    w = s.internal_width,
+                    h = s.internal_height
                 ));
                 if let Some(h) = &self.http {
-                    theme::badge(ui, "MCP", theme::SUCCESS).on_hover_text(format!("Servidor MCP en http://{}/mcp", h.addr));
+                    theme::badge(ui, "MCP", theme::SUCCESS).on_hover_text(tf!("MCP server at http://{addr}/mcp", addr = h.addr));
                 }
                 if let Some(r) = &self.recorder {
                     theme::badge(ui, &format!("REC {}", clock(r.elapsed_ms())), theme::DANGER);
                 }
                 if let Some(pb) = &self.playback {
-                    theme::badge(ui, "GRABACIÓN", WARN).on_hover_text(format!("Reproduciendo {} en lugar de la red", pb.name));
+                    theme::badge(ui, t!("RECORDING"), WARN).on_hover_text(tf!("Playing {name} instead of the network", name = pb.name));
                 }
                 let st = self.input.snapshot();
                 if let Some((tc, src, _)) = st.timecode.filter(|(_, _, at)| at.elapsed() < Duration::from_secs(2)) {
                     ui.label(RichText::new(format!("TC {} {tc}", src.label())).monospace().color(theme::TEXT))
-                        .on_hover_text(format!("Timecode por {} ({})", src.label(), tc.rate()));
+                        .on_hover_text(tf!("Timecode over {source} ({rate})", source = src.label(), rate = tc.rate()));
                 }
                 for p in [Protocol::Sacn, Protocol::ArtNet] {
                     let live = st.universe_ids().filter(|&u| st.sources(u).iter().any(|s| s.protocol == p && s.is_live())).count();
@@ -1667,18 +1684,18 @@ impl App {
                         }
                         Some(Ok(_)) if live > 0 => {
                             theme::badge(ui, &format!("{} IN", p.name().to_uppercase()), theme::SUCCESS)
-                                .on_hover_text(format!("{live} universos en vivo"));
+                                .on_hover_text(tf!("{live} live universes", live = live));
                         }
                         _ => {}
                     }
                 }
                 if self.input.listening() && !st.is_live() {
                     if st.universes.is_empty() {
-                        ui.label(RichText::new("Sin señal DMX").small().color(theme::FAINT))
-                            .on_hover_text("Escuchando Art-Net (UDP 6454) y sACN (UDP 5568). Nada recibido todavía.");
+                        ui.label(RichText::new(t!("No DMX signal")).small().color(theme::FAINT))
+                            .on_hover_text(t!("Listening for Art-Net (UDP 6454) and sACN (UDP 5568). Nothing received yet."));
                     } else {
-                        ui.label(RichText::new("Sin señal · mantiene el último look").small().color(WARN))
-                            .on_hover_text("La red dejó de mandar DMX. Se queda el último look, como un nodo DMX-GNOME. Suéltalo en «En vivo».");
+                        ui.label(RichText::new(t!("No signal · holding the last look")).small().color(WARN))
+                            .on_hover_text(t!("The network stopped sending DMX. The last look stays, like a DMX-GNOME node. Release it in “Live”."));
                     }
                 }
             });
@@ -1696,17 +1713,20 @@ impl App {
 
     fn explorer(&mut self, ui: &mut egui::Ui) {
         ui.add_space(6.0);
-        if theme::primary_wide(ui, "Añadir desde la biblioteca   L").on_hover_text("Focos, estructuras y modelos con vista 3D").clicked() {
+        if theme::primary_wide(ui, t!("Add from the library   L"))
+            .on_hover_text(t!("Fixtures, structures and models with a 3D view"))
+            .clicked()
+        {
             self.library_open = true;
         }
         ui.add_space(6.0);
         ui.separator();
         let count = self.scene().objects.len();
-        theme::title(ui, "Escena", Some(&format!("{count} objetos")));
-        ui.add(egui::TextEdit::singleline(&mut self.explorer_filter).hint_text("Buscar…").desired_width(f32::INFINITY));
+        theme::title(ui, t!("Scene"), Some(&tf!("{n} objects", n = count)));
+        ui.add(egui::TextEdit::singleline(&mut self.explorer_filter).hint_text(t!("Search…")).desired_width(f32::INFINITY));
         let layers = self.layers();
         if !layers.is_empty() {
-            egui::CollapsingHeader::new(format!("Capas · {}", layers.len())).id_salt("layers").default_open(true).show(ui, |ui| {
+            egui::CollapsingHeader::new(tf!("Layers · {n}", n = layers.len())).id_salt("layers").default_open(true).show(ui, |ui| {
                 // Its own scroll, so a show with many layers never pushes the object tree off the panel.
                 egui::ScrollArea::vertical().id_salt("layers-scroll").max_height(180.0).show(ui, |ui| {
                     for (name, n) in layers {
@@ -1715,16 +1735,16 @@ impl App {
                         let all_locked = self.scene().objects.iter().filter(|o| o.layer == name).all(|o| o.locked);
                         ui.horizontal(|ui| {
                             // Buttons first, so a long layer name never pushes them out of the panel.
-                            if ui.small_button(if all_visible { "Ocultar" } else { "Mostrar" }).clicked() {
+                            if ui.small_button(if all_visible { t!("Hide") } else { t!("Show") }).clicked() {
                                 let commands = ids.iter().map(|&id| Command::SetVisible { id, visible: !all_visible }).collect();
                                 self.exec(Command::Batch { commands });
                             }
-                            if ui.small_button(if all_locked { "Desbloquear" } else { "Bloquear" }).clicked() {
+                            if ui.small_button(if all_locked { t!("Unlock") } else { t!("Lock") }).clicked() {
                                 let commands = ids.iter().map(|&id| Command::SetLocked { id, locked: !all_locked }).collect();
                                 self.exec(Command::Batch { commands });
                             }
                             let label = egui::Label::new(RichText::new(format!("{name} · {n}"))).truncate().sense(egui::Sense::click());
-                            if ui.add(label).on_hover_text(format!("{name}: seleccionar sus objetos visibles y sin bloquear")).clicked() {
+                            if ui.add(label).on_hover_text(tf!("{name}: select its visible, unlocked objects", name = name)).clicked() {
                                 // Like Ctrl+A: locked or hidden objects stay out (Supr must not delete them).
                                 let scene = self.scene();
                                 self.selection =
@@ -1811,7 +1831,7 @@ impl App {
                     .default_open(roots.len() <= 8)
                     .open(if filter.is_empty() { None } else { Some(true) })
                     .show(ui, |ui| {
-                        if roots.len() > 1 && ui.small_button(format!("Seleccionar los {}", roots.len())).clicked() {
+                        if roots.len() > 1 && ui.small_button(tf!("Select all {n}", n = roots.len())).clicked() {
                             select_group = Some(roots.iter().map(|&idx| rows[idx].id).collect::<Vec<_>>());
                         }
                         for idx in roots {
@@ -1864,7 +1884,7 @@ impl App {
             children_map.get(&r.id).map(|kids| kids.iter().copied().filter(|&k| subtree_match[k]).collect()).unwrap_or_default();
         let total_kids = children_map.get(&r.id).map_or(0, Vec::len);
         let mut visible = r.visible;
-        let lock = if r.locked { "  · bloqueado" } else { "" };
+        let lock = if r.locked { t!("  · locked") } else { "" };
 
         if visible_kids.is_empty() {
             ui.horizontal(|ui| {
@@ -1872,7 +1892,7 @@ impl App {
                     // Align child checkboxes clearly to the right of their parent's toggle + checkbox.
                     ui.add_space(depth as f32 * 22.0 + 18.0);
                 }
-                if ui.checkbox(&mut visible, "").on_hover_text("Visible").changed() {
+                if ui.checkbox(&mut visible, "").on_hover_text(t!("Visible")).changed() {
                     *toggle = Some((r.id, visible));
                 }
                 let row = ui.selectable_label(self.selection.contains(&r.id), format!("{}{lock}", r.name));
@@ -1897,7 +1917,7 @@ impl App {
                 ui.add_space(depth as f32 * 22.0);
             }
             state.show_toggle_button(ui, egui::collapsing_header::paint_default_icon);
-            if ui.checkbox(&mut visible, "").on_hover_text("Visible").changed() {
+            if ui.checkbox(&mut visible, "").on_hover_text(t!("Visible")).changed() {
                 *toggle = Some((r.id, visible));
             }
             let row = ui.selectable_label(self.selection.contains(&r.id), format!("{}{lock}", r.name));
@@ -1930,7 +1950,7 @@ impl App {
     fn inspector(&mut self, ui: &mut egui::Ui) {
         let Some(o) = self.primary().and_then(|id| self.scene().get(id)).cloned() else {
             theme::title(ui, "Inspector", None);
-            theme::empty(ui, "Nada seleccionado", "Haz clic en un objeto en la vista o en la lista. Ctrl+clic añade a la selección.");
+            theme::empty(ui, t!("Nothing selected"), t!("Click an object in the view or in the list. Ctrl+click adds to the selection."));
             self.atmosphere_section(ui);
             return;
         };
@@ -1940,30 +1960,30 @@ impl App {
         if n > 1 {
             theme::title(
                 ui,
-                &format!("{n} objetos"),
-                Some(&format!("Editando {} ({kind}). Organizar y los cambios de luz afectan a todos.", o.name)),
+                &tf!("{n} objects", n = n),
+                Some(&tf!("Editing {name} ({kind}). Arrange and light changes affect them all.", name = o.name, kind = kind)),
             );
         } else {
-            theme::title(ui, &o.name, Some(if o.locked { "Bloqueado" } else { kind }));
+            theme::title(ui, &o.name, Some(if o.locked { t!("Locked") } else { kind }));
         }
-        theme::section(ui, "Objeto", true, |ui| {
+        theme::section(ui, t!("Object"), true, |ui| {
             theme::props(ui, "object", |ui| {
-                theme::prop(ui, "Nombre", |ui| {
+                theme::prop(ui, t!("Name"), |ui| {
                     let mut name = o.name.clone();
                     if ui.add(egui::TextEdit::singleline(&mut name).desired_width(170.0)).changed() {
                         self.exec_gesture(format!("name{id}"), Command::SetName { id, name });
                     }
                 });
-                theme::prop(ui, "Capa", |ui| {
+                theme::prop(ui, t!("Layer"), |ui| {
                     let mut layer = o.layer.clone();
-                    if ui.add(egui::TextEdit::singleline(&mut layer).hint_text("Sin capa").desired_width(130.0)).changed() {
+                    if ui.add(egui::TextEdit::singleline(&mut layer).hint_text(t!("No layer")).desired_width(130.0)).changed() {
                         self.exec_gesture(format!("layer{id}"), Command::SetLayer { id, layer });
                     }
                     let layers = self.layers();
                     if !layers.is_empty() {
                         ui.menu_button("▾", |ui| {
                             for (name, _) in std::iter::once((String::new(), 0)).chain(layers) {
-                                let label = if name.is_empty() { "Sin capa".to_owned() } else { name.clone() };
+                                let label = if name.is_empty() { t!("No layer").to_owned() } else { name.clone() };
                                 if ui.button(label).clicked() {
                                     self.exec(Command::SetLayer { id, layer: name });
                                     ui.close();
@@ -1971,25 +1991,24 @@ impl App {
                             }
                         })
                         .response
-                        .on_hover_text("Elegir una capa existente");
+                        .on_hover_text(t!("Pick an existing layer"));
                     }
                 });
-                theme::prop(ui, "Estado", |ui| {
+                theme::prop(ui, t!("State"), |ui| {
                     let mut v = o.visible;
-                    if ui.checkbox(&mut v, "Visible").changed() {
+                    if ui.checkbox(&mut v, t!("Visible")).changed() {
                         self.exec(Command::SetVisible { id, visible: v });
                     }
                     let mut l = o.locked;
-                    if ui.checkbox(&mut l, "Bloqueado").changed() {
+                    if ui.checkbox(&mut l, t!("Locked")).changed() {
                         self.exec(Command::SetLocked { id, locked: l });
                     }
                 });
                 if ground::can_rest(&o.kind) {
-                    theme::prop(ui, "Suelo", |ui| {
+                    theme::prop(ui, t!("Ground"), |ui| {
                         let mut on = o.feet.is_some();
-                        let tip =
-                            "Se apoya en el suelo que tiene debajo, también al moverlo. Las estructuras quedan a nivel y ajustan cada pata";
-                        if ui.add_enabled(!o.locked, egui::Checkbox::new(&mut on, "Apoyado")).on_hover_text(tip).changed() {
+                        let tip = t!("Stands on the ground below it, also when moved. Structures stay level and adjust each leg");
+                        if ui.add_enabled(!o.locked, egui::Checkbox::new(&mut on, t!("Resting"))).on_hover_text(tip).changed() {
                             if on {
                                 self.mcp.session.doc.end_gesture();
                                 self.rest(&[id], false, "rest");
@@ -2002,13 +2021,17 @@ impl App {
                             && !legs.is_empty()
                         {
                             let (lo, hi) = legs.iter().fold((f32::MAX, f32::MIN), |(lo, hi), &l| (lo.min(l), hi.max(l)));
-                            ui.label(format!("Patas de {:.2} a {:.2} m", height + lo, height + hi));
+                            ui.label(tf!(
+                                "Legs from {lo} to {hi} m",
+                                lo = format!("{:.2}", height + lo),
+                                hi = format!("{:.2}", height + hi)
+                            ));
                         }
                     });
                 }
-                theme::prop(ui, "Colgar de", |ui| {
+                theme::prop(ui, t!("Hang from"), |ui| {
                     let current_label =
-                        o.parent.and_then(|pid| self.scene().get(pid)).map(|p| p.name.as_str()).unwrap_or("Ninguno").to_owned();
+                        o.parent.and_then(|pid| self.scene().get(pid)).map(|p| p.name.as_str()).unwrap_or(t!("None")).to_owned();
                     let mut candidates: Vec<(ObjectId, String, bool)> = self
                         .scene()
                         .objects
@@ -2020,7 +2043,7 @@ impl App {
                     let mut chosen = o.parent;
                     ui.add_enabled_ui(!o.locked, |ui| {
                         egui::ComboBox::from_id_salt(("parent", id)).width(170.0).selected_text(current_label).show_ui(ui, |ui| {
-                            ui.selectable_value(&mut chosen, None, "Ninguno");
+                            ui.selectable_value(&mut chosen, None, t!("None"));
                             let mut saw_truss = false;
                             let mut separated = false;
                             for (cid, cname, is_truss) in &candidates {
@@ -2040,20 +2063,20 @@ impl App {
                 });
             });
         });
-        theme::section(ui, "Posición", true, |ui| {
+        theme::section(ui, t!("Position"), true, |ui| {
             if let Some(pname) = o.parent.and_then(|pid| self.scene().get(pid)).map(|p| p.name.as_str()) {
-                theme::hint(ui, &format!("Local respecto a {pname}."));
+                theme::hint(ui, &tf!("Local to {name}.", name = pname));
             }
             let mut t = o.transform;
             let mut changed = false;
             ui.add_enabled_ui(!o.locked, |ui| {
                 theme::props(ui, "transform", |ui| {
-                    theme::prop(ui, "Posición", |ui| {
+                    theme::prop(ui, t!("Position"), |ui| {
                         for k in 0..3 {
                             changed |= self.len_edit(ui, &mut t.position[k]);
                         }
                     });
-                    theme::prop(ui, "Rotación", |ui| {
+                    theme::prop(ui, t!("Rotation"), |ui| {
                         for k in 0..3 {
                             changed |= ui.add(egui::DragValue::new(&mut t.rotation_deg[k]).speed(0.5).suffix("°")).changed();
                         }
@@ -2061,7 +2084,7 @@ impl App {
                 });
             });
             if o.locked {
-                theme::hint(ui, "Desbloquéalo para moverlo.");
+                theme::hint(ui, t!("Unlock it to move it."));
             }
             if changed {
                 let key = format!("tf{id}");
@@ -2077,20 +2100,20 @@ impl App {
         let mut kind = o.kind.clone();
         let mut kind_changed = false;
         match &mut kind {
-            ObjectKind::Stage { width, depth, height } => theme::section(ui, "Dimensiones", true, |ui| {
+            ObjectKind::Stage { width, depth, height } => theme::section(ui, t!("Dimensions"), true, |ui| {
                 theme::props(ui, "stage", |ui| {
-                    for (label, v) in [("Ancho", width), ("Fondo", depth), ("Alto", height)] {
+                    for (label, v) in [(t!("Width"), width), (t!("Depth"), depth), (t!("Height"), height)] {
                         theme::prop(ui, label, |ui| kind_changed |= self.len_edit(ui, v));
                     }
                 });
             }),
-            ObjectKind::Truss { length, profile, arc_radius } => theme::section(ui, "Truss", true, |ui| {
+            ObjectKind::Truss { length, profile, arc_radius } => theme::section(ui, t!("Truss"), true, |ui| {
                 theme::props(ui, "truss", |ui| {
-                    theme::prop(ui, "Longitud", |ui| kind_changed |= self.len_edit(ui, length));
-                    theme::prop(ui, "Perfil", |ui| {
+                    theme::prop(ui, t!("Length"), |ui| kind_changed |= self.len_edit(ui, length));
+                    theme::prop(ui, t!("Profile"), |ui| {
                         kind_changed |= pick(ui, ("profile", id), profile, &TrussProfile::ALL, TrussProfile::label)
                     });
-                    theme::prop(ui, "Radio de curva", |ui| {
+                    theme::prop(ui, t!("Curve radius"), |ui| {
                         let before = *arc_radius;
                         kind_changed |= self.len_edit(ui, arc_radius);
                         // Below 0.5 m snaps: up from straight jumps to 0.5, down from a curve goes straight.
@@ -2101,58 +2124,60 @@ impl App {
                 });
                 theme::hint(
                     ui,
-                    "Truss genérico (clase ~290 mm), medidas representativas. Radio 0 = recto; con radio se curva alrededor de su origen y \
-                     una longitud de 2π·radio cierra el círculo.",
+                    t!(
+                        "Generic truss (~290 mm class), representative sizes. Radius 0 = straight; with a radius it curves around its origin \
+                     and a length of 2π·radius closes the circle."
+                    ),
                 );
             }),
-            ObjectKind::TrussCorner => theme::section(ui, "Esquina de truss", true, |ui| {
+            ObjectKind::TrussCorner => theme::section(ui, t!("Truss corner"), true, |ui| {
                 theme::hint(
                     ui,
-                    "Bloque de unión genérico de ~290 mm para esquinas, T y cruces. Arrastra un truss hasta una cara y se engancha.",
+                    t!("Generic ~290 mm junction block for corners, tees and crosses. Drag a truss to one of its faces and it snaps on."),
                 );
             }),
-            ObjectKind::Block { size, color } => theme::section(ui, "Bloque", true, |ui| {
+            ObjectKind::Block { size, color } => theme::section(ui, t!("Block"), true, |ui| {
                 theme::props(ui, "block", |ui| {
-                    theme::prop(ui, "Tamaño", |ui| {
+                    theme::prop(ui, t!("Size"), |ui| {
                         for k in 0..3 {
                             kind_changed |= self.len_edit(ui, &mut size[k]);
                         }
                     });
-                    theme::prop(ui, "Color", |ui| kind_changed |= ui.color_edit_button_rgb(color).changed());
+                    theme::prop(ui, t!("Color"), |ui| kind_changed |= ui.color_edit_button_rgb(color).changed());
                 });
             }),
             ObjectKind::Fixture(f) => self.fixture_inspector(ui, id, f),
-            ObjectKind::Model { asset, color } => theme::section(ui, "Modelo", true, |ui| {
+            ObjectKind::Model { asset, color } => theme::section(ui, t!("Model"), true, |ui| {
                 theme::props(ui, "model", |ui| {
                     match self.scene().assets.get(asset.as_str()) {
                         Some(m) => {
                             let d = m.max - m.min;
-                            theme::prop(ui, "Geometría", |ui| ui.label(format!("{} triángulos", m.triangles())));
-                            theme::prop(ui, "Tamaño", |ui| ui.label(format!("{:.2} × {:.2} × {:.2} m", d.x, d.y, d.z)));
+                            theme::prop(ui, t!("Geometry"), |ui| ui.label(tf!("{n} triangles", n = m.triangles())));
+                            theme::prop(ui, t!("Size"), |ui| ui.label(format!("{:.2} × {:.2} × {:.2} m", d.x, d.y, d.z)));
                         }
                         None => {
-                            theme::prop(ui, "Geometría", |ui| theme::warn(ui, &format!("Falta el recurso {asset}")));
+                            theme::prop(ui, t!("Geometry"), |ui| theme::warn(ui, &tf!("Asset {asset} is missing", asset = asset)));
                         }
                     }
-                    theme::prop(ui, "Color", |ui| kind_changed |= ui.color_edit_button_rgb(color).changed());
+                    theme::prop(ui, t!("Color"), |ui| kind_changed |= ui.color_edit_button_rgb(color).changed());
                 });
             }),
             ObjectKind::Splat { .. } => kind_changed |= self.splat_inspector(ui, &o, &mut kind),
-            ObjectKind::Steps { width, count, step_depth, step_height } => theme::section(ui, "Escalones", true, |ui| {
+            ObjectKind::Steps { width, count, step_depth, step_height } => theme::section(ui, t!("Steps"), true, |ui| {
                 theme::props(ui, "steps", |ui| {
-                    theme::prop(ui, "Ancho", |ui| kind_changed |= self.len_edit(ui, width));
-                    theme::prop(ui, "Peldaños", |ui| kind_changed |= ui.add(egui::DragValue::new(count).range(1..=200)).changed());
-                    theme::prop(ui, "Huella", |ui| kind_changed |= self.len_edit(ui, step_depth));
-                    theme::prop(ui, "Contrahuella", |ui| kind_changed |= self.len_edit(ui, step_height));
+                    theme::prop(ui, t!("Width"), |ui| kind_changed |= self.len_edit(ui, width));
+                    theme::prop(ui, t!("Step count"), |ui| kind_changed |= ui.add(egui::DragValue::new(count).range(1..=200)).changed());
+                    theme::prop(ui, t!("Step depth"), |ui| kind_changed |= self.len_edit(ui, step_depth));
+                    theme::prop(ui, t!("Step height"), |ui| kind_changed |= self.len_edit(ui, step_height));
                 });
-                theme::hint(ui, "Suben hacia el -Z local del objeto. Gíralo 180° para invertirlos.");
+                theme::hint(ui, t!("They rise towards the object's local -Z. Turn it 180° to reverse them."));
             }),
-            ObjectKind::Audience { width, depth, spacing } => theme::section(ui, "Público", true, |ui| {
+            ObjectKind::Audience { width, depth, spacing } => theme::section(ui, t!("Audience"), true, |ui| {
                 let before = (*width, *depth, *spacing);
                 theme::props(ui, "audience", |ui| {
-                    theme::prop(ui, "Ancho", |ui| kind_changed |= self.len_edit(ui, width));
-                    theme::prop(ui, "Fondo", |ui| kind_changed |= self.len_edit(ui, depth));
-                    theme::prop(ui, "Separación", |ui| {
+                    theme::prop(ui, t!("Width"), |ui| kind_changed |= self.len_edit(ui, width));
+                    theme::prop(ui, t!("Depth"), |ui| kind_changed |= self.len_edit(ui, depth));
+                    theme::prop(ui, t!("Spacing"), |ui| {
                         kind_changed |= ui.add(egui::DragValue::new(spacing).range(0.4..=5.0).speed(0.01).suffix(" m")).changed()
                     });
                 });
@@ -2161,60 +2186,63 @@ impl App {
                     // Keep the last size that fit instead of sending a command that will be refused.
                     (*width, *depth, *spacing) = before;
                     kind_changed = false;
-                    theme::warn(
-                        ui,
-                        &format!("Como mucho {} personas por zona: usa más separación o varias zonas.", geometry::MAX_AUDIENCE),
-                    );
+                    theme::warn(ui, &tf!("At most {n} people per area: use more spacing or several areas.", n = geometry::MAX_AUDIENCE));
                 } else {
-                    theme::hint(ui, &format!("{people} personas de pie, mirando al -Z local. Solo se ven: no dan luz ni reciben DMX."));
+                    theme::hint(
+                        ui,
+                        &tf!("{people} people standing, facing local -Z. Visual only: they give no light and get no DMX.", people = people),
+                    );
                 }
             }),
-            ObjectKind::HazeVolume { size, density } => theme::section(ui, "Haze local", true, |ui| {
+            ObjectKind::HazeVolume { size, density } => theme::section(ui, t!("Local haze"), true, |ui| {
                 theme::props(ui, "haze_volume", |ui| {
-                    theme::prop(ui, "Ancho", |ui| kind_changed |= self.len_edit(ui, &mut size.x));
-                    theme::prop(ui, "Alto", |ui| kind_changed |= self.len_edit(ui, &mut size.y));
-                    theme::prop(ui, "Fondo", |ui| kind_changed |= self.len_edit(ui, &mut size.z));
-                    theme::prop(ui, "Densidad", |ui| {
+                    theme::prop(ui, t!("Width"), |ui| kind_changed |= self.len_edit(ui, &mut size.x));
+                    theme::prop(ui, t!("Height"), |ui| kind_changed |= self.len_edit(ui, &mut size.y));
+                    theme::prop(ui, t!("Depth"), |ui| kind_changed |= self.len_edit(ui, &mut size.z));
+                    theme::prop(ui, t!("Density"), |ui| {
                         kind_changed |= ui.add(egui::Slider::new(density, 0.0..=0.5).suffix(" /m").logarithmic(true)).changed()
                     });
                 });
-                theme::hint(ui, "Se suma al haze general y se difumina hacia los bordes. Solo se ve donde lo cruzan los haces.");
+                theme::hint(ui, t!("Adds to the general haze and fades towards the edges. Only visible where beams cross it."));
                 let volumes = self.scene().objects.iter().filter(|o| o.visible && matches!(o.kind, ObjectKind::HazeVolume { .. })).count();
                 if volumes > gnom3d_core::MAX_HAZE_VOLUMES {
-                    theme::warn(ui, &format!("Solo se dibujan los {} primeros volúmenes de haze visibles.", gnom3d_core::MAX_HAZE_VOLUMES));
+                    theme::warn(ui, &tf!("Only the first {n} visible haze volumes are drawn.", n = gnom3d_core::MAX_HAZE_VOLUMES));
                 }
             }),
             ObjectKind::HazeMachine { output, patch, low_fog, fill } => {
-                let title = if *low_fog { "Máquina de humo bajo" } else { "Máquina de haze" };
+                let title = if *low_fog { t!("Low fog machine") } else { t!("Haze machine") };
                 theme::section(ui, title, true, |ui| {
                     theme::props(ui, "haze-machine", |ui| {
-                        theme::prop(ui, "Salida", |ui| {
+                        theme::prop(ui, t!("Output"), |ui| {
                             ui.add_enabled_ui(patch.is_none(), |ui| kind_changed |= ui.add(theme::percent(output)).changed())
                                 .response
-                                .on_disabled_hover_text("Con patch DMX la salida llega de la consola.");
+                                .on_disabled_hover_text(t!("With a DMX patch the output comes from the console."));
                         });
-                        theme::prop(ui, "Tipo", |ui| {
+                        theme::prop(ui, t!("Type"), |ui| {
                             kind_changed |= ui
-                                .checkbox(low_fog, "Humo bajo")
-                                .on_hover_text("Low fog: una capa densa a ras de suelo que no llena la sala")
+                                .checkbox(low_fog, t!("Low fog"))
+                                .on_hover_text(t!("Low fog: a dense layer at floor level that does not fill the room"))
                                 .changed();
                         });
                     });
                     let live = self.haze_fill.get(&id).copied().unwrap_or(*fill);
                     let what = if *low_fog {
-                        "Extiende una capa de humo a ras de suelo hacia su +Z local"
+                        t!("Spreads a layer of fog at floor level towards its local +Z")
                     } else {
-                        "Sopla hacia su +Z local y llena la sala poco a poco"
+                        t!("Blows towards its local +Z and slowly fills the room")
                     };
-                    theme::hint(ui, &format!("Lleno al {:.0} %. {what} (estimado, sin datos medidos).", live * 100.0));
+                    theme::hint(
+                        ui,
+                        &tf!("{fill} % full. {what} (estimated, no measured data).", fill = format!("{:.0}", live * 100.0), what = what),
+                    );
                 });
                 theme::section(ui, "DMX", true, |ui| {
                     let mut p = patch.unwrap_or(DmxAddress { universe: 1, address: 1 });
                     let mut patched = patch.is_some();
                     let mut pc = false;
                     theme::props(ui, "haze-machine-dmx", |ui| {
-                        theme::prop(ui, "Dirección", |ui| {
-                            pc |= ui.checkbox(&mut patched, "").on_hover_text("Patcheada").changed();
+                        theme::prop(ui, t!("Address"), |ui| {
+                            pc |= ui.checkbox(&mut patched, "").on_hover_text(t!("Patched to DMX")).changed();
                             ui.add_enabled_ui(patched, |ui| {
                                 pc |= ui.add(egui::DragValue::new(&mut p.universe).range(1..=63999).prefix("U ")).changed();
                                 pc |= ui.add(egui::DragValue::new(&mut p.address).range(1..=512).prefix("@ ")).changed();
@@ -2225,114 +2253,117 @@ impl App {
                         *patch = patched.then_some(p);
                         kind_changed = true;
                     }
-                    theme::hint(ui, "Un canal: salida 0–255. GNOM3D solo escucha; nunca acciona la máquina real.");
+                    theme::hint(ui, t!("One channel: output 0–255. GNOM3D only listens; it never drives the real machine."));
                 });
             }
-            ObjectKind::Tower { height, sleeve } => theme::section(ui, "Torre ground support", true, |ui| {
+            ObjectKind::Tower { height, sleeve } => theme::section(ui, t!("Ground support tower"), true, |ui| {
                 theme::props(ui, "tower", |ui| {
-                    theme::prop(ui, "Altura", |ui| kind_changed |= self.len_edit(ui, height));
-                    theme::prop(ui, "Sleeve block", |ui| kind_changed |= self.len_edit(ui, sleeve));
+                    theme::prop(ui, t!("Total height"), |ui| kind_changed |= self.len_edit(ui, height));
+                    theme::prop(ui, t!("Sleeve block"), |ui| kind_changed |= self.len_edit(ui, sleeve));
                 });
-                theme::hint(ui, "Base, mástil de truss cuadrado y cabeza. Sleeve a 0 = sin sleeve. Genérica, sin cálculo de carga.");
+                theme::hint(ui, t!("Base, square truss mast and top section. Sleeve at 0 = no sleeve. Generic, no load calculation."));
             }),
-            ObjectKind::Hoist { chain } => theme::section(ui, "Motor de cadena", true, |ui| {
-                theme::props(ui, "hoist", |ui| theme::prop(ui, "Cadena", |ui| kind_changed |= self.len_edit(ui, chain)));
-                theme::hint(ui, "El origen es el gancho; la cadena sube hasta su punto de anclaje. Solo visual: no mueve nada.");
+            ObjectKind::Hoist { chain } => theme::section(ui, t!("Chain hoist"), true, |ui| {
+                theme::props(ui, "hoist", |ui| theme::prop(ui, t!("Chain"), |ui| kind_changed |= self.len_edit(ui, chain)));
+                theme::hint(ui, t!("The origin is the hook; the chain rises to its rigging point. Visual only: it moves nothing."));
             }),
-            ObjectKind::Stand { height } => theme::section(ui, "Trípode", true, |ui| {
-                theme::props(ui, "stand", |ui| theme::prop(ui, "Altura", |ui| kind_changed |= self.len_edit(ui, height)));
+            ObjectKind::Stand { height } => theme::section(ui, t!("Stand"), true, |ui| {
+                theme::props(ui, "stand", |ui| theme::prop(ui, t!("Total height"), |ui| kind_changed |= self.len_edit(ui, height)));
             }),
-            ObjectKind::Platform { width, depth, height, skirt, casters } => theme::section(ui, "Tarima", true, |ui| {
+            ObjectKind::Platform { width, depth, height, skirt, casters } => theme::section(ui, t!("Platform"), true, |ui| {
                 theme::props(ui, "platform", |ui| {
-                    for (label, v) in [("Ancho", width), ("Fondo", depth), ("Alto", height)] {
+                    for (label, v) in [(t!("Width"), width), (t!("Depth"), depth), (t!("Height"), height)] {
                         theme::prop(ui, label, |ui| kind_changed |= self.len_edit(ui, v));
                     }
-                    theme::prop(ui, "Acabado", |ui| {
-                        kind_changed |= ui.checkbox(skirt, "Faldón").changed();
-                        kind_changed |= ui.checkbox(casters, "Ruedas").changed();
+                    theme::prop(ui, t!("Finish"), |ui| {
+                        kind_changed |= ui.checkbox(skirt, t!("Skirt")).changed();
+                        kind_changed |= ui.checkbox(casters, t!("Casters")).changed();
                     });
                 });
-                theme::hint(ui, "Módulos de 2 × 1 m; sin faldón se ven las patas.");
+                theme::hint(ui, t!("2 × 1 m decks; without a skirt the legs show."));
             }),
-            ObjectKind::Ramp { width, length, height } => theme::section(ui, "Rampa", true, |ui| {
+            ObjectKind::Ramp { width, length, height } => theme::section(ui, t!("Ramp"), true, |ui| {
                 theme::props(ui, "ramp", |ui| {
-                    for (label, v) in [("Ancho", width), ("Largo", length), ("Sube", height)] {
+                    for (label, v) in [(t!("Width"), width), (t!("Run"), length), (t!("Rise"), height)] {
                         theme::prop(ui, label, |ui| kind_changed |= self.len_edit(ui, v));
                     }
                 });
-                theme::hint(ui, "Sube hacia el -Z local, como las escaleras.");
+                theme::hint(ui, t!("It rises towards local -Z, like the stairs."));
             }),
-            ObjectKind::Railing { length, height } => theme::section(ui, "Barandilla", true, |ui| {
+            ObjectKind::Railing { length, height } => theme::section(ui, t!("Railing"), true, |ui| {
                 theme::props(ui, "railing", |ui| {
-                    theme::prop(ui, "Longitud", |ui| kind_changed |= self.len_edit(ui, length));
-                    theme::prop(ui, "Altura", |ui| kind_changed |= self.len_edit(ui, height));
+                    theme::prop(ui, t!("Length"), |ui| kind_changed |= self.len_edit(ui, length));
+                    theme::prop(ui, t!("Total height"), |ui| kind_changed |= self.len_edit(ui, height));
                 });
             }),
-            ObjectKind::Barrier { length } => theme::section(ui, "Valla antiavalancha", true, |ui| {
-                theme::props(ui, "barrier", |ui| theme::prop(ui, "Longitud", |ui| kind_changed |= self.len_edit(ui, length)));
-                theme::hint(ui, "Tramos de 1 m; el público queda en su +Z local, sobre las placas.");
+            ObjectKind::Barrier { length } => theme::section(ui, t!("Crowd barrier"), true, |ui| {
+                theme::props(ui, "barrier", |ui| theme::prop(ui, t!("Length"), |ui| kind_changed |= self.len_edit(ui, length)));
+                theme::hint(ui, t!("1 m sections; the audience stands on its local +Z side, on the base plates."));
             }),
-            ObjectKind::Lectern => theme::section(ui, "Atril", true, |ui| theme::hint(ui, "Mira hacia su +Z local.")),
+            ObjectKind::Lectern => theme::section(ui, t!("Lectern"), true, |ui| theme::hint(ui, t!("Faces its local +Z."))),
             ObjectKind::Table { width, depth, height } | ObjectKind::Tent { width, depth, height } => {
-                let title = if matches!(o.kind, ObjectKind::Tent { .. }) { "Carpa" } else { "Mesa" };
+                let title = if matches!(o.kind, ObjectKind::Tent { .. }) { t!("Tent") } else { t!("Table") };
                 theme::section(ui, title, true, |ui| {
                     theme::props(ui, "table", |ui| {
-                        for (label, v) in [("Ancho", width), ("Fondo", depth), ("Alto", height)] {
+                        for (label, v) in [(t!("Width"), width), (t!("Depth"), depth), (t!("Height"), height)] {
                             theme::prop(ui, label, |ui| kind_changed |= self.len_edit(ui, v));
                         }
                     });
                 })
             }
-            ObjectKind::Drape { width, height, style, color } => theme::section(ui, "Telón", true, |ui| {
+            ObjectKind::Drape { width, height, style, color } => theme::section(ui, t!("Drape"), true, |ui| {
                 theme::props(ui, "drape", |ui| {
-                    theme::prop(ui, "Ancho", |ui| kind_changed |= self.len_edit(ui, width));
-                    theme::prop(ui, "Alto", |ui| kind_changed |= self.len_edit(ui, height));
-                    theme::prop(ui, "Tipo", |ui| kind_changed |= pick(ui, ("drape", id), style, &DrapeStyle::ALL, DrapeStyle::label));
-                    theme::prop(ui, "Color", |ui| kind_changed |= ui.color_edit_button_rgb(color).changed());
+                    theme::prop(ui, t!("Width"), |ui| kind_changed |= self.len_edit(ui, width));
+                    theme::prop(ui, t!("Height"), |ui| kind_changed |= self.len_edit(ui, height));
+                    theme::prop(ui, t!("Type"), |ui| kind_changed |= pick(ui, ("drape", id), style, &DrapeStyle::ALL, DrapeStyle::label));
+                    theme::prop(ui, t!("Color"), |ui| kind_changed |= ui.color_edit_button_rgb(color).changed());
                 });
-                theme::hint(ui, "Cuelga en el plano XY local desde el suelo hasta su alto, mirando a +Z.");
+                theme::hint(ui, t!("Hangs in the local XY plane from the floor up to its height, facing +Z."));
             }),
-            ObjectKind::LineArray { boxes, splay_deg } => theme::section(ui, "Line array", true, |ui| {
+            ObjectKind::LineArray { boxes, splay_deg } => theme::section(ui, t!("Line array"), true, |ui| {
                 theme::props(ui, "line-array", |ui| {
-                    theme::prop(ui, "Cajas", |ui| kind_changed |= ui.add(egui::DragValue::new(boxes).range(1..=32)).changed());
-                    theme::prop(ui, "Apertura", |ui| {
-                        kind_changed |= ui.add(egui::DragValue::new(splay_deg).range(0.0..=15.0).speed(0.1).suffix("° por caja")).changed()
+                    theme::prop(ui, t!("Boxes"), |ui| kind_changed |= ui.add(egui::DragValue::new(boxes).range(1..=32)).changed());
+                    theme::prop(ui, t!("Splay"), |ui| {
+                        kind_changed |=
+                            ui.add(egui::DragValue::new(splay_deg).range(0.0..=15.0).speed(0.1).suffix(t!("° per box"))).changed()
                     });
                 });
-                theme::hint(ui, "El origen es el bumper; las cajas cuelgan debajo mirando a +Z. Genérico, solo visual.");
+                theme::hint(ui, t!("The origin is the bumper; the boxes hang below facing +Z. Generic, visual only."));
             }),
-            ObjectKind::Speaker { model } => theme::section(ui, "Altavoz", true, |ui| {
+            ObjectKind::Speaker { model } => theme::section(ui, t!("Speaker"), true, |ui| {
                 theme::props(ui, "speaker", |ui| {
-                    theme::prop(ui, "Tipo", |ui| kind_changed |= pick(ui, ("speaker", id), model, &SpeakerModel::ALL, SpeakerModel::label));
+                    theme::prop(ui, t!("Type"), |ui| {
+                        kind_changed |= pick(ui, ("speaker", id), model, &SpeakerModel::ALL, SpeakerModel::label)
+                    });
                 });
-                theme::hint(ui, "Mira hacia su +Z local. Genérico, solo visual.");
+                theme::hint(ui, t!("Faces its local +Z. Generic, visual only."));
             }),
-            ObjectKind::Column { height, diameter } => theme::section(ui, "Columna", true, |ui| {
+            ObjectKind::Column { height, diameter } => theme::section(ui, t!("Column"), true, |ui| {
                 theme::props(ui, "column", |ui| {
-                    theme::prop(ui, "Altura", |ui| kind_changed |= self.len_edit(ui, height));
-                    theme::prop(ui, "Diámetro", |ui| kind_changed |= self.len_edit(ui, diameter));
+                    theme::prop(ui, t!("Total height"), |ui| kind_changed |= self.len_edit(ui, height));
+                    theme::prop(ui, t!("Diameter"), |ui| kind_changed |= self.len_edit(ui, diameter));
                 });
             }),
-            ObjectKind::Camera { fov_y_deg } => theme::section(ui, "Cámara", true, |ui| {
+            ObjectKind::Camera { fov_y_deg } => theme::section(ui, t!("Camera"), true, |ui| {
                 theme::props(ui, "camera", |ui| {
-                    theme::prop(ui, "Campo vertical", |ui| {
+                    theme::prop(ui, t!("Vertical field of view"), |ui| {
                         kind_changed |= ui.add(egui::Slider::new(fov_y_deg, 5.0..=120.0).suffix("°")).changed()
                     });
                 });
                 if self.look_through == Some(id) {
-                    if ui.button("Volver a la órbita").clicked() {
+                    if ui.button(t!("Back to orbit")).clicked() {
                         self.look_through = None;
                     }
-                } else if ui.button("Mirar por la cámara").clicked() {
+                } else if ui.button(t!("Look through camera")).clicked() {
                     self.look_through = Some(id);
                 }
             }),
             ObjectKind::LedScreen { width, height, pixels_x, pixels_y, patch, media, .. } => {
-                theme::section(ui, "Contenido", true, |ui| {
+                theme::section(ui, t!("Content"), true, |ui| {
                     ui.horizontal(|ui| {
                         if ui
-                            .button("Imagen o clip (PNG)…")
-                            .on_hover_text("Una imagen, o varios PNG en orden como fotogramas de un clip")
+                            .button(t!("Image or clip (PNG)…"))
+                            .on_hover_text(t!("One image, or several PNGs in order as the frames of a clip"))
                             .clicked()
                             && let Some(mut files) = rfd::FileDialog::new().add_filter("PNG", &["png", "PNG"]).pick_files()
                         {
@@ -2344,10 +2375,10 @@ impl App {
                                     *media = Some(m);
                                     kind_changed = true;
                                 }
-                                Err(e) => self.status = format!("Error: no se pudo cargar el contenido: {e}"),
+                                Err(e) => self.status = tf!("Error: could not load the content: {e}", e = e),
                             }
                         }
-                        if media.is_some() && ui.button("Quitar").clicked() {
+                        if media.is_some() && ui.button(t!("Remove")).clicked() {
                             *media = None;
                             kind_changed = true;
                         }
@@ -2357,7 +2388,7 @@ impl App {
                             let n = m.frames(*pixels_x, *pixels_y);
                             if n > 1 {
                                 theme::props(ui, "led-media", |ui| {
-                                    theme::prop(ui, "Velocidad", |ui| {
+                                    theme::prop(ui, t!("Speed"), |ui| {
                                         kind_changed |= ui
                                             .add(
                                                 egui::DragValue::new(&mut m.fps)
@@ -2365,27 +2396,29 @@ impl App {
                                                     .clamp_existing_to_range(false)
                                                     .suffix(" fps"),
                                             )
-                                            .on_hover_text("0 fps: se queda en el primer fotograma")
+                                            .on_hover_text(t!("0 fps: stays on the first frame"))
                                             .changed();
                                     });
                                 });
                             }
                             theme::hint(
                                 ui,
-                                &format!(
-                                    "{n} fotograma(s) a {}×{} px. Se ve en bucle hasta que llega DMX a la pantalla; después manda el último aspecto DMX.",
-                                    pixels_x, pixels_y
+                                &tf!(
+                                    "{n} frame(s) at {w}×{h} px. It loops until DMX reaches the screen; after that the last DMX look rules.",
+                                    n = n,
+                                    w = pixels_x,
+                                    h = pixels_y
                                 ),
                             );
                         }
-                        None => theme::hint(ui, "Sin contenido: la pantalla solo muestra lo que llega por DMX."),
+                        None => theme::hint(ui, t!("No content: the screen only shows what arrives over DMX.")),
                     }
                 });
-                theme::section(ui, "Pantalla LED", true, |ui| {
+                theme::section(ui, t!("LED screen"), true, |ui| {
                     theme::props(ui, "led-screen", |ui| {
-                        theme::prop(ui, "Ancho", |ui| kind_changed |= self.len_edit(ui, width));
-                        theme::prop(ui, "Alto", |ui| kind_changed |= self.len_edit(ui, height));
-                        theme::prop(ui, "Resolución", |ui| {
+                        theme::prop(ui, t!("Width"), |ui| kind_changed |= self.len_edit(ui, width));
+                        theme::prop(ui, t!("Height"), |ui| kind_changed |= self.len_edit(ui, height));
+                        theme::prop(ui, t!("Resolution"), |ui| {
                             kind_changed |=
                                 ui.add(egui::DragValue::new(pixels_x).range(1..=gnom3d_core::MAX_LED_SCREEN_WIDTH).suffix(" px")).changed();
                             ui.label("×");
@@ -2397,15 +2430,23 @@ impl App {
                     let total_px = *pixels_x as usize * *pixels_y as usize;
                     let total_ch = total_px * 3;
                     let unis_needed = total_px.div_ceil(gnom3d_core::LED_SCREEN_PIXELS_PER_UNIVERSE);
-                    theme::hint(ui, &format!("{total_px} píxeles · {total_ch} canales RGB (170 px/universo, mín. {unis_needed} univ.)."));
+                    theme::hint(
+                        ui,
+                        &tf!(
+                            "{px} pixels · {ch} RGB channels (170 px/universe, min. {unis} univ.).",
+                            px = total_px,
+                            ch = total_ch,
+                            unis = unis_needed
+                        ),
+                    );
                 });
                 theme::section(ui, "DMX", true, |ui| {
                     let mut p = patch.unwrap_or(DmxAddress { universe: 1, address: 1 });
                     let mut patched = patch.is_some();
                     let mut pc = false;
                     theme::props(ui, "led-screen-dmx", |ui| {
-                        theme::prop(ui, "Dirección", |ui| {
-                            pc |= ui.checkbox(&mut patched, "").on_hover_text("Patcheada").changed();
+                        theme::prop(ui, t!("Address"), |ui| {
+                            pc |= ui.checkbox(&mut patched, "").on_hover_text(t!("Patched to DMX")).changed();
                             ui.add_enabled_ui(patched, |ui| {
                                 pc |= ui.add(egui::DragValue::new(&mut p.universe).range(1..=63999).prefix("U ")).changed();
                                 pc |= ui.add(egui::DragValue::new(&mut p.address).range(1..=510).prefix("@ ")).changed();
@@ -2421,14 +2462,16 @@ impl App {
                         if let (Some(&(u0, a0, _)), Some(&(u1, _, a1))) = (spans.first(), spans.last()) {
                             theme::hint(
                                 ui,
-                                &format!(
-                                    "Ocupa U{u0}.{a0:03}–U{u1}.{a1:03} ({} universos, filas de arriba a abajo, sin partir píxeles).",
-                                    spans.len()
+                                &tf!(
+                                    "Takes U{from}–U{to} ({n} universes, rows top to bottom, no pixel split).",
+                                    from = format!("{u0}.{a0:03}"),
+                                    to = format!("{u1}.{a1:03}"),
+                                    n = spans.len()
                                 ),
                             );
                         }
                     } else {
-                        theme::hint(ui, "Sin patch DMX: asigna universo y dirección para mostrar contenido desde la consola.");
+                        theme::hint(ui, t!("No DMX patch: set a universe and address to show content from the console."));
                     }
                 });
             }
@@ -2440,16 +2483,16 @@ impl App {
             self.exec_gesture(key.clone(), Command::Batch { commands });
             self.rerest = Some((id, key));
         }
-        theme::section(ui, "Organizar", n >= 2, |ui| self.arrange_panel(ui));
+        theme::section(ui, t!("Arrange"), n >= 2, |ui| self.arrange_panel(ui));
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            if ui.button("Duplicar").on_hover_text("Ctrl+D").clicked() {
+            if ui.button(t!("Duplicate")).on_hover_text("Ctrl+D").clicked() {
                 self.duplicate_selected();
             }
-            if ui.button("Encuadrar").on_hover_text("F").clicked() {
+            if ui.button(t!("Frame")).on_hover_text("F").clicked() {
                 self.focus_selection();
             }
-            if theme::danger(ui, "Eliminar").on_hover_text("Supr").clicked() {
+            if theme::danger(ui, t!("Delete")).on_hover_text(t!("Del")).clicked() {
                 self.delete_selected();
             }
         });
@@ -2461,78 +2504,80 @@ impl App {
         let ObjectKind::Splat { asset, scale, light_lux, gain, show_proxy, cuts } = kind else { return false };
         let id = o.id;
         let mut changed = false;
-        theme::section(ui, "Entorno", true, |ui| {
+        theme::section(ui, t!("Environment"), true, |ui| {
             theme::props(ui, "splat", |ui| {
                 match self.scene().splats.get(asset.as_str()) {
                     Some(c) => {
                         let d = (c.max - c.min) * *scale;
-                        theme::prop(ui, "Captura", |ui| ui.label(format!("{:.2} M splats", c.splats.len() as f32 / 1e6)));
-                        theme::prop(ui, "Tamaño", |ui| ui.label(format!("{:.2} × {:.2} × {:.2} m", d.x, d.y, d.z)));
+                        theme::prop(ui, t!("Capture"), |ui| ui.label(format!("{:.2} M splats", c.splats.len() as f32 / 1e6)));
+                        theme::prop(ui, t!("Size"), |ui| ui.label(format!("{:.2} × {:.2} × {:.2} m", d.x, d.y, d.z)));
                         if c.splats.len() > self.renderer.max_splats() {
-                            theme::prop(ui, "", |ui| theme::warn(ui, "Demasiado grande para esta GPU: solo se ve su malla."));
+                            theme::prop(ui, "", |ui| theme::warn(ui, t!("Too big for this GPU: only its mesh is shown.")));
                         }
                     }
                     None => {
-                        theme::prop(ui, "Captura", |ui| theme::warn(ui, &format!("Falta splats/{asset}.{}", splat::EXTENSION)));
+                        theme::prop(ui, t!("Capture"), |ui| {
+                            theme::warn(ui, &tf!("Missing splats/{file}", file = format!("{asset}.{}", splat::EXTENSION)))
+                        });
                     }
                 }
-                theme::prop(ui, "Luz del recinto", |ui| {
+                theme::prop(ui, t!("Venue light"), |ui| {
                     let s = egui::Slider::new(light_lux, 0.0..=1000.0).logarithmic(true).smallest_positive(1.0).suffix(" lx");
-                    changed |= ui.add(s.fixed_decimals(0)).on_hover_text("0 = solo la luz del show").changed();
+                    changed |= ui.add(s.fixed_decimals(0)).on_hover_text(t!("0 = only the show's light")).changed();
                 });
-                theme::prop(ui, "Brillo", |ui| changed |= ui.add(egui::Slider::new(gain, 0.2..=3.0).fixed_decimals(2)).changed());
-                theme::prop(ui, "Malla", |ui| {
+                theme::prop(ui, t!("Brightness"), |ui| changed |= ui.add(egui::Slider::new(gain, 0.2..=3.0).fixed_decimals(2)).changed());
+                theme::prop(ui, t!("Mesh"), |ui| {
                     changed |= ui
-                        .checkbox(show_proxy, "Ver en vez de la captura")
-                        .on_hover_text("La malla aproximada que da sombras y corta los haces")
+                        .checkbox(show_proxy, t!("Show instead of the capture"))
+                        .on_hover_text(t!("The rough mesh that casts shadows and blocks the beams"))
                         .changed();
                 });
             });
         });
-        theme::section(ui, "Ajustar a medida real", true, |ui| {
+        theme::section(ui, t!("Fit to a real measurement"), true, |ui| {
             theme::props(ui, "splat_fit", |ui| {
-                theme::prop(ui, "Marcado", |ui| match self.measure.as_slice() {
+                theme::prop(ui, t!("Marked"), |ui| match self.measure.as_slice() {
                     [a, b] => {
                         let d = a.distance(*b) * self.units.factor();
                         ui.label(format!("{d:.3}{}", self.units.suffix()));
-                        if ui.button("Marcar de nuevo").clicked() {
+                        if ui.button(t!("Mark again")).clicked() {
                             self.measure.clear();
                             self.tool = Tool::Measure;
                         }
                     }
                     points => {
                         if self.tool == Tool::Measure {
-                            ui.label(format!("{} de 2 puntos", points.len()));
-                        } else if ui.button("Marcar dos puntos").clicked() {
+                            ui.label(tf!("{n} of 2 points", n = points.len()));
+                        } else if ui.button(t!("Mark two points")).clicked() {
                             self.measure.clear();
                             self.tool = Tool::Measure;
                         }
                     }
                 });
-                theme::prop(ui, "Distancia real", |ui| {
+                theme::prop(ui, t!("Real distance"), |ui| {
                     let mut d = self.real_distance;
                     if self.len_edit(ui, &mut d) {
                         self.real_distance = d.max(0.001);
                     }
                     let ready = self.measure.len() == 2;
-                    if ui.add_enabled(ready, egui::Button::new("Ajustar escala")).clicked() {
+                    if ui.add_enabled(ready, egui::Button::new(t!("Fit scale"))).clicked() {
                         match splat::calibrate_commands(self.scene(), id, self.measure[0], self.measure[1], self.real_distance) {
                             Ok(commands) => {
                                 if self.exec(Command::Batch { commands }).is_some() {
                                     self.focus_selection();
-                                    self.status = "Escala ajustada a la medida real.".into();
+                                    self.status = t!("Scale fitted to the real measurement.").into();
                                 }
                                 self.measure.clear();
                                 self.tool = Tool::Move;
                             }
-                            Err(e) => self.status = format!("Error: {e}"),
+                            Err(e) => self.status = tf!("Error: {e}", e = e),
                         }
                     }
                 });
-                theme::prop(ui, "Suelo", |ui| {
+                theme::prop(ui, t!("Ground"), |ui| {
                     let turns = [
-                        ("Girar en X", Vec3::X, "Si la sala está tumbada: 90° y vuelve a nivelar el suelo"),
-                        ("Girar en Z", Vec3::Z, "Si la sala está tumbada de lado: 90° y vuelve a nivelar el suelo"),
+                        (t!("Turn on X"), Vec3::X, t!("If the room lies on its back: 90° and levels the ground again")),
+                        (t!("Turn on Z"), Vec3::Z, t!("If the room lies on its side: 90° and levels the ground again")),
                     ];
                     for (label, axis, tip) in turns {
                         if ui.add_enabled(self.splat_job.is_none(), egui::Button::new(label)).on_hover_text(tip).clicked()
@@ -2540,31 +2585,31 @@ impl App {
                         {
                             let q = Quat::from_axis_angle(axis, std::f32::consts::FRAC_PI_2);
                             let was = asset.clone();
-                            self.splat_work(ui.ctx(), "Girando y nivelando la captura…".into(), move || {
+                            self.splat_work(ui.ctx(), t!("Turning and levelling the capture…").into(), move || {
                                 let cloud = cloud.turned(q)?;
-                                Ok(("Captura nivelada.".into(), Box::new(move |scene| splat::turn_commands(scene, id, &was, cloud))))
+                                Ok((t!("Capture levelled.").into(), Box::new(move |scene| splat::turn_commands(scene, id, &was, cloud))))
                             });
                         }
                     }
                 });
             });
-            theme::hint(ui, "Marca dos puntos de la captura cuya distancia conozcas (una puerta, el ancho de la sala) y escríbela.");
+            theme::hint(ui, t!("Mark two points of the capture whose distance you know (a door, the width of the room) and type it in."));
         });
-        theme::section(ui, "Recortes", !cuts.is_empty(), |ui| {
+        theme::section(ui, t!("Crops"), !cuts.is_empty(), |ui| {
             let mut remove = None;
             for (k, c) in cuts.iter_mut().enumerate() {
                 theme::props(ui, &format!("cut{k}"), |ui| {
-                    theme::prop(ui, &format!("Zona {}", k + 1), |ui| {
-                        let label = |keep| if keep { "Conservar solo esto" } else { "Borrar esto" };
+                    theme::prop(ui, &tf!("Zone {n}", n = k + 1), |ui| {
+                        let label = |keep| if keep { t!("Keep only this") } else { t!("Delete this") };
                         changed |= pick(ui, ("cut", id, k), &mut c.keep_inside, &[false, true], label);
-                        if ui.button("Quitar").clicked() {
+                        if ui.button(t!("Remove")).clicked() {
                             remove = Some(k);
                         }
                     });
                     let (mut center, mut size) = ((c.min + c.max) / 2.0, c.max - c.min);
                     let mut edited = false;
-                    theme::prop(ui, "Centro", |ui| (0..3).for_each(|i| edited |= self.len_edit(ui, &mut center[i])));
-                    theme::prop(ui, "Tamaño", |ui| (0..3).for_each(|i| edited |= self.len_edit(ui, &mut size[i])));
+                    theme::prop(ui, t!("Centre"), |ui| (0..3).for_each(|i| edited |= self.len_edit(ui, &mut center[i])));
+                    theme::prop(ui, t!("Size"), |ui| (0..3).for_each(|i| edited |= self.len_edit(ui, &mut size[i])));
                     if edited {
                         let half = size.max(Vec3::splat(0.01)) / 2.0;
                         (c.min, c.max) = (center - half, center + half);
@@ -2577,7 +2622,7 @@ impl App {
                 cuts.remove(k);
                 changed = true;
             }
-            if ui.add_enabled(cuts.len() < splat::MAX_CUTS, egui::Button::new("Añadir zona")).clicked() {
+            if ui.add_enabled(cuts.len() < splat::MAX_CUTS, egui::Button::new(t!("Add zone"))).clicked() {
                 // Around the measured points, or where the view looks.
                 let world = self.scene().world_transform(id).unwrap_or(o.transform);
                 let local = |p: Vec3| world.rotation().conjugate() * (p - world.position);
@@ -2589,7 +2634,7 @@ impl App {
                 cuts.push(SplatCut { min: center - half, max: center + half, keep_inside: false });
                 changed = true;
             }
-            theme::hint(ui, "Borra trastos, gente o ruido de la captura, o conserva solo la sala. También desaparecen de las sombras.");
+            theme::hint(ui, t!("Delete clutter, people or noise from the capture, or keep only the room. They also leave the shadows."));
         });
         changed
     }
@@ -2599,29 +2644,29 @@ impl App {
         let mut job = None;
         let mut lifted = false;
         theme::props(ui, "arrange", |ui| {
-            theme::prop(ui, "Alinear", |ui| {
+            theme::prop(ui, t!("Align"), |ui| {
                 for a in Axis::ALL {
                     let b = ui.add_enabled(n >= 2, egui::Button::new(format!("{a:?}")));
-                    if b.on_hover_text("Alinea con el objeto principal (el último clicado)").clicked() {
+                    if b.on_hover_text(t!("Aligns with the primary object (the last one clicked)")).clicked() {
                         job = Some(arrange::align(self.scene(), &self.ordered_selection(), a));
                         lifted = a == Axis::Y;
                     }
                 }
             });
-            theme::prop(ui, "Repartir", |ui| {
+            theme::prop(ui, t!("Distribute"), |ui| {
                 for a in Axis::ALL {
                     let b = ui.add_enabled(n >= 3, egui::Button::new(format!("{a:?}")));
-                    if b.on_hover_text("Reparte a distancias iguales entre los dos extremos").clicked() {
+                    if b.on_hover_text(t!("Spreads at equal distances between the two ends")).clicked() {
                         job = Some(arrange::distribute(self.scene(), &self.selection, a));
                         lifted = a == Axis::Y;
                     }
                 }
             });
-            theme::prop(ui, "Matriz", |ui| {
-                ui.add(egui::DragValue::new(&mut self.array_count).range(2..=200).suffix(" copias"));
-                ui.checkbox(&mut self.array_circular, "Circular");
+            theme::prop(ui, t!("Array"), |ui| {
+                ui.add(egui::DragValue::new(&mut self.array_count).range(2..=200).suffix(t!(" copies")));
+                ui.checkbox(&mut self.array_circular, t!("Circular"));
             });
-            let (mut v, label) = if self.array_circular { (self.array_center, "Centro") } else { (self.array_offset, "Paso") };
+            let (mut v, label) = if self.array_circular { (self.array_center, t!("Centre")) } else { (self.array_offset, t!("Step")) };
             theme::prop(ui, label, |ui| {
                 for k in 0..3 {
                     self.len_edit(ui, &mut v[k]);
@@ -2634,18 +2679,18 @@ impl App {
             }
         });
         ui.horizontal(|ui| {
-            if ui.add_enabled(n >= 1, egui::Button::new("Crear matriz")).clicked() {
+            if ui.add_enabled(n >= 1, egui::Button::new(t!("Create array"))).clicked() {
                 let (offset, rot) =
                     if self.array_circular { (Vec3::ZERO, 360.0 / self.array_count as f32) } else { (self.array_offset, 0.0) };
                 job = Some(arrange::array(self.scene(), &self.selection, self.array_count, offset, rot, self.array_center));
                 lifted = offset.y != 0.0;
             }
-            if self.array_circular && ui.small_button("Centro = punto de órbita").clicked() {
+            if self.array_circular && ui.small_button(t!("Centre = orbit point")).clicked() {
                 self.array_center = self.orbit.target;
             }
         });
         if n < 2 {
-            theme::hint(ui, "Selecciona 2 o más objetos para alinear, 3 o más para repartir.");
+            theme::hint(ui, t!("Select 2 or more objects to align, 3 or more to distribute."));
         }
         if let Some(job) = job {
             match job {
@@ -2673,7 +2718,7 @@ impl App {
                         self.selection = o.affected;
                     }
                 }
-                Err(e) => self.status = format!("Error: {e}"),
+                Err(e) => self.status = tf!("Error: {e}", e = e),
             }
         }
     }
@@ -2719,41 +2764,41 @@ impl App {
     fn object_menu(&mut self, ui: &mut egui::Ui) {
         let has = !self.selection.is_empty();
         let clicked = |ui: &mut egui::Ui, enabled: bool, label: &str| ui.add_enabled(enabled, egui::Button::new(label)).clicked();
-        if clicked(ui, has, "Duplicar   Ctrl+D") {
+        if clicked(ui, has, t!("Duplicate   Ctrl+D")) {
             self.duplicate_selected();
         }
-        if clicked(ui, has, "Eliminar   Supr") {
+        if clicked(ui, has, t!("Delete   Del")) {
             self.delete_selected();
         }
-        if clicked(ui, has, "Encuadrar   F") {
+        if clicked(ui, has, t!("Frame   F")) {
             self.focus_selection();
         }
         ui.separator();
-        if clicked(ui, has, "Apoyar en el suelo   G") {
+        if clicked(ui, has, t!("Rest on the ground   G")) {
             self.rest_selected(false);
         }
-        if clicked(ui, self.selection.len() > 1, "Apoyar juntos, a la misma altura") {
+        if clicked(ui, self.selection.len() > 1, t!("Rest together, at the same height")) {
             self.rest_selected(true);
         }
         ui.separator();
-        if clicked(ui, has, "Ocultar") {
+        if clicked(ui, has, t!("Hide")) {
             let commands = std::mem::take(&mut self.selection).into_iter().map(|id| Command::SetVisible { id, visible: false }).collect();
             self.exec(Command::Batch { commands });
         }
         let locked = self.primary().and_then(|id| self.scene().get(id)).is_some_and(|o| o.locked);
-        if clicked(ui, has, if locked { "Desbloquear" } else { "Bloquear" }) {
+        if clicked(ui, has, if locked { t!("Unlock") } else { t!("Lock") }) {
             let commands = self.selection.iter().map(|&id| Command::SetLocked { id, locked: !locked }).collect();
             self.exec(Command::Batch { commands });
         }
-        if clicked(ui, has, "Seleccionar los del mismo tipo") {
+        if clicked(ui, has, t!("Select all of the same type")) {
             let kind = self.primary().and_then(|id| self.scene().get(id)).map(|o| o.kind.label());
             self.selection = self.scene().objects.iter().filter(|o| Some(o.kind.label()) == kind && o.visible).map(|o| o.id).collect();
         }
         ui.separator();
-        if clicked(ui, true, "Seleccionar todo   Ctrl+A") {
+        if clicked(ui, true, t!("Select all   Ctrl+A")) {
             self.select_all();
         }
-        if clicked(ui, true, "Mostrar los ocultos") {
+        if clicked(ui, true, t!("Show hidden")) {
             let commands =
                 self.scene().objects.iter().filter(|o| !o.visible).map(|o| Command::SetVisible { id: o.id, visible: true }).collect();
             self.exec(Command::Batch { commands });
@@ -2789,17 +2834,17 @@ impl App {
     fn nodes_section(&mut self, ui: &mut egui::Ui) {
         let can_poll = matches!(self.input.artnet, Some(Ok(_)));
         if ui
-            .add_enabled(can_poll, egui::Button::new("Buscar nodos"))
-            .on_hover_text("Envía un ArtPoll: los nodos Art-Net responden quiénes son")
+            .add_enabled(can_poll, egui::Button::new(t!("Find nodes")))
+            .on_hover_text(t!("Sends an ArtPoll: Art-Net nodes reply with who they are"))
             .clicked()
             && let Some(Ok(rx)) = &self.input.artnet
             && let Err(e) = rx.poll()
         {
-            self.status = format!("Error: no se pudo enviar el ArtPoll: {e}");
+            self.status = tf!("Error: could not send the ArtPoll: {e}", e = e);
         }
         let nodes = self.input.snapshot().nodes;
         if nodes.is_empty() {
-            theme::hint(ui, "Sin nodos todavía. Los nodos contestan en unos segundos; DMX-GNOME, como mucho cada 2 s.");
+            theme::hint(ui, t!("No nodes yet. Nodes answer within seconds; DMX-GNOME, at most every 2 s."));
         }
         for (ip, (node, seen)) in &nodes {
             let r = &node.reply;
@@ -2808,8 +2853,7 @@ impl App {
                 // Dimmed once it stops answering polls; a label here would widen the panel.
                 let stale = seen.elapsed() > Duration::from_secs(30);
                 let color = if stale { theme::FAINT } else { theme::TEXT };
-                let hover =
-                    format!("{}\n{}{}", r.long_name, r.node_report, if stale { "\nSin respuesta desde hace más de 30 s" } else { "" });
+                let hover = format!("{}\n{}{}", r.long_name, r.node_report, if stale { t!("\nNo answer for more than 30 s") } else { "" });
                 ui.label(RichText::new(name).color(color)).on_hover_text(hover);
                 ui.label(RichText::new(ip.to_string()).monospace().color(theme::MUTED));
                 if node.is_dmxgnome {
@@ -2822,8 +2866,8 @@ impl App {
         }
         let busy = self.mdns_busy.load(std::sync::atomic::Ordering::Relaxed);
         if ui
-            .add_enabled(!busy, egui::Button::new(if busy { "Buscando por mDNS…" } else { "Buscar DMX-GNOME por mDNS" }))
-            .on_hover_text("Busca el servicio _dmxgnome._tcp en la red local durante 3 s (solo consulta mDNS)")
+            .add_enabled(!busy, egui::Button::new(if busy { t!("Searching over mDNS…") } else { t!("Find DMX-GNOME over mDNS") }))
+            .on_hover_text(t!("Looks for the _dmxgnome._tcp service on the local network for 3 s (mDNS query only)"))
             .clicked()
         {
             let (store, flag, ctx) = (self.mdns_nodes.clone(), self.mdns_busy.clone(), ui.ctx().clone());
@@ -2842,7 +2886,7 @@ impl App {
         }
         let found = self.mdns_nodes.lock().ok().and_then(|m| m.clone());
         match found {
-            Some(Ok(list)) if list.is_empty() => theme::hint(ui, "mDNS: ningún DMX-GNOME en esta red."),
+            Some(Ok(list)) if list.is_empty() => theme::hint(ui, t!("mDNS: no DMX-GNOME on this network.")),
             Some(Ok(list)) => {
                 for n in list.iter().filter(|n| !nodes.contains_key(&n.ip)) {
                     ui.horizontal(|ui| {
@@ -2861,14 +2905,16 @@ impl App {
         }
         theme::hint(
             ui,
-            "Para ver aquí la consola de cable: en la web del nodo, modo entrada DMX con destino Art-Net a este equipo. GNOM3D solo lee el nodo; nunca cambia su configuración.",
+            t!(
+                "To see a cabled console here: on the node's web page, DMX input mode with Art-Net sent to this computer. GNOM3D only reads the node; it never changes its settings."
+            ),
         );
     }
 
     /// Read-only controls of a DMX-GNOME node: read its status, open its web page.
     fn dmxgnome_rows(&mut self, ui: &mut egui::Ui, ip: Ipv4Addr) {
         ui.horizontal(|ui| {
-            if ui.button("Leer estado").on_hover_text("GET /api/status: solo lectura").clicked() {
+            if ui.button(t!("Read status")).on_hover_text(t!("GET /api/status: read only")).clicked() {
                 let store = self.node_status.clone();
                 std::thread::spawn(move || {
                     let r = discovery::fetch_status(ip, Duration::from_secs(2));
@@ -2877,7 +2923,7 @@ impl App {
                     }
                 });
             }
-            if ui.button("Abrir su web").clicked() {
+            if ui.button(t!("Open its web page")).clicked() {
                 ui.ctx().open_url(egui::OpenUrl::new_tab(format!("http://{ip}/")));
             }
         });
@@ -2885,9 +2931,9 @@ impl App {
         match status {
             Some(Ok(st)) => {
                 let mode = match st.port_mode() {
-                    Some(discovery::PortMode::DmxOut) => "salida DMX",
-                    Some(discovery::PortMode::DmxIn) => "entrada DMX",
-                    Some(discovery::PortMode::Pixels) => "píxeles",
+                    Some(discovery::PortMode::DmxOut) => t!("DMX output"),
+                    Some(discovery::PortMode::DmxIn) => t!("DMX input"),
+                    Some(discovery::PortMode::Pixels) => t!("pixels"),
                     None => "—",
                 };
                 let merge = match st.merge() {
@@ -2895,22 +2941,24 @@ impl App {
                     Some(Merge::Htp) => "HTP",
                     None => "—",
                 };
-                let mut line = format!(
-                    "{mode} · universo {} · mezcla {merge} · {} fuentes",
-                    st.port_universe().map_or("—".into(), |u| u.to_string()),
-                    st.sources().len()
+                let mut line = tf!(
+                    "{mode} · universe {universe} · merge {merge} · {n} sources",
+                    mode = mode,
+                    universe = st.port_universe().map_or("—".into(), |u| u.to_string()),
+                    merge = merge,
+                    n = st.sources().len()
                 );
                 if st.port_mode() == Some(discovery::PortMode::DmxIn)
                     && let Some(t) = st.raw()["port"]["inTarget"].as_str()
                 {
-                    line.push_str(&format!(" · envía Art-Net a {t}"));
+                    line.push_str(&tf!(" · sends Art-Net to {target}", target = t));
                 }
                 if st.holding() == Some(true) {
-                    line.push_str(" · mantiene el último look");
+                    line.push_str(t!(" · holds the last look"));
                 }
-                theme::hint(ui, &format!("{} {}: {line}", st.name().unwrap_or("Nodo"), st.firmware_version().unwrap_or("")));
+                theme::hint(ui, &format!("{} {}: {line}", st.name().unwrap_or(t!("Node")), st.firmware_version().unwrap_or("")));
             }
-            Some(Err(e)) => theme::warn(ui, &format!("No responde a /api/status: {e}")),
+            Some(Err(e)) => theme::warn(ui, &tf!("No answer to /api/status: {e}", e = e)),
             None => {}
         }
     }
@@ -2919,7 +2967,7 @@ impl App {
         if let Some(pb) = &mut self.playback {
             ui.label(RichText::new(&pb.name).color(theme::TEXT));
             ui.horizontal(|ui| {
-                let label = if pb.playing { "Pausa" } else { "Reproducir" };
+                let label = if pb.playing { t!("Pause") } else { t!("Play") };
                 if ui.button(label).clicked() {
                     if !pb.playing && pb.player.position_ms >= pb.player.duration_ms {
                         pb.player.seek(0);
@@ -2933,32 +2981,32 @@ impl App {
             if ui.add(slider).changed() {
                 pb.player.seek(pos);
             }
-            if ui.button("Cerrar la grabación").clicked() {
+            if ui.button(t!("Close the recording")).clicked() {
                 self.playback = None;
             }
-            theme::hint(ui, "Mientras hay una grabación abierta, la escena la sigue a ella y no a la red.");
+            theme::hint(ui, t!("While a recording is open, the scene follows it and not the network."));
             return;
         }
         ui.horizontal(|ui| {
             match &self.recorder {
                 None => {
-                    if ui.button("Grabar").on_hover_text("Graba lo que llega por Art-Net y sACN").clicked() {
+                    if ui.button(t!("Record")).on_hover_text(t!("Records what arrives over Art-Net and sACN")).clicked() {
                         self.recorder = Some(Recorder::default());
                     }
                 }
                 Some(_) => {
-                    if ui.button("Parar y guardar…").clicked() {
+                    if ui.button(t!("Stop and save…")).clicked() {
                         self.save_recording();
                     }
                 }
             }
-            if ui.add_enabled(self.recorder.is_none(), egui::Button::new("Abrir grabación…")).clicked() {
+            if ui.add_enabled(self.recorder.is_none(), egui::Button::new(t!("Open recording…"))).clicked() {
                 self.open_recording();
             }
         });
         match &self.recorder {
-            Some(r) => theme::hint(ui, &format!("Grabando {} · {} cambios", clock(r.elapsed_ms()), r.frames())),
-            None => theme::hint(ui, "Graba una sesión con la consola y repásala después sin ella."),
+            Some(r) => theme::hint(ui, &tf!("Recording {time} · {n} changes", time = clock(r.elapsed_ms()), n = r.frames())),
+            None => theme::hint(ui, t!("Record a session with the console and go over it later without it.")),
         }
     }
 
@@ -2966,61 +3014,61 @@ impl App {
         let Some(r) = self.recorder.take() else { return };
         let frames = r.frames();
         let Some(p) =
-            rfd::FileDialog::new().add_filter("Grabación DMX", &[recording::EXTENSION]).set_file_name("sesion.g3drec").save_file()
+            rfd::FileDialog::new().add_filter(t!("DMX recording"), &[recording::EXTENSION]).set_file_name(t!("session.g3drec")).save_file()
         else {
-            self.status = format!("Aviso: grabación descartada ({frames} cambios)");
+            self.status = tf!("Warning: recording discarded ({frames} changes)", frames = frames);
             return;
         };
         self.status = match std::fs::write(&p, r.finish()) {
-            Ok(()) => format!("Grabación guardada en {}", p.display()),
-            Err(e) => format!("Error: no se pudo guardar la grabación: {e}"),
+            Ok(()) => tf!("Recording saved in {path}", path = p.display()),
+            Err(e) => tf!("Error: could not save the recording: {e}", e = e),
         };
     }
 
     fn open_recording(&mut self) {
-        let Some(p) = rfd::FileDialog::new().add_filter("Grabación DMX", &[recording::EXTENSION]).pick_file() else { return };
+        let Some(p) = rfd::FileDialog::new().add_filter(t!("DMX recording"), &[recording::EXTENSION]).pick_file() else { return };
         match std::fs::read(&p).map_err(|e| e.to_string()).and_then(Player::load) {
             Ok(player) => {
-                let name = p.file_name().map_or("grabación".into(), |n| n.to_string_lossy().into_owned());
+                let name = p.file_name().map_or(t!("recording").into(), |n| n.to_string_lossy().into_owned());
                 self.playback = Some(Playback { player, playing: true, name });
             }
-            Err(e) => self.status = format!("Error: no se pudo abrir la grabación: {e}"),
+            Err(e) => self.status = tf!("Error: could not open the recording: {e}", e = e),
         }
     }
 
     fn audio_section(&mut self, ui: &mut egui::Ui) {
         let Some(a) = &mut self.audio else {
-            if ui.button("Cargar pista WAV…").on_hover_text("Suena por la salida de audio por defecto").clicked() {
+            if ui.button(t!("Load WAV track…")).on_hover_text(t!("Plays through the default audio output")).clicked() {
                 self.open_audio();
             }
-            theme::hint(ui, "Una pista WAV que suena a la vez que una grabación DMX o que sigue al timecode de la consola.");
+            theme::hint(ui, t!("A WAV track that plays along with a DMX recording or follows the console's timecode."));
             return;
         };
-        ui.label(RichText::new(&a.name).color(theme::TEXT)).on_hover_text(format!("Salida: {}", a.out.device_name));
+        ui.label(RichText::new(&a.name).color(theme::TEXT)).on_hover_text(tf!("Output: {device}", device = a.out.device_name));
         ui.label(
             RichText::new(format!("{} / {}", clock((a.out.position_s() * 1000.0) as u32), clock((a.duration_s * 1000.0) as u32)))
                 .monospace(),
         );
         ui.horizontal(|ui| {
-            ui.radio_value(&mut a.follow_timecode, false, "Sigue la grabación");
-            ui.radio_value(&mut a.follow_timecode, true, "Sigue el timecode");
+            ui.radio_value(&mut a.follow_timecode, false, t!("Follows the recording"));
+            ui.radio_value(&mut a.follow_timecode, true, t!("Follows the timecode"));
         });
         if a.follow_timecode {
             ui.horizontal(|ui| {
-                ui.label("Empieza en");
+                ui.label(t!("Starts at"));
                 ui.add(egui::DragValue::new(&mut a.tc_start).range(0.0..=86_400.0).speed(0.1).suffix(" s"))
-                    .on_hover_text("Segundos de timecode en los que empieza la pista (01:00:00:00 = 3600 s)");
+                    .on_hover_text(t!("Timecode seconds at which the track starts (01:00:00:00 = 3600 s)"));
                 if let Some((tc, _, _)) = self.input.snapshot().timecode
-                    && ui.button("Aquí").on_hover_text("Toma el timecode que está llegando ahora").clicked()
+                    && ui.button(t!("Here")).on_hover_text(t!("Takes the timecode arriving right now")).clicked()
                 {
                     a.tc_start = gnom3d_artnet::audio::timecode_seconds(tc);
                 }
             });
-            theme::hint(ui, "Suena mientras llega timecode (hasta 0,5 s sin él) y salta si la consola salta.");
+            theme::hint(ui, t!("Plays while timecode arrives (up to 0.5 s without it) and jumps if the console jumps."));
         } else {
-            theme::hint(ui, "Suena mientras se reproduce la grabación DMX abierta; la grabación sigue al audio.");
+            theme::hint(ui, t!("Plays while the open DMX recording plays; the recording follows the audio."));
         }
-        if ui.button("Quitar la pista").clicked() {
+        if ui.button(t!("Remove the track")).clicked() {
             self.audio = None;
         }
     }
@@ -3035,17 +3083,17 @@ impl App {
                 let name = p.file_name().map_or("audio".into(), |n| n.to_string_lossy().into_owned());
                 self.audio = Some(ShowAudio { out, duration_s, name, follow_timecode: false, tc_start: 0.0 });
             }
-            Err(e) => self.status = format!("Error: no se pudo cargar el audio: {e}"),
+            Err(e) => self.status = tf!("Error: could not load the audio: {e}", e = e),
         }
     }
 
     fn timecode_section(&mut self, ui: &mut egui::Ui) {
         let mut source = self.input.timecode.source;
         let options = [
-            (TimeCodeSource::ArtNet, "Art-Net", "ArtTimeCode en el puerto UDP 6454"),
-            (TimeCodeSource::Midi, "MIDI", "MIDI Time Code (MTC) desde un puerto MIDI"),
-            (TimeCodeSource::Ltc, "LTC", "Timecode de audio SMPTE (LTC)"),
-            (TimeCodeSource::None, "Ninguno", "Sin recepción de timecode"),
+            (TimeCodeSource::ArtNet, "Art-Net", t!("ArtTimeCode on UDP port 6454")),
+            (TimeCodeSource::Midi, "MIDI", t!("MIDI Time Code (MTC) from a MIDI port")),
+            (TimeCodeSource::Ltc, "LTC", t!("SMPTE audio timecode (LTC)")),
+            (TimeCodeSource::None, t!("None"), t!("No timecode reception")),
         ];
         if theme::segmented(ui, &mut source, &options) {
             let state = self.input.state.clone();
@@ -3056,30 +3104,30 @@ impl App {
         match source {
             TimeCodeSource::ArtNet => {
                 if !matches!(self.input.artnet, Some(Ok(_))) {
-                    theme::hint(ui, "Activa Art-Net en Entradas para recibir ArtTimeCode en UDP 6454.");
+                    theme::hint(ui, t!("Turn on Art-Net in Inputs to receive ArtTimeCode on UDP 6454."));
                 }
             }
             TimeCodeSource::Midi => {
                 let mut pick: Option<Option<String>> = None;
                 let refresh = match self.input.timecode.midi_ports.clone() {
                     Some(Ok(ports)) if ports.is_empty() => {
-                        theme::warn(ui, "No se detecta ningún puerto MIDI de entrada.");
-                        let r = ui.button("Actualizar puertos").clicked();
-                        theme::hint(ui, "Conecta una interfaz o puerto MIDI virtual y pulsa «Actualizar puertos».");
+                        theme::warn(ui, t!("No MIDI input port found."));
+                        let r = ui.button(t!("Refresh ports")).clicked();
+                        theme::hint(ui, t!("Connect an interface or virtual MIDI port and press “Refresh ports”."));
                         r
                     }
                     Some(Ok(ports)) => {
                         let cur = self.input.timecode.midi_selected.clone();
-                        let selected = cur.as_deref().unwrap_or("Sin seleccionar");
+                        let selected = cur.as_deref().unwrap_or(t!("Not selected"));
                         theme::props(ui, "tc-midi", |ui| {
-                            theme::prop(ui, "Puerto", |ui| {
+                            theme::prop(ui, t!("Port"), |ui| {
                                 let mut next = cur.clone();
                                 let cb = egui::ComboBox::from_id_salt("tc-midi-port")
                                     .width(190.0)
                                     .truncate()
                                     .selected_text(selected)
                                     .show_ui(ui, |ui| {
-                                        ui.selectable_value(&mut next, None, "Sin seleccionar");
+                                        ui.selectable_value(&mut next, None, t!("Not selected"));
                                         for p in &ports {
                                             ui.selectable_value(&mut next, Some(p.clone()), p);
                                         }
@@ -3092,11 +3140,11 @@ impl App {
                                 }
                             });
                         });
-                        ui.small_button("Actualizar puertos").clicked()
+                        ui.small_button(t!("Refresh ports")).clicked()
                     }
                     Some(Err(e)) => {
                         theme::warn(ui, &e);
-                        ui.button("Reintentar").clicked()
+                        ui.button(t!("Retry")).clicked()
                     }
                     None => true,
                 };
@@ -3114,14 +3162,14 @@ impl App {
                 let mut pick: Option<Option<String>> = None;
                 let refresh = match self.input.timecode.audio_devices.clone() {
                     Some(Ok(devices)) if devices.is_empty() => {
-                        theme::warn(ui, "No se detecta ninguna entrada de audio.");
-                        let r = ui.button("Actualizar entradas").clicked();
-                        theme::hint(ui, "Comprueba las conexiones y los permisos de micrófono del sistema.");
+                        theme::warn(ui, t!("No audio input found."));
+                        let r = ui.button(t!("Refresh inputs")).clicked();
+                        theme::hint(ui, t!("Check the connections and the system's microphone permissions."));
                         r
                     }
                     Some(Ok(devices)) => {
                         let cur = self.input.timecode.audio_selected.clone();
-                        let selected = cur.as_deref().unwrap_or("Sin seleccionar");
+                        let selected = cur.as_deref().unwrap_or(t!("Not selected"));
                         theme::props(ui, "tc-ltc", |ui| {
                             theme::prop(ui, "Audio", |ui| {
                                 let mut next = cur.clone();
@@ -3130,7 +3178,7 @@ impl App {
                                     .truncate()
                                     .selected_text(selected)
                                     .show_ui(ui, |ui| {
-                                        ui.selectable_value(&mut next, None, "Sin seleccionar");
+                                        ui.selectable_value(&mut next, None, t!("Not selected"));
                                         for d in &devices {
                                             ui.selectable_value(&mut next, Some(d.clone()), d);
                                         }
@@ -3143,11 +3191,11 @@ impl App {
                                 }
                             });
                         });
-                        ui.small_button("Actualizar entradas").clicked()
+                        ui.small_button(t!("Refresh inputs")).clicked()
                     }
                     Some(Err(e)) => {
                         theme::warn(ui, &e);
-                        ui.button("Reintentar").clicked()
+                        ui.button(t!("Retry")).clicked()
                     }
                     None => true,
                 };
@@ -3163,7 +3211,7 @@ impl App {
                         if let Some(e) = rx.error() {
                             theme::warn(ui, &e);
                         } else {
-                            theme::hint(ui, &format!("Escuchando a {} Hz ({} ch).", rx.sample_rate, rx.channels));
+                            theme::hint(ui, &tf!("Listening at {rate} Hz ({n} ch).", rate = rx.sample_rate, n = rx.channels));
                         }
                     }
                     None => {}
@@ -3174,27 +3222,27 @@ impl App {
 
         let snap = self.input.snapshot();
         theme::props(ui, "tc-value", |ui| {
-            theme::prop(ui, "Valor", |ui| {
+            theme::prop(ui, t!("Value"), |ui| {
                 if let Some((tc, _, _)) = snap.timecode.filter(|(_, _, at)| at.elapsed() < Duration::from_secs(2)) {
                     ui.label(RichText::new(tc.to_string()).monospace().color(theme::TEXT));
                     ui.label(RichText::new(format!("· {}", tc.rate())).small().color(theme::MUTED));
                 } else {
                     let msg = match source {
-                        TimeCodeSource::None => "Desactivado",
-                        TimeCodeSource::Midi if self.input.timecode.midi_selected.is_none() => "Elige un puerto",
-                        TimeCodeSource::Ltc if self.input.timecode.audio_selected.is_none() => "Elige una entrada",
-                        _ => "Sin señal",
+                        TimeCodeSource::None => t!("Off"),
+                        TimeCodeSource::Midi if self.input.timecode.midi_selected.is_none() => t!("Pick a port"),
+                        TimeCodeSource::Ltc if self.input.timecode.audio_selected.is_none() => t!("Pick an input"),
+                        _ => t!("No signal"),
                     };
                     ui.label(RichText::new(msg).color(theme::FAINT));
                 }
             });
         });
-        theme::hint(ui, "Solo informativo: se muestra en la barra de estado y no se guarda en .g3drec.");
+        theme::hint(ui, t!("For information only: shown in the status bar and not saved in .g3drec."));
     }
 
     fn live_panel(&mut self, ui: &mut egui::Ui) {
-        theme::title(ui, "En vivo", Some("GNOM3D dibuja lo que manda tu consola por la red. Solo escucha: nunca envía."));
-        theme::section(ui, "Entradas", true, |ui| {
+        theme::title(ui, t!("Live"), Some(t!("GNOM3D draws what your console sends over the network. It only listens: it never sends.")));
+        theme::section(ui, t!("Inputs"), true, |ui| {
             theme::props(ui, "inputs", |ui| {
                 for p in [Protocol::ArtNet, Protocol::Sacn] {
                     theme::prop(ui, p.name(), |ui| {
@@ -3212,16 +3260,19 @@ impl App {
             }
             theme::hint(
                 ui,
-                "sACN: multicast de los universos que usa el rig, o unicast a este equipo. Si llegan los dos, manda la prioridad más alta (Art-Net cuenta como 100).",
+                t!(
+                    "sACN: multicast of the universes the rig uses, or unicast to this computer. If both arrive, the highest priority wins (Art-Net counts as 100)."
+                ),
             );
         });
         theme::section(ui, "Timecode", true, |ui| self.timecode_section(ui));
-        theme::section(ui, "Grabación", true, |ui| self.recording_section(ui));
-        theme::section(ui, "Audio del show", false, |ui| self.audio_section(ui));
-        theme::section(ui, "Nodos", false, |ui| self.nodes_section(ui));
-        theme::section(ui, "Mezcla", true, |ui| {
+        theme::section(ui, t!("Recording"), true, |ui| self.recording_section(ui));
+        theme::section(ui, t!("Show audio"), false, |ui| self.audio_section(ui));
+        theme::section(ui, t!("Nodes"), false, |ui| self.nodes_section(ui));
+        theme::section(ui, t!("Merge"), true, |ui| {
             let mut merge = self.input.state.lock().map(|s| s.merge).unwrap_or_default();
-            let options = [(Merge::Htp, "HTP", "El valor más alto de cada canal"), (Merge::Ltp, "LTP", "El último valor que cambió")];
+            let options =
+                [(Merge::Htp, "HTP", t!("The highest value of each channel")), (Merge::Ltp, "LTP", t!("The last value that changed"))];
             if theme::segmented(ui, &mut merge, &options)
                 && let Ok(mut s) = self.input.state.lock()
             {
@@ -3229,16 +3280,18 @@ impl App {
             }
             theme::hint(
                 ui,
-                "Con varias fuentes en un universo: HTP se queda con el valor más alto de cada canal; LTP con el último que cambió. Siempre gana la prioridad más alta.",
+                t!(
+                    "With several sources in a universe: HTP keeps the highest value of each channel; LTP the last one that changed. The highest priority always wins."
+                ),
             );
             let holding = {
                 let s = self.input.snapshot();
                 !s.is_live() && !s.universes.is_empty()
             };
             if holding {
-                theme::warn(ui, "Sin señal: se mantiene el último look.");
+                theme::warn(ui, t!("No signal: the last look is held."));
             }
-            if ui.add_enabled(holding, egui::Button::new("Soltar el último look")).clicked()
+            if ui.add_enabled(holding, egui::Button::new(t!("Release the last look"))).clicked()
                 && let Ok(mut s) = self.input.state.lock()
             {
                 s.clear();
@@ -3247,13 +3300,13 @@ impl App {
         let snap = self.input.snapshot();
         let rig = dmx::scene_universes(self.scene());
         let universes: std::collections::BTreeSet<u16> = rig.iter().copied().chain(snap.universe_ids()).collect();
-        theme::section(ui, "Universos", true, |ui| {
+        theme::section(ui, t!("Universes"), true, |ui| {
             if universes.is_empty() {
-                theme::empty(ui, "Nada patcheado", "Patchea los focos (espacio Patch) y envía DMX a esos universos.");
+                theme::empty(ui, t!("Nothing patched"), t!("Patch the fixtures (Patch workspace) and send DMX to those universes."));
                 return;
             }
             egui::Grid::new("live-universes").striped(true).num_columns(4).spacing([12.0, 4.0]).show(ui, |ui| {
-                for h in ["UNIV.", "ORIGEN", "PRIO.", "ESTADO"] {
+                for h in [t!("UNIV."), t!("SOURCE"), t!("PRIO."), t!("STATE")] {
                     ui.label(RichText::new(h).size(11.0).strong().color(theme::MUTED));
                 }
                 ui.end_row();
@@ -3266,64 +3319,72 @@ impl App {
                             let mixing = sources.iter().filter(|s| s.is_live() && s.priority == src.priority).count();
                             let origin = match mixing {
                                 0 | 1 => format!("{} · {who}", src.protocol.name()),
-                                n => format!("{n} fuentes · {}", if snap.merge == Merge::Htp { "HTP" } else { "LTP" }),
+                                n => tf!("{n} sources · {merge}", n = n, merge = if snap.merge == Merge::Htp { "HTP" } else { "LTP" }),
                             };
                             let detail: Vec<String> = sources
                                 .iter()
-                                .map(|s| format!("{} {} · prio {} · {} paquetes", s.protocol.name(), s.from, s.priority, s.packets))
+                                .map(|s| {
+                                    tf!(
+                                        "{protocol} {from} · prio {priority} · {n} packets",
+                                        protocol = s.protocol.name(),
+                                        from = s.from,
+                                        priority = s.priority,
+                                        n = s.packets
+                                    )
+                                })
                                 .collect();
                             ui.label(origin).on_hover_text(detail.join("\n"));
                             ui.label(RichText::new(src.priority.to_string()).monospace().color(theme::MUTED));
                             if src.is_live() {
-                                ui.label(RichText::new("en vivo").color(theme::SUCCESS));
+                                ui.label(RichText::new(t!("live")).color(theme::SUCCESS));
                             } else {
-                                ui.label(RichText::new("parado · mantiene").color(WARN));
+                                ui.label(RichText::new(t!("stopped · holding")).color(WARN));
                             }
                         }
                         None => {
                             ui.label(RichText::new("—").color(theme::FAINT));
                             ui.label("");
-                            ui.label(RichText::new("sin datos").color(WARN));
+                            ui.label(RichText::new(t!("no data")).color(WARN));
                         }
                     }
                     if !rig.contains(&u) {
-                        ui.label(RichText::new("ningún foco").color(theme::FAINT));
+                        ui.label(RichText::new(t!("no fixtures")).color(theme::FAINT));
                     }
                     ui.end_row();
                 }
             });
             if snap.universes.is_empty() {
-                theme::hint(ui, "Para probar sin consola: gnom3d-cli artnet-test show.g3d (añade --sacn para sACN).");
+                theme::hint(ui, t!("To test without a console: gnom3d-cli artnet-test show.g3d (add --sacn for sACN)."));
             }
         });
     }
 
     fn fixture_inspector(&mut self, ui: &mut egui::Ui, id: ObjectId, f: &Fixture) {
         let Some(t) = fixtures::find(&f.type_id) else {
-            theme::warn(ui, &format!("Tipo de foco desconocido: {}", f.type_id));
+            theme::warn(ui, &tf!("Unknown fixture type: {id}", id = f.type_id));
             return;
         };
         let mut apply_ies = false;
-        theme::section(ui, "Foco", true, |ui| {
+        theme::section(ui, t!("Fixture"), true, |ui| {
             theme::props(ui, "fixture-type", |ui| {
-                theme::prop(ui, "Modelo", |ui| ui.add(egui::Label::new(RichText::new(&t.model).color(theme::TEXT)).wrap()));
-                theme::prop(ui, "Tipo", |ui| ui.label(library::category(t.category)));
-                theme::prop(ui, "Salida", |ui| ui.label(format!("{:.0} W · {:.0} lm", t.power_w, t.luminous_flux_lm)));
+                theme::prop(ui, t!("Model"), |ui| ui.add(egui::Label::new(RichText::new(&t.model).color(theme::TEXT)).wrap()));
+                theme::prop(ui, t!("Type"), |ui| ui.label(library::category(t.category)));
+                theme::prop(ui, t!("Output"), |ui| ui.label(format!("{:.0} W · {:.0} lm", t.power_w, t.luminous_flux_lm)));
                 if t.is_pixel() {
-                    theme::prop(ui, "Celdas", |ui| ui.label(format!("{} celdas", t.cell_count())));
+                    theme::prop(ui, t!("Cells"), |ui| ui.label(tf!("{n} cells", n = t.cell_count())));
                 }
-                theme::prop(ui, "Datos", |ui| {
+                theme::prop(ui, t!("Data"), |ui| {
                     ui.label(RichText::new(library::source_short(t.data_source)).color(theme::MUTED))
                         .on_hover_text(library::source(t.data_source))
                 });
-                theme::prop(ui, "Haz", |ui| match t.beam_profile {
-                    Some(_) => ui.label("medido (IES/LDT)").on_hover_text(&t.notes),
+                theme::prop(ui, t!("Beam"), |ui| match t.beam_profile {
+                    Some(_) => ui.label(t!("measured (IES/LDT)")).on_hover_text(&t.notes),
                     None => ui
-                        .label(RichText::new("analítico").color(theme::MUTED))
-                        .on_hover_text("Curva gaussiana genérica; aplica un IES o LDT del fabricante para el haz real"),
+                        .label(RichText::new(t!("analytic")).color(theme::MUTED))
+                        .on_hover_text(t!("Generic Gaussian curve; apply the manufacturer's IES or LDT for the real beam")),
                 });
             });
-            apply_ies = ui.button("Aplicar fotometría IES/LDT…").on_hover_text("A los focos seleccionados").clicked();
+            apply_ies = ui.button(t!("Apply IES/LDT photometry…")).on_hover_text(t!("To the selected fixtures")).clicked();
         });
         if apply_ies {
             self.apply_photometry_dialog();
@@ -3331,9 +3392,9 @@ impl App {
         let mut s = f.state.clone();
         let mut changed = false;
         let n = self.fixture_targets().0.len();
-        theme::section(ui, "Luz", true, |ui| {
+        theme::section(ui, t!("Light"), true, |ui| {
             theme::props(ui, "fixture-light", |ui| {
-                theme::prop(ui, "Intensidad", |ui| changed |= ui.add(theme::percent(&mut s.dimmer)).changed());
+                theme::prop(ui, t!("Intensity"), |ui| changed |= ui.add(theme::percent(&mut s.dimmer)).changed());
                 if t.has_zoom() {
                     theme::prop(ui, "Zoom", |ui| {
                         changed |= ui.add(egui::Slider::new(&mut s.zoom_deg, t.beam_angle_deg.0..=t.beam_angle_deg.1).suffix("°")).changed()
@@ -3351,14 +3412,16 @@ impl App {
                     });
                 }
                 if !matches!(t.color, fixtures::ColorSystem::FixedCct { .. }) {
-                    theme::prop(ui, "Color", |ui| changed |= ui.color_edit_button_rgb(&mut s.color).on_hover_text("Color libre").changed());
+                    theme::prop(ui, t!("Color"), |ui| {
+                        changed |= ui.color_edit_button_rgb(&mut s.color).on_hover_text(t!("Free color")).changed()
+                    });
                 }
-                theme::prop(ui, "Obturador", |ui| changed |= ui.checkbox(&mut s.shutter_open, "Abierto").changed());
+                theme::prop(ui, t!("Shutter"), |ui| changed |= ui.checkbox(&mut s.shutter_open, t!("Open")).changed());
                 if t.supports(&Attribute::Shutter) {
-                    theme::prop(ui, "Estrobo", |ui| {
+                    theme::prop(ui, t!("Strobe"), |ui| {
                         changed |= ui
                             .add(egui::Slider::new(&mut s.strobe_hz, 0.0..=fixtures::MAX_STROBE_HZ).suffix(" Hz"))
-                            .on_hover_text("0 = luz fija")
+                            .on_hover_text(t!("0 = steady light"))
                             .changed()
                     });
                 }
@@ -3378,20 +3441,20 @@ impl App {
             if !f.state.cell_colors.is_empty() {
                 theme::hint(
                     ui,
-                    &format!("Modo píxel: {} celdas con color propio. Elegir un color aquí las iguala.", f.state.cell_colors.len()),
+                    &tf!("Pixel mode: {n} cells with their own color. Picking a color here evens them out.", n = f.state.cell_colors.len()),
                 );
             }
             if n > 1 {
-                theme::hint(ui, &format!("Los cambios se aplican a los {n} focos seleccionados (solo el valor que tocas)."));
+                theme::hint(ui, &tf!("Changes apply to the {n} selected fixtures (only the value you touch).", n = n));
             }
         });
         let optics = [Attribute::Iris, Attribute::Frost, Attribute::Gobo, Attribute::Prism];
         if optics.iter().any(|a| t.supports(a)) {
-            theme::section(ui, "Óptica", true, |ui| {
+            theme::section(ui, t!("Optics"), true, |ui| {
                 let here = t.mode(f.mode).is_some_and(|m| optics.iter().any(|a| m.channels.iter().any(|c| c.attribute == *a)));
                 theme::props(ui, "fixture-optics", |ui| {
                     if t.supports(&Attribute::Iris) {
-                        theme::prop(ui, "Iris (cierre)", |ui| changed |= ui.add(theme::percent(&mut s.iris)).changed());
+                        theme::prop(ui, t!("Iris (closing)"), |ui| changed |= ui.add(theme::percent(&mut s.iris)).changed());
                     }
                     if t.supports(&Attribute::Frost) {
                         theme::prop(ui, "Frost", |ui| changed |= ui.add(theme::percent(&mut s.frost)).changed());
@@ -3400,9 +3463,9 @@ impl App {
                         theme::prop(ui, "Gobo", |ui| {
                             // Image gobos from the fixture's GDTF replace the generic ones with the same number.
                             let name = |i: u8| match i {
-                                0 => "Abierto".to_string(),
-                                i if (i as usize) <= t.gobo_images.len() => format!("Gobo {i} (imagen)"),
-                                i => library::GOBOS.get(i as usize).unwrap_or(&"?").to_string(),
+                                0 => t!("Open").to_string(),
+                                i if (i as usize) <= t.gobo_images.len() => tf!("Gobo {i} (image)", i = i),
+                                i => library::gobos().get(i as usize).unwrap_or(&"?").to_string(),
                             };
                             egui::ComboBox::from_id_salt("gobo").selected_text(name(s.gobo)).show_ui(ui, |ui| {
                                 for i in 0..=t.max_gobo() {
@@ -3410,17 +3473,17 @@ impl App {
                                 }
                             })
                         });
-                        theme::prop(ui, "Giro gobo", |ui| {
+                        theme::prop(ui, t!("Gobo rotation"), |ui| {
                             let m = fixtures::MAX_GOBO_RPM;
                             changed |= ui
                                 .add(egui::Slider::new(&mut s.gobo_rpm, -m..=m).suffix(" rpm"))
-                                .on_hover_text("0 = quieto; negativo = antihorario")
+                                .on_hover_text(t!("0 = still; negative = counter-clockwise"))
                                 .changed()
                         });
                     }
                     if t.supports(&Attribute::Prism) {
-                        theme::prop(ui, "Prisma", |ui| changed |= ui.checkbox(&mut s.prism, "3 caras").changed());
-                        theme::prop(ui, "Giro prisma", |ui| {
+                        theme::prop(ui, t!("Prism"), |ui| changed |= ui.checkbox(&mut s.prism, t!("3 facets")).changed());
+                        theme::prop(ui, t!("Prism rotation"), |ui| {
                             ui.add_enabled_ui(s.prism, |ui| {
                                 changed |=
                                     ui.add(egui::Slider::new(&mut s.prism_rpm, 0.0..=fixtures::MAX_PRISM_RPM).suffix(" rpm")).changed();
@@ -3429,7 +3492,10 @@ impl App {
                     }
                 });
                 if !here {
-                    theme::hint(ui, "El modo DMX actual no controla la óptica: elige un modo «Extended» para que la consola la mueva.");
+                    theme::hint(
+                        ui,
+                        t!("The current DMX mode does not control the optics: pick an “Extended” mode so the console can move them."),
+                    );
                 }
             });
         }
@@ -3488,8 +3554,8 @@ impl App {
             let mut patched = f.patch.is_some();
             let mut pc = false;
             theme::props(ui, "fixture-dmx", |ui| {
-                let label = |m: &fixtures::DmxMode| format!("{} · {} canales", m.name, m.footprint());
-                theme::prop(ui, "Modo", |ui| {
+                let label = |m: &fixtures::DmxMode| tf!("{mode} · {n} channels", mode = m.name, n = m.footprint());
+                theme::prop(ui, t!("Mode"), |ui| {
                     let mut mode = f.mode;
                     let r = egui::ComboBox::from_id_salt("dmx-mode").selected_text(t.mode(f.mode).map(label).unwrap_or_default()).show_ui(
                         ui,
@@ -3506,8 +3572,8 @@ impl App {
                         self.exec(Command::SetKind { id, kind: ObjectKind::Fixture(Fixture { mode, ..f.clone() }) });
                     }
                 });
-                theme::prop(ui, "Dirección", |ui| {
-                    pc |= ui.checkbox(&mut patched, "").on_hover_text("Patcheado").changed();
+                theme::prop(ui, t!("Address"), |ui| {
+                    pc |= ui.checkbox(&mut patched, "").on_hover_text(t!("Patched")).changed();
                     ui.add_enabled_ui(patched, |ui| {
                         pc |= ui.add(egui::DragValue::new(&mut p.universe).range(1..=63999).prefix("U ")).changed();
                         pc |= ui.add(egui::DragValue::new(&mut p.address).range(1..=512).prefix("@ ")).changed();
@@ -3523,29 +3589,37 @@ impl App {
             {
                 let hit = beam.origin + beam.direction * (-beam.origin.y / beam.direction.y);
                 let lux = gnom3d_core::photometry::illuminance(&gnom3d_core::photometry::emitters(self.scene()), hit, Vec3::Y);
-                theme::hint(ui, &format!("En el suelo bajo el haz ({:.1}, {:.1}): {lux:.0} lx en total (directa, estimada)", hit.x, hit.z));
+                theme::hint(
+                    ui,
+                    &tf!(
+                        "On the ground under the beam ({x}, {z}): {lux} lx in total (direct, estimated)",
+                        x = format!("{:.1}", hit.x),
+                        z = format!("{:.1}", hit.z),
+                        lux = format!("{lux:.0}")
+                    ),
+                );
             }
         });
     }
 
     fn atmosphere_section(&mut self, ui: &mut egui::Ui) {
-        theme::section(ui, "Atmósfera", true, |ui| {
+        theme::section(ui, t!("Atmosphere"), true, |ui| {
             let mut a = self.scene().atmosphere;
             let mut changed = false;
             theme::props(ui, "atmosphere", |ui| {
-                theme::prop(ui, "Haze", |ui| {
+                theme::prop(ui, t!("Haze"), |ui| {
                     changed |= ui
                         .add(egui::Slider::new(&mut a.density, 0.0..=0.2).suffix(" /m").clamping(egui::SliderClamping::Edits))
-                        .on_hover_text("Coeficiente de dispersión del medio. 0,03 /m es un haze de teatro ligero.")
+                        .on_hover_text(t!("Scattering coefficient of the medium. 0.03 /m is a light theatre haze."))
                         .changed()
                 });
-                theme::prop(ui, "Brillo frontal", |ui| {
+                theme::prop(ui, t!("Front brightness"), |ui| {
                     changed |= ui
                         .add(egui::Slider::new(&mut a.anisotropy, -0.9..=0.95))
-                        .on_hover_text("Anisotropía g de Henyey-Greenstein: cuánto más brilla el haz mirando hacia el foco.")
+                        .on_hover_text(t!("Henyey-Greenstein anisotropy g: how much brighter the beam looks when facing the fixture."))
                         .changed()
                 });
-                theme::prop(ui, "Viento", |ui| {
+                theme::prop(ui, t!("Wind"), |ui| {
                     let max = gnom3d_core::command::MAX_WIND / 2.0_f32.sqrt();
                     for (v, axis) in [(&mut a.wind.x, "X "), (&mut a.wind.z, "Z ")] {
                         // Never trim a stronger wind an agent set: drawing the panel must not edit the show.
@@ -3558,7 +3632,7 @@ impl App {
                                     .prefix(axis)
                                     .suffix(" m/s"),
                             )
-                            .on_hover_text("Corriente de aire que arrastra los penachos de las máquinas de haze y humo bajo")
+                            .on_hover_text(t!("Air current that carries the plumes of the haze and low fog machines"))
                             .changed();
                     }
                 });
@@ -3566,26 +3640,26 @@ impl App {
             if changed {
                 self.exec_gesture("atmosphere".into(), Command::SetAtmosphere { atmosphere: a });
             }
-            theme::hint(ui, "Dispersión simple en un medio homogéneo.");
+            theme::hint(ui, t!("Single scattering in a homogeneous medium."));
         });
     }
 
     fn patch_panel(&mut self, ui: &mut egui::Ui) {
         theme::bar(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Patch").size(15.0).strong());
+                ui.label(RichText::new(t!("Patch")).size(15.0).strong());
                 ui.add_space(8.0);
-                ui.label(RichText::new("Universo inicial").color(theme::MUTED));
+                ui.label(RichText::new(t!("First universe")).color(theme::MUTED));
                 ui.add(egui::DragValue::new(&mut self.patch_universe).range(1..=63999));
-                if theme::primary(ui, "Patchear los que faltan").clicked() {
+                if theme::primary(ui, t!("Patch the missing ones")).clicked() {
                     let plan = dmx::auto_patch(self.scene(), DmxAddress { universe: self.patch_universe, address: 1 }, false);
                     let n = plan.len();
                     self.exec(Command::Batch {
                         commands: plan.into_iter().map(|(id, p)| Command::SetPatch { id, patch: Some(p) }).collect(),
                     });
-                    self.status = format!("{n} focos patcheados");
+                    self.status = tf!("{n} fixtures patched", n = n);
                 }
-                if ui.button("Repatchear todo").clicked() {
+                if ui.button(t!("Repatch all")).clicked() {
                     let plan = dmx::auto_patch(self.scene(), DmxAddress { universe: self.patch_universe, address: 1 }, true);
                     self.exec(Command::Batch {
                         commands: plan.into_iter().map(|(id, p)| Command::SetPatch { id, patch: Some(p) }).collect(),
@@ -3595,12 +3669,12 @@ impl App {
         });
         let issues = dmx::find_conflicts(self.scene());
         if !issues.is_empty() {
-            theme::warn(ui, &format!("{} conflictos de patch: {}", issues.len(), serde_issue_list(&issues, self.scene())));
+            theme::warn(ui, &tf!("{n} patch conflicts: {list}", n = issues.len(), list = serde_issue_list(&issues, self.scene())));
         }
         ui.columns(2, |cols| {
             egui::ScrollArea::vertical().id_salt("patch").show(&mut cols[0], |ui| {
                 egui::Grid::new("patchgrid").striped(true).num_columns(4).spacing([16.0, 4.0]).show(ui, |ui| {
-                    for h in ["FOCO", "TIPO", "DIRECCIÓN", "CANALES"] {
+                    for h in [t!("FIXTURE"), t!("TYPE"), t!("ADDRESS"), t!("CHANNELS")] {
                         ui.label(RichText::new(h).size(11.0).strong().color(theme::MUTED));
                     }
                     ui.end_row();
@@ -3615,7 +3689,7 @@ impl App {
                                 Some((o.id, o.name.clone(), ty, f.patch.map(|p| p.universe), addr, dmx::footprint(f).unwrap_or(0) as usize))
                             }
                             ObjectKind::LedScreen { pixels_x, pixels_y, patch, .. } => {
-                                let ty = format!("Pantalla LED {pixels_x}×{pixels_y} px");
+                                let ty = tf!("LED screen {w}×{h} px", w = pixels_x, h = pixels_y);
                                 let addr = match patch {
                                     Some(p) => {
                                         let spans = dmx::led_screen_spans(*p, *pixels_x, *pixels_y);
@@ -3639,7 +3713,7 @@ impl App {
                             ObjectKind::HazeMachine { patch, .. } => Some((
                                 o.id,
                                 o.name.clone(),
-                                "Máquina de haze".to_string(),
+                                t!("Haze machine").to_string(),
                                 patch.map(|p| p.universe),
                                 patch.map(|p| p.to_string()).unwrap_or_else(|| "—".into()),
                                 1,
@@ -3663,11 +3737,11 @@ impl App {
             });
             let ui = &mut cols[1];
             ui.horizontal(|ui| {
-                ui.label(RichText::new("MONITOR DMX").size(11.0).strong().color(theme::MUTED));
-                ui.label(RichText::new("universo").color(theme::MUTED));
+                ui.label(RichText::new(t!("DMX MONITOR")).size(11.0).strong().color(theme::MUTED));
+                ui.label(RichText::new(t!("universe")).color(theme::MUTED));
                 ui.add(egui::DragValue::new(&mut self.monitor_universe).range(1..=63999));
                 let net = !self.input.snapshot().universes.is_empty();
-                theme::hint(ui, if net { "lo que llega por la red" } else { "calculado del estado de los focos" });
+                theme::hint(ui, if net { t!("what arrives over the network") } else { t!("computed from the fixtures' state") });
             });
             let snap = self.input.snapshot();
             let values = match !snap.universes.is_empty() {
@@ -3697,11 +3771,11 @@ impl App {
                         let owned = owned_fx || owned_screen;
                         let hover = match sel_fx {
                             Some((p, _, m)) if owned_fx => match channel_label_at(m, (ch - p.address) as usize) {
-                                Some(name) => format!("Canal {ch} · {name}"),
-                                None => format!("Canal {ch}"),
+                                Some(name) => tf!("Channel {ch} · {name}", ch = ch, name = name),
+                                None => tf!("Channel {ch}", ch = ch),
                             },
-                            _ if owned_screen => format!("Canal {ch} · Pantalla LED"),
-                            _ => format!("Canal {ch}"),
+                            _ if owned_screen => tf!("Channel {ch} · LED screen", ch = ch),
+                            _ => tf!("Channel {ch}", ch = ch),
                         };
                         let level = *v as f32 / 255.0;
                         let bg = if owned { ACCENT.gamma_multiply(0.35) } else { theme::WELL.lerp_to_gamma(theme::HOVER, level) };
@@ -3720,16 +3794,16 @@ impl App {
     }
 
     fn ai_panel(&mut self, ui: &mut egui::Ui) {
-        theme::title(ui, "Agentes", Some("Claude u otro cliente MCP editan este mismo proyecto, con el mismo historial de deshacer."));
+        theme::title(ui, t!("Agents"), Some(t!("Claude or another MCP client edit this same project, with the same undo history.")));
         match &self.http {
             Some(h) => {
                 ui.horizontal(|ui| {
-                    theme::badge(ui, "SERVIDOR ACTIVO", theme::SUCCESS);
+                    theme::badge(ui, t!("SERVER RUNNING"), theme::SUCCESS);
                     ui.label(RichText::new(format!("http://{}/mcp", h.addr)).monospace().color(theme::MUTED));
                 });
             }
             None => {
-                if theme::primary_wide(ui, &format!("Iniciar servidor MCP en {DEFAULT_MCP_ADDR}")).clicked() {
+                if theme::primary_wide(ui, &tf!("Start MCP server on {addr}", addr = DEFAULT_MCP_ADDR)).clicked() {
                     let ctx = ui.ctx().clone();
                     self.start_http(&ctx, DEFAULT_MCP_ADDR);
                 }
@@ -3738,19 +3812,19 @@ impl App {
         if let Some(e) = &self.http_error {
             theme::warn(ui, e);
         }
-        theme::hint(ui, "Solo local. Ninguna herramienta puede enviar DMX a equipos físicos.");
+        theme::hint(ui, t!("Local only. No tool can send DMX to physical devices."));
         if let Some(h) = &self.http {
             let cmd = format!("claude mcp add --transport http gnom3d http://{}/mcp", h.addr);
-            theme::section(ui, "Conectar Claude Code", true, |ui| {
+            theme::section(ui, t!("Connect Claude Code"), true, |ui| {
                 ui.add(egui::Label::new(RichText::new(&cmd).monospace()).wrap());
-                if ui.button("Copiar comando").clicked() {
+                if ui.button(t!("Copy command")).clicked() {
                     ui.ctx().copy_text(cmd.clone());
                 }
             });
         }
-        theme::section(ui, "Actividad", true, |ui| {
+        theme::section(ui, t!("Activity"), true, |ui| {
             if self.mcp.log.is_empty() {
-                theme::hint(ui, "Aún no hay operaciones de agentes.");
+                theme::hint(ui, t!("No agent operations yet."));
             }
             egui::ScrollArea::vertical().max_height(360.0).stick_to_bottom(true).show(ui, |ui| {
                 for l in &self.mcp.log {
@@ -3765,9 +3839,9 @@ impl App {
             ui.horizontal(|ui| {
                 let mut t = self.tool;
                 let tools = [
-                    (Tool::Move, "Mover", "W · arrastra las flechas o el propio objeto"),
-                    (Tool::Rotate, "Rotar", "E · arrastra un anillo"),
-                    (Tool::Measure, "Medir", "M · haz clic en dos puntos"),
+                    (Tool::Move, t!("Move"), t!("W · drag the arrows or the object itself")),
+                    (Tool::Rotate, t!("Rotate"), t!("E · drag a ring")),
+                    (Tool::Measure, t!("Measure"), t!("M · click two points")),
                 ];
                 if theme::segmented(ui, &mut t, &tools) {
                     self.tool = t;
@@ -3783,34 +3857,34 @@ impl App {
                 }
                 ui.add_space(4.0);
                 if ui
-                    .selectable_label(self.rview.open, "Render realista")
-                    .on_hover_text("Abre una ventana con la simulación completa: luz fotométrica, sombras, haze y bloom. R")
+                    .selectable_label(self.rview.open, t!("Realistic render"))
+                    .on_hover_text(t!("Opens a window with the full simulation: photometric light, shadows, haze and bloom. R"))
                     .clicked()
                 {
                     self.rview.open = !self.rview.open;
                 }
                 ui.spacing_mut().slider_width = 80.0;
-                ui.label(RichText::new("Haze").color(theme::MUTED));
+                ui.label(RichText::new(t!("Haze")).color(theme::MUTED));
                 let mut atm = self.scene().atmosphere;
                 if ui.add(egui::Slider::new(&mut atm.density, 0.0..=0.1).show_value(false).clamping(egui::SliderClamping::Edits)).changed()
                 {
                     self.exec_gesture("atmosphere".into(), Command::SetAtmosphere { atmosphere: atm });
                 }
-                ui.label(RichText::new("Exposición").color(theme::MUTED));
+                ui.label(RichText::new(t!("Exposure")).color(theme::MUTED));
                 let mut ev = (self.exposure / DEFAULT_EXPOSURE).log2();
                 let r = ui
                     .add(egui::Slider::new(&mut ev, -4.0..=4.0).step_by(0.1).custom_formatter(|v, _| format!("{v:+.1} EV")))
-                    .on_hover_text("Doble clic: volver a 0 EV");
+                    .on_hover_text(t!("Double click: back to 0 EV"));
                 if r.double_clicked() {
                     ev = 0.0;
                 }
                 self.exposure = DEFAULT_EXPOSURE * ev.exp2();
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.add(egui::Button::new(RichText::new("?").strong()).frame(false)).on_hover_text(HELP);
-                    if self.look_through.is_some() && ui.button("Salir de la cámara").clicked() {
+                    ui.add(egui::Button::new(RichText::new("?").strong()).frame(false)).on_hover_text(help_text());
+                    if self.look_through.is_some() && ui.button(t!("Leave the camera")).clicked() {
                         self.look_through = None;
                     }
-                    if ui.add_enabled(!self.selection.is_empty(), egui::Button::new("Encuadrar")).on_hover_text("F").clicked() {
+                    if ui.add_enabled(!self.selection.is_empty(), egui::Button::new(t!("Frame"))).on_hover_text("F").clicked() {
                         self.focus_selection();
                     }
                 });
@@ -4046,7 +4120,7 @@ impl App {
         if let Some(Ok(rx)) = &self.input.sacn
             && let Err(e) = rx.join(dmx::scene_universes(self.scene()))
         {
-            self.status = format!("Aviso: sACN no puede unirse al multicast: {e}");
+            self.status = tf!("Warning: sACN cannot join the multicast: {e}", e = e);
         }
         let st = self.input.snapshot();
         if st.timecode.is_some_and(|(_, _, at)| at.elapsed() < Duration::from_secs(2)) {
@@ -4069,8 +4143,9 @@ impl App {
                 a.out.sync(pb.playing, pb.player.position_ms as f64 / 1000.0, 0.15);
                 if !a.out.healthy() {
                     // A dead output no longer moves: keep the recording on the wall clock.
-                    if pb.playing && !self.status.starts_with("Error: salida de audio") {
-                        self.status = "Error: salida de audio perdida; la grabación sigue sin sonido. Vuelve a cargar el audio.".into();
+                    let lost = t!("Error: audio output lost; the recording goes on without sound. Load the audio again.");
+                    if pb.playing && self.status != lost {
+                        self.status = lost.into();
                     }
                 } else if pb.playing {
                     pb.player.seek(((a.out.position_s() * 1000.0) as u32).min(pb.player.duration_ms));
@@ -4245,8 +4320,8 @@ impl App {
         }
         // Only what the toolbar does not already say: the camera being looked through, or how to measure.
         let note = match self.look_through.and_then(|id| self.scene().get(id)) {
-            Some(c) => Some(format!("Mirando por {} · navega para volver a la órbita", c.name)),
-            None if matches!(self.tool, Tool::Measure) && self.measure.len() < 2 => Some("Medir: haz clic en dos puntos".to_owned()),
+            Some(c) => Some(tf!("Looking through {name} · navigate to go back to the orbit", name = c.name)),
+            None if matches!(self.tool, Tool::Measure) && self.measure.len() < 2 => Some(t!("Measure: click two points").to_owned()),
             None => None,
         };
         if let Some(note) = note {
@@ -4266,18 +4341,18 @@ impl App {
             .and_then(|m| m.modified())
             .ok()
             .and_then(|t| t.elapsed().ok())
-            .map(|e| format!("{} min", e.as_secs() / 60))
-            .unwrap_or_else(|| "un tiempo desconocido".into());
+            .map(|e| tf!("{n} min", n = e.as_secs() / 60))
+            .unwrap_or_else(|| t!("an unknown time").into());
         let mut choice = None;
         egui::Modal::new(egui::Id::unique("recovery")).show(ctx, |ui| {
-            theme::title(ui, "¿Recuperar el trabajo sin guardar?", None);
-            ui.label(format!("Hay un autoguardado de hace {when} que nunca se guardó en un proyecto."));
+            theme::title(ui, t!("Recover the unsaved work?"), None);
+            ui.label(tf!("There is an autosave from {when} ago that was never saved to a project.", when = when));
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if theme::primary(ui, "Recuperar").clicked() {
+                if theme::primary(ui, t!("Recover")).clicked() {
                     choice = Some(true);
                 }
-                if theme::danger(ui, "Descartar").clicked() {
+                if theme::danger(ui, t!("Discard")).clicked() {
                     choice = Some(false);
                 }
             });
@@ -4293,11 +4368,10 @@ impl App {
                     self.select(None);
                     self.recovery = None;
                     self.splat_job = None;
-                    self.status =
-                        missing_captures(self.scene()).unwrap_or_else(|| "Autoguardado recuperado. Guárdalo para conservarlo.".into());
+                    self.status = missing_captures(self.scene()).unwrap_or_else(|| t!("Autosave recovered. Save it to keep it.").into());
                 }
                 Err(e) => {
-                    self.status = format!("Error: no se pudo recuperar: {e}");
+                    self.status = tf!("Error: could not recover: {e}", e = e);
                     self.recovery = None;
                 }
             },
@@ -4312,24 +4386,25 @@ impl App {
 
     fn confirm_window(&mut self, ctx: &egui::Context) {
         let Some(action) = &self.pending else { return };
-        let what = match action {
-            Pending::New(_) => "crear un proyecto nuevo",
-            Pending::Open => "abrir otro proyecto",
-            Pending::Quit => "salir",
+        let name = &self.mcp.session.name;
+        let question = match action {
+            Pending::New(_) => tf!("Save the changes to “{name}” before creating a new project?", name = name),
+            Pending::Open => tf!("Save the changes to “{name}” before opening another project?", name = name),
+            Pending::Quit => tf!("Save the changes to “{name}” before quitting?", name = name),
         };
         let mut choice = None;
         egui::Modal::new(egui::Id::unique("unsaved")).show(ctx, |ui| {
-            theme::title(ui, "Cambios sin guardar", None);
-            ui.label(format!("¿Guardar los cambios de «{}» antes de {what}?", self.mcp.session.name));
+            theme::title(ui, t!("Unsaved changes"), None);
+            ui.label(question);
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if theme::primary(ui, "Guardar").clicked() {
+                if theme::primary(ui, t!("Save")).clicked() {
                     choice = Some(1);
                 }
-                if theme::danger(ui, "Descartar").clicked() {
+                if theme::danger(ui, t!("Discard")).clicked() {
                     choice = Some(2);
                 }
-                if ui.button("Cancelar").clicked() {
+                if ui.button(t!("Cancel")).clicked() {
                     choice = Some(0);
                 }
             });
@@ -4448,20 +4523,20 @@ fn serde_issue_list(issues: &[dmx::PatchIssue], scene: &Scene) -> String {
 
 fn quality_name(q: Quality) -> &'static str {
     match q {
-        Quality::UltraLow => "Mínima",
-        Quality::Low => "Baja",
-        Quality::Medium => "Media",
-        Quality::High => "Alta",
+        Quality::UltraLow => t!("Lowest"),
+        Quality::Low => t!("Low"),
+        Quality::Medium => t!("Medium"),
+        Quality::High => t!("High"),
         Quality::Ultra => "Ultra",
     }
 }
 
 fn view_name(v: View) -> &'static str {
     match v {
-        View::Perspective => "Perspectiva",
-        View::Top => "Planta",
-        View::Front => "Alzado",
-        View::Side => "Perfil",
+        View::Perspective => t!("Perspective"),
+        View::Top => t!("Top"),
+        View::Front => t!("Front"),
+        View::Side => t!("Side"),
     }
 }
 
@@ -4485,34 +4560,34 @@ fn pick<T: Copy + PartialEq>(
 /// Singular and plural display names for an object kind (`ObjectKind::label`).
 fn kind_names(label: &str) -> (&'static str, &'static str) {
     match label {
-        "stage" => ("Escenario", "Escenarios"),
-        "truss" => ("Truss", "Truss"),
-        "truss_corner" => ("Esquina de truss", "Esquinas de truss"),
-        "block" => ("Bloque", "Bloques"),
-        "fixture" => ("Foco", "Focos"),
-        "model" => ("Modelo", "Modelos"),
-        "splat" => ("Entorno", "Entornos"),
-        "steps" => ("Escalones", "Escalones"),
-        "camera" => ("Cámara", "Cámaras"),
-        "led_screen" => ("Pantalla LED", "Pantallas LED"),
-        "audience" => ("Público", "Público"),
-        "haze_volume" => ("Haze local", "Haze local"),
-        "haze_machine" => ("Máquina de haze", "Máquinas de haze"),
-        "tower" => ("Torre", "Torres"),
-        "hoist" => ("Motor de cadena", "Motores de cadena"),
-        "stand" => ("Trípode", "Trípodes"),
-        "platform" => ("Tarima", "Tarimas"),
-        "ramp" => ("Rampa", "Rampas"),
-        "railing" => ("Barandilla", "Barandillas"),
-        "barrier" => ("Valla", "Vallas"),
-        "lectern" => ("Atril", "Atriles"),
-        "table" => ("Mesa", "Mesas"),
-        "tent" => ("Carpa", "Carpas"),
-        "drape" => ("Telón", "Telones"),
-        "line_array" => ("Line array", "Line arrays"),
-        "speaker" => ("Altavoz", "Altavoces"),
-        "column" => ("Columna", "Columnas"),
-        _ => ("Objeto", "Objetos"),
+        "stage" => (t!("Stage"), t!("Stages")),
+        "truss" => (t!("Truss"), t!("Trusses")),
+        "truss_corner" => (t!("Truss corner"), t!("Truss corners")),
+        "block" => (t!("Block"), t!("Blocks")),
+        "fixture" => (t!("Fixture"), t!("Fixtures")),
+        "model" => (t!("Model"), t!("Models")),
+        "splat" => (t!("Environment"), t!("Environments")),
+        "steps" => (t!("Steps"), t!("Steps")),
+        "camera" => (t!("Camera"), t!("Cameras")),
+        "led_screen" => (t!("LED screen"), t!("LED screens")),
+        "audience" => (t!("Audience"), t!("Audience")),
+        "haze_volume" => (t!("Local haze"), t!("Local haze")),
+        "haze_machine" => (t!("Haze machine"), t!("Haze machines")),
+        "tower" => (t!("Tower"), t!("Towers")),
+        "hoist" => (t!("Chain hoist"), t!("Chain hoists")),
+        "stand" => (t!("Stand"), t!("Stands")),
+        "platform" => (t!("Platform"), t!("Platforms")),
+        "ramp" => (t!("Ramp"), t!("Ramps")),
+        "railing" => (t!("Railing"), t!("Railings")),
+        "barrier" => (t!("Barrier"), t!("Barriers")),
+        "lectern" => (t!("Lectern"), t!("Lecterns")),
+        "table" => (t!("Table"), t!("Tables")),
+        "tent" => (t!("Tent"), t!("Tents")),
+        "drape" => (t!("Drape"), t!("Drapes")),
+        "line_array" => (t!("Line array"), t!("Line arrays")),
+        "speaker" => (t!("Speaker"), t!("Speakers")),
+        "column" => (t!("Column"), t!("Columns")),
+        _ => (t!("Object"), t!("Objects")),
     }
 }
 
@@ -4521,30 +4596,30 @@ fn attribute_label(a: &Attribute) -> String {
         Attribute::Pan => "Pan".into(),
         Attribute::Tilt => "Tilt".into(),
         Attribute::Dimmer => "Dimmer".into(),
-        Attribute::Shutter | Attribute::ShutterTable { .. } => "Obturador".into(),
-        Attribute::Red => "Rojo".into(),
-        Attribute::Green => "Verde".into(),
-        Attribute::Blue => "Azul".into(),
-        Attribute::White => "Blanco".into(),
-        Attribute::Cyan => "Cian".into(),
+        Attribute::Shutter | Attribute::ShutterTable { .. } => t!("Shutter").into(),
+        Attribute::Red => t!("Red").into(),
+        Attribute::Green => t!("Green").into(),
+        Attribute::Blue => t!("Blue").into(),
+        Attribute::White => t!("White").into(),
+        Attribute::Cyan => t!("Cyan").into(),
         Attribute::Magenta => "Magenta".into(),
-        Attribute::Yellow => "Amarillo".into(),
+        Attribute::Yellow => t!("Yellow").into(),
         Attribute::Cto => "CTO".into(),
-        Attribute::Amber => "Ámbar".into(),
-        Attribute::Lime => "Lima".into(),
+        Attribute::Amber => t!("Amber").into(),
+        Attribute::Lime => t!("Lime").into(),
         Attribute::Uv => "UV".into(),
-        Attribute::ColorWheel { .. } => "Rueda de color".into(),
+        Attribute::ColorWheel { .. } => t!("Color wheel").into(),
         Attribute::Zoom => "Zoom".into(),
         Attribute::Iris => "Iris".into(),
         Attribute::Frost => "Frost".into(),
         Attribute::Gobo | Attribute::GoboTable { .. } => "Gobo".into(),
-        Attribute::GoboRotation => "Giro gobo".into(),
-        Attribute::Prism | Attribute::PrismTable { .. } => "Prisma".into(),
-        Attribute::CellRed { cell } => format!("C{} Rojo", cell + 1),
-        Attribute::CellGreen { cell } => format!("C{} Verde", cell + 1),
-        Attribute::CellBlue { cell } => format!("C{} Azul", cell + 1),
-        Attribute::CellWhite { cell } => format!("C{} Blanco", cell + 1),
-        Attribute::Other => "Otro".into(),
+        Attribute::GoboRotation => t!("Gobo rotation").into(),
+        Attribute::Prism | Attribute::PrismTable { .. } => t!("Prism").into(),
+        Attribute::CellRed { cell } => tf!("C{n} Red", n = cell + 1),
+        Attribute::CellGreen { cell } => tf!("C{n} Green", n = cell + 1),
+        Attribute::CellBlue { cell } => tf!("C{n} Blue", n = cell + 1),
+        Attribute::CellWhite { cell } => tf!("C{n} White", n = cell + 1),
+        Attribute::Other => t!("Other").into(),
     }
 }
 
@@ -4556,7 +4631,7 @@ fn channel_label_at(m: &fixtures::DmxMode, offset: usize) -> Option<String> {
             return Some(name);
         }
         if c.fine && offset == pos + 1 {
-            return Some(format!("{name} (fino)"));
+            return Some(tf!("{name} (fine)", name = name));
         }
         pos += if c.fine { 2 } else { 1 };
     }
@@ -4570,7 +4645,7 @@ fn mode_channels_summary(m: &fixtures::DmxMode) -> String {
         let has_dim = m.channels.iter().any(|c| c.attribute == Attribute::Dimmer);
         let prefix = if has_dim { "1 Dimmer · " } else { "" };
         let kind = if has_w { "RGBW" } else { "RGB" };
-        return format!("{prefix}{} celdas {kind} ({} canales)", last_cell + 1, m.footprint());
+        return tf!("{prefix}{n} {kind} cells ({ch} channels)", prefix = prefix, n = last_cell + 1, kind = kind, ch = m.footprint());
     }
     let mut out = Vec::with_capacity(m.channels.len());
     let mut ch = 1usize;

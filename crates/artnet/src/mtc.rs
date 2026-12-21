@@ -4,6 +4,7 @@
 //! Receive only: GNOM3D never opens MIDI outputs or sends MIDI messages.
 
 use crate::{InputState, TimeCode, TimeCodeSource};
+use gnom3d_i18n::tf;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -198,7 +199,7 @@ impl MtcParser {
 
 /// List available MIDI input port names. Does not open any port.
 pub fn list_ports() -> Result<Vec<String>, String> {
-    let midi_in = midir::MidiInput::new("gnom3d-mtc-scan").map_err(|e| format!("No se pudo iniciar el subsistema MIDI: {e}"))?;
+    let midi_in = midir::MidiInput::new("gnom3d-mtc-scan").map_err(|e| tf!("Could not start the MIDI subsystem: {e}", e = e))?;
     let mut names = Vec::new();
     for port in midi_in.ports() {
         if let Ok(name) = midi_in.port_name(&port) {
@@ -218,7 +219,7 @@ impl MidiReceiver {
     /// Open the named MIDI input port and feed decoded MTC into `state` under
     /// [`TimeCodeSource::Midi`].
     pub fn open(port_name: &str, state: Arc<Mutex<InputState>>) -> Result<Self, String> {
-        let mut midi_in = midir::MidiInput::new("gnom3d-mtc").map_err(|e| format!("No se pudo iniciar el subsistema MIDI: {e}"))?;
+        let mut midi_in = midir::MidiInput::new("gnom3d-mtc").map_err(|e| tf!("Could not start the MIDI subsystem: {e}", e = e))?;
         // Keep SysEx (full-frame MTC) and Time (quarter-frame 0xF1); only ignore Active Sensing.
         midi_in.ignore(midir::Ignore::ActiveSense);
 
@@ -226,7 +227,7 @@ impl MidiReceiver {
             .ports()
             .into_iter()
             .find(|p| midi_in.port_name(p).ok().as_deref() == Some(port_name))
-            .ok_or_else(|| format!("El puerto MIDI «{port_name}» ya no está disponible."))?;
+            .ok_or_else(|| tf!("The MIDI port “{port}” is no longer available.", port = port_name))?;
 
         let mut parser = MtcParser::new();
         let conn = midi_in
@@ -242,7 +243,7 @@ impl MidiReceiver {
                 },
                 (),
             )
-            .map_err(|e| format!("No se pudo abrir el puerto MIDI «{port_name}»: {e}"))?;
+            .map_err(|e| tf!("Could not open the MIDI port “{port}”: {e}", port = port_name, e = e))?;
 
         Ok(Self { port_name: port_name.to_string(), _conn: conn })
     }

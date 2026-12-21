@@ -68,6 +68,7 @@ use glam::{Mat4, Vec3};
 use gnom3d_core::dmx::DmxAddress;
 use gnom3d_core::fixtures;
 use gnom3d_core::{Command, Fixture, FixtureState, ObjectKind, Scene, SceneObject, Transform};
+use gnom3d_i18n::tf;
 
 /// Box (in the object's own frame) around everything drawn for `obj`.
 fn local_bounds(scene: &Scene, obj: &SceneObject) -> Option<(Vec3, Vec3)> {
@@ -480,7 +481,7 @@ pub fn import_commands(bytes: &[u8]) -> Result<(Vec<Command>, Vec<String>), Stri
         // Gobo pictures only for the first types: decoding is the slow part of a hostile file.
         let images = i < MAX_GDTF_WITH_GOBO_IMAGES;
         if i == MAX_GDTF_WITH_GOBO_IMAGES {
-            warnings.push(format!("Más de {MAX_GDTF_WITH_GOBO_IMAGES} GDTF: los siguientes usan los gobos genéricos"));
+            warnings.push(tf!("More than {n} GDTF: the rest use the generic gobos", n = MAX_GDTF_WITH_GOBO_IMAGES));
         }
         match gnom3d_gdtf::import_command_with(&g.bytes, images) {
             Ok((cmd, id, w)) => {
@@ -492,7 +493,7 @@ pub fn import_commands(bytes: &[u8]) -> Result<(Vec<Command>, Vec<String>), Stri
                 embedded.insert(g.name.clone(), id);
                 commands.push(cmd);
             }
-            Err(e) => warnings.push(format!("{}: GDTF no válido: {e}", g.name)),
+            Err(e) => warnings.push(tf!("{name}: invalid GDTF: {e}", name = g.name, e = e)),
         }
     }
     let type_for = |spec: &str| {

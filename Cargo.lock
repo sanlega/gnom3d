@@ -1482,6 +1482,7 @@ dependencies = [
  "glam",
  "gnom3d-core",
  "gnom3d-gdtf",
+ "gnom3d-i18n",
  "gnom3d-mvr",
  "gnom3d-renderer",
  "gnom3d-reports",

@@ -7,6 +7,7 @@ use crate::mtc::{fps_count, is_valid_timecode};
 use crate::{InputState, TimeCode, TimeCodeSource};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{ErrorKind, FromSample, Sample, SampleFormat, SizedSample};
+use gnom3d_i18n::{t, tf};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -282,15 +283,13 @@ pub fn list_input_devices() -> Result<Vec<String>, String> {
 
 fn format_cpal_error(err: cpal::Error) -> String {
     match err.kind() {
-        ErrorKind::PermissionDenied => {
-            "Sin permiso para acceder a la entrada de audio. Revisa los permisos de micrófono del sistema.".into()
-        }
-        ErrorKind::DeviceBusy => "La entrada de audio está ocupada por otra aplicación.".into(),
-        ErrorKind::DeviceNotAvailable => "La entrada de audio seleccionada no está disponible.".into(),
+        ErrorKind::PermissionDenied => t!("No permission to use the audio input. Check the system's microphone permissions.").into(),
+        ErrorKind::DeviceBusy => t!("The audio input is in use by another application.").into(),
+        ErrorKind::DeviceNotAvailable => t!("The selected audio input is not available.").into(),
         ErrorKind::UnsupportedConfig | ErrorKind::UnsupportedOperation => {
-            format!("El dispositivo de audio no admite captura compatible: {err}")
+            tf!("The audio device does not support a compatible capture: {err}", err = err)
         }
-        _ => format!("Error de audio: {err}"),
+        _ => tf!("Audio error: {err}", err = err),
     }
 }
 
@@ -312,7 +311,7 @@ impl LtcReceiver {
         let mut devices = host.input_devices().map_err(format_cpal_error)?;
         let device = devices
             .find(|d| d.description().ok().is_some_and(|desc| desc.name() == device_name))
-            .ok_or_else(|| format!("La entrada de audio «{device_name}» ya no está disponible."))?;
+            .ok_or_else(|| tf!("The audio input “{name}” is no longer available.", name = device_name))?;
 
         let supported = device.default_input_config().map_err(format_cpal_error)?;
         let sample_rate = supported.sample_rate();
@@ -330,7 +329,7 @@ impl LtcReceiver {
             SampleFormat::I8 => build_input_stream::<i8>(&device, config, state, stream_error.clone()),
             SampleFormat::U8 => build_input_stream::<u8>(&device, config, state, stream_error.clone()),
             SampleFormat::F64 => build_input_stream::<f64>(&device, config, state, stream_error.clone()),
-            other => Err(format!("Formato de audio no admitido ({other:?}).")),
+            other => Err(tf!("Unsupported audio format ({format}).", format = format!("{other:?}"))),
         }?;
 
         stream.play().map_err(format_cpal_error)?;

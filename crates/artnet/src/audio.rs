@@ -6,6 +6,7 @@ use crate::TimeCode;
 use crate::mtc::fps_count;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample};
+use gnom3d_i18n::{t, tf};
 use std::sync::{Arc, Mutex};
 
 /// shortcut: the whole track lives in memory (4 bytes a frame), so about 83 min at 48 kHz; stream
@@ -27,7 +28,7 @@ impl Track {
 /// Reads a RIFF/WAVE file: PCM 16, 24 or 32 bit, or 32-bit float, 1 to 8 channels.
 pub fn parse_wav(b: &[u8]) -> Result<Track, String> {
     if b.len() < 12 || &b[0..4] != b"RIFF" || &b[8..12] != b"WAVE" {
-        return Err("no es un fichero WAV".into());
+        return Err(t!("not a WAV file").into());
     }
     let (mut fmt, mut data) = (None, None);
     let mut at = 12;
@@ -42,8 +43,8 @@ pub fn parse_wav(b: &[u8]) -> Result<Track, String> {
         }
         at = at.saturating_add(8 + len + (len & 1)); // chunks are padded to even sizes
     }
-    let fmt = fmt.filter(|f| f.len() >= 16).ok_or("WAV sin cabecera «fmt»")?;
-    let data = data.ok_or("WAV sin datos")?;
+    let fmt = fmt.filter(|f| f.len() >= 16).ok_or(t!("WAV without a “fmt” header"))?;
+    let data = data.ok_or(t!("WAV without data"))?;
     let u16_at = |i: usize| u16::from_le_bytes([fmt[i], fmt[i + 1]]);
     let mut format = u16_at(0);
     let channels = u16_at(2) as usize;
@@ -53,19 +54,19 @@ pub fn parse_wav(b: &[u8]) -> Result<Track, String> {
         format = u16_at(24); // WAVE_FORMAT_EXTENSIBLE: the sub-format GUID starts with the real tag
     }
     if !(1..=8).contains(&channels) || !(8_000..=192_000).contains(&rate) {
-        return Err(format!("WAV no admitido: {channels} canales a {rate} Hz"));
+        return Err(tf!("Unsupported WAV: {channels} channels at {rate} Hz", channels = channels, rate = rate));
     }
     let to_i16: fn(&[u8]) -> i16 = match (format, bits) {
         (1, 16) => |s| i16::from_le_bytes([s[0], s[1]]),
         (1, 24) => |s| i16::from_le_bytes([s[1], s[2]]),
         (1, 32) => |s| i16::from_le_bytes([s[2], s[3]]),
         (3, 32) => |s| (f32::from_le_bytes([s[0], s[1], s[2], s[3]]).clamp(-1.0, 1.0) * 32767.0) as i16,
-        _ => return Err(format!("WAV no admitido: formato {format} de {bits} bits (usa PCM o float de 32 bits)")),
+        _ => return Err(tf!("Unsupported WAV: format {format} with {bits} bits (use PCM or 32-bit float)", format = format, bits = bits)),
     };
     let frame_bytes = channels * bits as usize / 8;
     let count = data.len() / frame_bytes;
     if count > MAX_FRAMES {
-        return Err(format!("WAV demasiado largo (más de {} min a 48 kHz)", MAX_FRAMES / 48_000 / 60));
+        return Err(tf!("WAV too long (more than {min} min at 48 kHz)", min = MAX_FRAMES / 48_000 / 60));
     }
     let sample = bits as usize / 8;
     let frames = data
@@ -133,9 +134,9 @@ pub struct AudioOut {
 
 impl AudioOut {
     pub fn open() -> Result<Self, String> {
-        let device = cpal::default_host().default_output_device().ok_or("No hay salida de audio")?;
+        let device = cpal::default_host().default_output_device().ok_or(t!("There is no audio output"))?;
         let device_name = device.description().map(|d| d.name().to_string()).unwrap_or_default();
-        let supported = device.default_output_config().map_err(|e| format!("Salida de audio: {e}"))?;
+        let supported = device.default_output_config().map_err(|e| tf!("Audio output: {e}", e = e))?;
         let format = supported.sample_format();
         let config: cpal::StreamConfig = supported.into();
         let state = Arc::new(Mutex::new(State::default()));
@@ -145,9 +146,9 @@ impl AudioOut {
             SampleFormat::U16 => build::<u16>(&device, config, state.clone()),
             SampleFormat::I32 => build::<i32>(&device, config, state.clone()),
             SampleFormat::F64 => build::<f64>(&device, config, state.clone()),
-            other => Err(format!("Formato de salida de audio no admitido ({other:?})")),
+            other => Err(tf!("Unsupported audio output format ({format})", format = format!("{other:?}"))),
         }?;
-        stream.play().map_err(|e| format!("Salida de audio: {e}"))?;
+        stream.play().map_err(|e| tf!("Audio output: {e}", e = e))?;
         Ok(Self { state, device_name, _stream: stream })
     }
 
@@ -215,7 +216,7 @@ where
             },
             None,
         )
-        .map_err(|e| format!("Salida de audio: {e}"))
+        .map_err(|e| tf!("Audio output: {e}", e = e))
 }
 
 #[cfg(test)]

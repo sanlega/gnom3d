@@ -10,6 +10,7 @@
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat3, Quat, Vec2, Vec3};
+use gnom3d_i18n::{t, tf};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::io::Read;
@@ -169,16 +170,16 @@ pub fn load(bytes: &[u8], ext: &str) -> Result<SplatCloud, String> {
     } else if ext.eq_ignore_ascii_case("splat") {
         (parse_splat(bytes)?, flip)
     } else {
-        return Err("formato no reconocido: usa .ply, .splat o .spz".into());
+        return Err(t!("unknown format: use .ply, .splat or .spz").into());
     };
     SplatCloud::build(splats, turn)
 }
 
 /// Reads and imports the capture at `path`.
 pub fn load_file(path: &Path) -> Result<SplatCloud, String> {
-    let fail = |e: std::io::Error| format!("no se puede leer {}: {e}", path.display());
+    let fail = |e: std::io::Error| tf!("cannot read {path}: {e}", path = path.display(), e = e);
     if std::fs::metadata(path).map_err(fail)?.len() > MAX_FILE_BYTES {
-        return Err(format!("{} pasa de 4 GB", path.display()));
+        return Err(tf!("{path} is larger than 4 GB", path = path.display()));
     }
     load(&std::fs::read(path).map_err(fail)?, path.extension().and_then(|e| e.to_str()).unwrap_or_default())
 }
@@ -202,8 +203,8 @@ const SH0: f32 = 0.282_094_8;
 
 fn check_count(n: usize) -> Result<(), String> {
     match n {
-        0 => Err("la captura está vacía".into()),
-        n if n > MAX_SPLATS => Err(format!("la captura tiene {n} splats; el máximo es {MAX_SPLATS}")),
+        0 => Err(t!("the capture is empty").into()),
+        n if n > MAX_SPLATS => Err(tf!("the capture has {n} splats; the maximum is {max}", n = n, max = MAX_SPLATS)),
         _ => Ok(()),
     }
 }
@@ -214,14 +215,14 @@ fn check_count(n: usize) -> Result<(), String> {
 fn parse_ply(bytes: &[u8]) -> Result<Vec<Splat>, String> {
     const END: &[u8] = b"end_header";
     let head = &bytes[..bytes.len().min(64 << 10)];
-    let end = head.windows(END.len()).position(|w| w == END).ok_or("PLY sin cabecera")?;
-    let data = &bytes[end + bytes[end..].iter().position(|&b| b == b'\n').ok_or("PLY sin datos")? + 1..];
+    let end = head.windows(END.len()).position(|w| w == END).ok_or(t!("PLY without a header"))?;
+    let data = &bytes[end + bytes[end..].iter().position(|&b| b == b'\n').ok_or(t!("PLY without data"))? + 1..];
     let header = std::str::from_utf8(&bytes[..end]).map_err(|_| "cabecera PLY corrupta")?;
     if !header.contains("format binary_little_endian") {
-        return Err("solo se admiten PLY binarios (binary_little_endian)".into());
+        return Err(t!("only binary PLY files are supported (binary_little_endian)").into());
     }
     if header.contains("element chunk") {
-        return Err("PLY comprimido de SuperSplat: expórtalo como PLY normal o como .spz".into());
+        return Err(t!("compressed SuperSplat PLY: export it as a plain PLY or as .spz").into());
     }
     let (mut count, mut stride, mut in_vertex) = (None, 0usize, false);
     let mut at: BTreeMap<&str, (usize, &str)> = BTreeMap::new();
@@ -234,10 +235,10 @@ fn parse_ply(bytes: &[u8]) -> Result<Vec<Splat>, String> {
                 if in_vertex {
                     count = Some(n);
                 } else if count.is_none() && n > 0 {
-                    return Err("PLY con otros elementos antes de los vértices".into());
+                    return Err(t!("PLY with other elements before the vertices").into());
                 }
             }
-            ["property", "list", ..] if in_vertex => return Err("PLY con listas en los vértices".into()),
+            ["property", "list", ..] if in_vertex => return Err(t!("PLY with lists in the vertices").into()),
             ["property", ty, name] if in_vertex => {
                 at.insert(name, (stride, ty));
                 stride += match *ty {
@@ -245,7 +246,7 @@ fn parse_ply(bytes: &[u8]) -> Result<Vec<Splat>, String> {
                     "short" | "ushort" | "int16" | "uint16" => 2,
                     "int" | "uint" | "float" | "int32" | "uint32" | "float32" => 4,
                     "double" | "float64" => 8,
-                    t => return Err(format!("tipo PLY desconocido: {t}")),
+                    t => return Err(tf!("unknown PLY type: {t}", t = t)),
                 };
             }
             _ => {}
@@ -253,8 +254,8 @@ fn parse_ply(bytes: &[u8]) -> Result<Vec<Splat>, String> {
     }
     let col = |name: &str| match at.get(name) {
         Some(&(o, "float" | "float32")) => Ok(o),
-        Some(_) => Err(format!("la propiedad {name} del PLY debe ser float")),
-        None => Err(format!("el PLY no es un gaussian splat: falta {name} (¿es una nube de puntos?)")),
+        Some(_) => Err(tf!("the PLY property {name} must be float", name = name)),
+        None => Err(tf!("the PLY is not a gaussian splat: {name} is missing (is it a point cloud?)", name = name)),
     };
     let cols = |names: [&str; 3]| -> Result<[usize; 3], String> { Ok([col(names[0])?, col(names[1])?, col(names[2])?]) };
     let (pos, dc, scale) = (cols(["x", "y", "z"])?, cols(["f_dc_0", "f_dc_1", "f_dc_2"])?, cols(["scale_0", "scale_1", "scale_2"])?);
@@ -262,7 +263,7 @@ fn parse_ply(bytes: &[u8]) -> Result<Vec<Splat>, String> {
     let count = count.unwrap_or(0);
     check_count(count)?;
     if data.len() < count * stride {
-        return Err("PLY truncado".into());
+        return Err(t!("truncated PLY").into());
     }
     Ok(data
         .chunks_exact(stride)
@@ -279,7 +280,7 @@ fn parse_ply(bytes: &[u8]) -> Result<Vec<Splat>, String> {
 fn parse_splat(bytes: &[u8]) -> Result<Vec<Splat>, String> {
     let (rows, rest) = bytes.as_chunks::<32>();
     if !rest.is_empty() {
-        return Err(".splat corrupto: el tamaño no es múltiplo de 32".into());
+        return Err(t!("corrupt .splat: the size is not a multiple of 32").into());
     }
     check_count(rows.len())?;
     Ok(rows
@@ -295,8 +296,8 @@ fn parse_splat(bytes: &[u8]) -> Result<Vec<Splat>, String> {
 
 /// Niantic SPZ: one gzip stream up to version 3, one zstd stream per attribute in version 4.
 fn parse_spz(bytes: &[u8]) -> Result<Vec<Splat>, String> {
-    let short = || "SPZ truncado".to_string();
-    let bad = |e: &dyn std::fmt::Display| format!("SPZ corrupto: {e}");
+    let short = || t!("truncated SPZ").to_string();
+    let bad = |e: &dyn std::fmt::Display| tf!("corrupt SPZ: {e}", e = e);
     let u32_at =
         |b: &[u8], o: usize| b.get(o..o.saturating_add(4)).map(|s| u32::from_le_bytes(s.try_into().expect("4 bytes"))).ok_or_else(short);
     // Bytes per splat of its position, opacity, colour, scale and rotation, in file order.
@@ -308,7 +309,7 @@ fn parse_spz(bytes: &[u8]) -> Result<Vec<Splat>, String> {
         (version, n, fraction) = (u32_at(head, 4)?, u32_at(head, 8)? as usize, head[13]);
         let streams = head[15] as usize;
         if version != 4 || streams < 5 {
-            return Err(format!("versión {version} de SPZ no admitida"));
+            return Err(tf!("SPZ version {version} is not supported", version = version));
         }
         check_count(n)?;
         let toc = u32_at(head, 16)? as usize;
@@ -335,7 +336,7 @@ fn parse_spz(bytes: &[u8]) -> Result<Vec<Splat>, String> {
         (version, n, fraction) = (u32_at(&head, 4)?, u32_at(&head, 8)? as usize, head[13]);
         // Version 1 was never released.
         if &head[..4] != b"NGSP" || !(2..=3).contains(&version) {
-            return Err("el archivo comprimido no es un SPZ admitido".into());
+            return Err(t!("the compressed file is not a supported SPZ").into());
         }
         check_count(n)?;
         let want = n * sizes(version).iter().sum::<usize>();
@@ -345,7 +346,7 @@ fn parse_spz(bytes: &[u8]) -> Result<Vec<Splat>, String> {
         }
     }
     if fraction > 23 {
-        return Err(bad(&"escala de posiciones"));
+        return Err(bad(&t!("position scale")));
     }
     let [sp, sa, sc, ss, sr] = sizes(version);
     let (pos, rest) = data.split_at(n * sp);
@@ -557,7 +558,7 @@ impl SplatCloud {
         let (lo, hi) = (lo - pad, hi + pad);
         let side = (hi - lo).max_element();
         if !(side.is_finite() && side > 1e-4) {
-            return Err("la captura no tiene tamaño".into());
+            return Err(t!("the capture has no size").into());
         }
         let mut cell = side / GRID;
         loop {
@@ -566,7 +567,7 @@ impl SplatCloud {
             let (index, solids) = self.solids(&grid);
             let proxy = surface_nets(&grid, &index, &solids);
             if proxy.indices.is_empty() {
-                return Err("no se encuentran superficies sólidas en la captura".into());
+                return Err(t!("no solid surfaces found in the capture").into());
             }
             if proxy.indices.len() / 3 > MAX_PROXY_TRIANGLES {
                 cell *= 1.3;
@@ -930,10 +931,10 @@ pub fn import_commands(scene: &Scene, name: &str, cloud: SplatCloud, transform: 
 /// Commands that show `cloud`, the capture `was` turned and levelled again (`SplatCloud::turned`),
 /// in its place. Its cuts go: they were placed on the old axes.
 pub fn turn_commands(scene: &Scene, id: ObjectId, was: &str, cloud: SplatCloud) -> Result<Vec<Command>, String> {
-    let mut kind = scene.get(id).ok_or("objeto no encontrado")?.kind.clone();
-    let ObjectKind::Splat { asset, cuts, .. } = &mut kind else { return Err("no es un entorno capturado".into()) };
+    let mut kind = scene.get(id).ok_or(t!("object not found"))?.kind.clone();
+    let ObjectKind::Splat { asset, cuts, .. } = &mut kind else { return Err(t!("it is not a captured environment").into()) };
     if asset != was {
-        return Err("la captura ha cambiado mientras se giraba".into());
+        return Err(t!("the capture changed while it was being rotated").into());
     }
     let mut cmds = Vec::new();
     *asset = asset_for(scene, asset.rsplit_once('-').map_or(asset, |(n, _)| n), cloud, &mut cmds);
@@ -945,12 +946,12 @@ pub fn turn_commands(scene: &Scene, id: ObjectId, was: &str, cloud: SplatCloud) 
 /// Commands that rescale a capture so that the world points `a` and `b`, marked on it, are
 /// `metres` apart. The floor under them stays put.
 pub fn calibrate_commands(scene: &Scene, id: ObjectId, a: Vec3, b: Vec3, metres: f32) -> Result<Vec<Command>, String> {
-    let o = scene.get(id).ok_or("objeto no encontrado")?;
+    let o = scene.get(id).ok_or(t!("object not found"))?;
     let mut kind = o.kind.clone();
-    let ObjectKind::Splat { scale, cuts, .. } = &mut kind else { return Err("no es un entorno capturado".into()) };
+    let ObjectKind::Splat { scale, cuts, .. } = &mut kind else { return Err(t!("it is not a captured environment").into()) };
     let now = a.distance(b);
     if !(metres.is_finite() && metres > 0.0 && now.is_finite() && now > 1e-4) {
-        return Err("marca dos puntos separados y da una distancia mayor que cero".into());
+        return Err(t!("mark two separate points and give a distance greater than zero").into());
     }
     let k = metres / now;
     *scale *= k;
@@ -1009,7 +1010,7 @@ pub fn save_all(project: &Path, scene: &Scene) -> Result<(), String> {
         if std::fs::metadata(&path).is_ok_and(|m| m.len() == len) {
             continue;
         }
-        let fail = |e: std::io::Error| format!("no se puede escribir {}: {e}", path.display());
+        let fail = |e: std::io::Error| tf!("cannot write {path}: {e}", path = path.display(), e = e);
         std::fs::create_dir_all(path.parent().expect("inside the splats folder")).map_err(fail)?;
         let tmp = path.with_extension("tmp");
         std::fs::write(&tmp, encode(cloud)).map_err(fail)?;
@@ -1067,7 +1068,7 @@ fn encode(c: &SplatCloud) -> Vec<u8> {
 }
 
 fn decode(b: &[u8]) -> Result<SplatCloud, String> {
-    let bad = || "archivo de captura dañado".to_string();
+    let bad = || t!("damaged capture file").to_string();
     if b.len() < 24 || !b.starts_with(MAGIC) {
         return Err(bad());
     }
@@ -1277,9 +1278,9 @@ mod tests {
             row.iter().for_each(|v| ply.extend(v.to_le_bytes()));
         }
         close(&parse_ply(&ply).unwrap(), "ply");
-        assert!(parse_ply(&ply[..ply.len() - 4]).unwrap_err().contains("truncado"));
+        assert!(parse_ply(&ply[..ply.len() - 4]).unwrap_err().contains("truncated"));
         let points = b"ply\nformat binary_little_endian 1.0\nelement vertex 1\nproperty float x\nend_header\n0000";
-        assert!(load(points, "ply").unwrap_err().contains("nube de puntos"));
+        assert!(load(points, "ply").unwrap_err().contains("point cloud"));
         // SPZ version 3: the rotations are the identity, so the largest component is w (index 3).
         let mut body = b"NGSP".to_vec();
         body.extend(3u32.to_le_bytes());

@@ -8,6 +8,7 @@ use std::fmt::Write as _;
 use glam::{Mat4, Vec2, Vec3};
 use gnom3d_core::fixtures::{self, Body, Category};
 use gnom3d_core::{Fixture, ObjectId, ObjectKind, Scene, SceneObject, Transform, geometry};
+use gnom3d_i18n::{t, tf};
 
 use crate::DocInfo;
 
@@ -95,8 +96,8 @@ impl PlotView {
 
     pub(crate) fn title(self) -> &'static str {
         match self {
-            PlotView::Top => "Planta de iluminación",
-            PlotView::Front => "Alzado frontal",
+            PlotView::Top => t!("Lighting plan"),
+            PlotView::Front => t!("Front elevation"),
         }
     }
 }
@@ -654,7 +655,8 @@ pub fn drawing_svg(info: &DocInfo, scene: &Scene, view: PlotView) -> String {
             if n < 3 || run.0.is_empty() {
                 return Some((a, b, text));
             }
-            seen.insert(run.clone()).then(|| (a, b, format!("{} ({n} tramos) · +{} m", run.0, crate::fmt_num(run.1 as f32 / 100.0))))
+            seen.insert(run.clone())
+                .then(|| (a, b, tf!("{name} ({n} sections) · +{h} m", name = run.0, n = n, h = crate::fmt_num(run.1 as f32 / 100.0))))
         })
         .collect();
     for (a, b, text) in &truss_labels {
@@ -750,7 +752,7 @@ fn panel(
     let tx = x0 + 10.0;
     let width = PANEL_W - 20.0;
     let mut y = top + 20.0;
-    let _ = writeln!(out, "<text x=\"{tx}\" y=\"{y}\" font-size=\"10\" font-weight=\"bold\">LEYENDA</text>");
+    let _ = writeln!(out, "<text x=\"{tx}\" y=\"{y}\" font-size=\"10\" font-weight=\"bold\">{}</text>", t!("LEGEND"));
     y += 8.0;
 
     // Title block height, reserved at the bottom.
@@ -759,7 +761,7 @@ fn panel(
     let mut shown = 0;
     for (i, (type_id, n)) in types.iter().enumerate() {
         let t = fixtures::find(type_id);
-        let name = t.map_or_else(|| format!("Tipo desconocido ({type_id})"), |t| format!("{} {}", t.manufacturer, t.model));
+        let name = t.map_or_else(|| tf!("Unknown type ({type_id})", type_id = type_id), |t| format!("{} {}", t.manufacturer, t.model));
         let lines = wrap(&name, 7.0, false, width - 52.0);
         let lines = &lines[..lines.len().min(2)];
         let row_h = 8.0 + 9.0 * lines.len() as f32;
@@ -793,9 +795,9 @@ fn panel(
     if shown < types.len() {
         let _ = writeln!(
             out,
-            "<text x=\"{tx}\" y=\"{:.2}\" font-size=\"7\" font-style=\"italic\">… y {} tipos más (ver dossier)</text>",
+            "<text x=\"{tx}\" y=\"{:.2}\" font-size=\"7\" font-style=\"italic\">{}</text>",
             y + 9.0,
-            types.len() - shown
+            tf!("… and {n} more types (see the dossier)", n = types.len() - shown)
         );
         y += 12.0;
     }
@@ -809,8 +811,9 @@ fn panel(
     );
     let _ = writeln!(
         out,
-        "<text x=\"{tx}\" y=\"{:.2}\" font-size=\"7.5\" font-weight=\"bold\">Total luminarias</text><text x=\"{}\" y=\"{:.2}\" font-size=\"8\" font-weight=\"bold\" text-anchor=\"end\">{total}</text>",
+        "<text x=\"{tx}\" y=\"{:.2}\" font-size=\"7.5\" font-weight=\"bold\">{}</text><text x=\"{}\" y=\"{:.2}\" font-size=\"8\" font-weight=\"bold\" text-anchor=\"end\">{total}</text>",
         y + 13.0,
+        t!("Total fixtures"),
         x1 - 10.0,
         y + 13.0
     );
@@ -824,7 +827,7 @@ fn panel(
         out,
         y,
         &format!("<line x1=\"{}\" y1=\"{y}\" x2=\"{}\" y2=\"{y}\" stroke=\"#222\" stroke-width=\"3\"/>", tx, tx + 16.0),
-        "Truss (con altura al eje)",
+        t!("Truss (with height to its axis)"),
     );
     y += 11.0;
     row(
@@ -835,14 +838,14 @@ fn panel(
             tx,
             y - 3.0
         ),
-        "Pantalla LED",
+        t!("LED screen"),
     );
     y += 11.0;
     row(
         out,
         y,
         &format!("<rect x=\"{}\" y=\"{}\" width=\"16\" height=\"6\" fill=\"#f1f1f1\" stroke=\"#000\" stroke-width=\"0.8\"/>", tx, y - 3.0),
-        "Escenario / tarima",
+        t!("Stage / platform"),
     );
     y += 11.0;
     if view == PlotView::Top {
@@ -850,7 +853,7 @@ fn panel(
             out,
             y,
             &format!("<text x=\"{}\" y=\"{}\" font-size=\"5.6\" text-anchor=\"middle\">1.001</text>", tx + 8.0, y + 2.0),
-            "Universo.canal DMX (— sin patch)",
+            t!("DMX universe.channel (— not patched)"),
         );
         y += 11.0;
     }
@@ -862,21 +865,22 @@ fn panel(
             tx + 3.5,
             y - 3.5
         ),
-        "Máquina de haze (HZ) / humo bajo (HB)",
+        t!("Haze machine (HZ) / low fog (HB)"),
     );
     y += 11.0;
     if lost > 0 {
         let _ = writeln!(
             out,
-            "<text x=\"{tx}\" y=\"{:.2}\" font-size=\"6.5\" font-style=\"italic\">{lost} direcciones no caben a esta escala: ver hoja de patch.</text>",
-            y + 2.0
+            "<text x=\"{tx}\" y=\"{:.2}\" font-size=\"6.5\" font-style=\"italic\">{}</text>",
+            y + 2.0,
+            tf!("{n} addresses do not fit at this scale: see the patch sheet.", n = lost)
         );
         y += 10.0;
     }
 
     if view == PlotView::Front {
         y += 6.0;
-        let _ = writeln!(out, "<text x=\"{tx}\" y=\"{y:.2}\" font-size=\"9\" font-weight=\"bold\">ALTURAS</text>");
+        let _ = writeln!(out, "<text x=\"{tx}\" y=\"{y:.2}\" font-size=\"9\" font-weight=\"bold\">{}</text>", t!("HEIGHTS"));
         y += 4.0;
         for (cm, names) in heights.iter().rev() {
             // Runs of 3+ numbered pieces ("Halo 1".."Halo 12") collapse to "Halo ×12".
@@ -915,10 +919,10 @@ fn panel(
     let _ = writeln!(out, "<text x=\"{tx}\" y=\"{ty:.2}\" font-size=\"10\">{}</text>", view.title());
     ty += 8.0;
     let cells = [
-        ("Escala", format!("1:{scale:.0} (A3)")),
-        ("Fecha", info.date.clone()),
-        ("Luminarias", scene.fixtures().count().to_string()),
-        ("Vista", if view == PlotView::Top { "Superior, público abajo".to_owned() } else { "Desde el público".to_owned() }),
+        (t!("Scale"), format!("1:{scale:.0} (A3)")),
+        (t!("Date"), info.date.clone()),
+        (t!("Luminaires"), scene.fixtures().count().to_string()),
+        (t!("Drawing view"), if view == PlotView::Top { t!("Top, audience below") } else { t!("From the audience") }.to_owned()),
     ];
     for (k, (key, value)) in cells.iter().enumerate() {
         let cx = tx + (k % 2) as f32 * (width / 2.0);
@@ -930,7 +934,7 @@ fn panel(
             escape_xml(&fit(value, 8.0, false, width / 2.0 - 4.0))
         );
     }
-    let note = wrap("Generado con GNOM3D. Datos de biblioteca estimados salvo que se indique. Verificar en obra.", 5.5, false, width);
+    let note = wrap(t!("Made with GNOM3D. Library data are estimates unless stated. Check on site."), 5.5, false, width);
     for (i, l) in note.iter().enumerate() {
         let _ = writeln!(
             out,

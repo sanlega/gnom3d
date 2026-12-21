@@ -3,6 +3,8 @@
 
 use std::path::{Path, PathBuf};
 
+use gnom3d_i18n::{t, tf};
+
 const MAX_BYTES: u64 = 4 << 20;
 
 /// A validated PNG, JPEG or SVG image.
@@ -15,7 +17,7 @@ pub struct Logo {
 impl Logo {
     pub fn from_bytes(data: Vec<u8>) -> Result<Self, String> {
         if data.len() as u64 > MAX_BYTES {
-            return Err("el logo pesa más de 4 MiB".to_owned());
+            return Err(t!("the logo is larger than 4 MiB").to_owned());
         }
         let head = String::from_utf8_lossy(&data[..data.len().min(4096)]).to_ascii_lowercase();
         let mime = if data.starts_with(b"\x89PNG\r\n\x1a\n") {
@@ -25,7 +27,7 @@ impl Logo {
         } else if head.trim_start().starts_with('<') && head.contains("<svg") {
             "image/svg+xml"
         } else {
-            return Err("el logo debe ser PNG, JPEG o SVG".to_owned());
+            return Err(t!("the logo must be PNG, JPEG or SVG").to_owned());
         };
         Ok(Self { mime, data })
     }
@@ -58,23 +60,23 @@ pub fn saved_logo() -> Option<Logo> {
 
 /// Checks `file` and keeps a copy as the logo for every report.
 pub fn save_logo(file: &Path) -> Result<(), String> {
-    let size = std::fs::metadata(file).map_err(|e| format!("no se pudo leer el logo: {e}"))?.len();
+    let size = std::fs::metadata(file).map_err(|e| tf!("could not read the logo: {e}", e = e))?.len();
     if size > MAX_BYTES {
-        return Err("el logo pesa más de 4 MiB".to_owned());
+        return Err(t!("the logo is larger than 4 MiB").to_owned());
     }
-    let logo = Logo::from_bytes(std::fs::read(file).map_err(|e| format!("no se pudo leer el logo: {e}"))?)?;
+    let logo = Logo::from_bytes(std::fs::read(file).map_err(|e| tf!("could not read the logo: {e}", e = e))?)?;
     crate::pdf::check_logo(&logo)?;
-    let dest = logo_path().ok_or("no hay carpeta de configuración (APPDATA/HOME)")?;
+    let dest = logo_path().ok_or(t!("there is no configuration folder (APPDATA/HOME)"))?;
     if let Some(dir) = dest.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| format!("no se pudo crear {}: {e}", dir.display()))?;
+        std::fs::create_dir_all(dir).map_err(|e| tf!("could not create {path}: {e}", path = dir.display(), e = e))?;
     }
-    std::fs::write(&dest, &logo.data).map_err(|e| format!("no se pudo guardar el logo: {e}"))
+    std::fs::write(&dest, &logo.data).map_err(|e| tf!("could not save the logo: {e}", e = e))
 }
 
 /// Forgets the saved logo.
 pub fn remove_logo() -> Result<(), String> {
     match logo_path() {
-        Some(p) if p.exists() => std::fs::remove_file(p).map_err(|e| format!("no se pudo quitar el logo: {e}")),
+        Some(p) if p.exists() => std::fs::remove_file(p).map_err(|e| tf!("could not remove the logo: {e}", e = e)),
         _ => Ok(()),
     }
 }
