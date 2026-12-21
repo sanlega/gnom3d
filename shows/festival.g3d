@@ -6,7 +6,7 @@
     "objects": [
       {
         "id": 1,
-        "name": "Escenario",
+        "name": "Stage",
         "parent": null,
         "transform": {
           "position": [
@@ -31,7 +31,7 @@
       },
       {
         "id": 2,
-        "name": "Torre frontal izq",
+        "name": "Front tower L",
         "parent": null,
         "transform": {
           "position": [
@@ -55,7 +55,7 @@
       },
       {
         "id": 3,
-        "name": "Motor torre frontal izq",
+        "name": "Front tower hoist L",
         "parent": null,
         "transform": {
           "position": [
@@ -78,7 +78,7 @@
       },
       {
         "id": 4,
-        "name": "Torre frontal dcha",
+        "name": "Front tower R",
         "parent": null,
         "transform": {
           "position": [
@@ -102,7 +102,7 @@
       },
       {
         "id": 5,
-        "name": "Motor torre frontal dcha",
+        "name": "Front tower hoist R",
         "parent": null,
         "transform": {
           "position": [
@@ -125,7 +125,7 @@
       },
       {
         "id": 6,
-        "name": "Truss frontal",
+        "name": "Front truss",
         "parent": null,
         "transform": {
           "position": [
@@ -148,7 +148,7 @@
       },
       {
         "id": 7,
-        "name": "Torre trasera izq",
+        "name": "Rear tower L",
         "parent": null,
         "transform": {
           "position": [
@@ -172,7 +172,7 @@
       },
       {
         "id": 8,
-        "name": "Motor torre trasera izq",
+        "name": "Rear tower hoist L",
         "parent": null,
         "transform": {
           "position": [
@@ -195,7 +195,7 @@
       },
       {
         "id": 9,
-        "name": "Torre trasera dcha",
+        "name": "Rear tower R",
         "parent": null,
         "transform": {
           "position": [
@@ -219,7 +219,7 @@
       },
       {
         "id": 10,
-        "name": "Motor torre trasera dcha",
+        "name": "Rear tower hoist R",
         "parent": null,
         "transform": {
           "position": [
@@ -242,7 +242,7 @@
       },
       {
         "id": 11,
-        "name": "Truss trasera",
+        "name": "Rear truss",
         "parent": null,
         "transform": {
           "position": [
@@ -265,7 +265,7 @@
       },
       {
         "id": 12,
-        "name": "Truss lateral izq",
+        "name": "Side truss L",
         "parent": null,
         "transform": {
           "position": [
@@ -288,7 +288,7 @@
       },
       {
         "id": 13,
-        "name": "Truss lateral dcha",
+        "name": "Side truss R",
         "parent": null,
         "transform": {
           "position": [
@@ -311,7 +311,7 @@
       },
       {
         "id": 14,
-        "name": "Truss triangular",
+        "name": "Triangular truss",
         "parent": null,
         "transform": {
           "position": [
@@ -335,7 +335,7 @@
       },
       {
         "id": 15,
-        "name": "Círculo de truss",
+        "name": "Truss circle",
         "parent": null,
         "transform": {
           "position": [
@@ -359,7 +359,7 @@
       },
       {
         "id": 16,
-        "name": "Motor círculo 1",
+        "name": "Circle hoist 1",
         "parent": null,
         "transform": {
           "position": [
@@ -382,7 +382,7 @@
       },
       {
         "id": 17,
-        "name": "Motor círculo 2",
+        "name": "Circle hoist 2",
         "parent": null,
         "transform": {
           "position": [
@@ -405,7 +405,7 @@
       },
       {
         "id": 18,
-        "name": "Motor círculo 3",
+        "name": "Circle hoist 3",
         "parent": null,
         "transform": {
           "position": [
@@ -428,7 +428,7 @@
       },
       {
         "id": 19,
-        "name": "Truss plano telones",
+        "name": "Drape truss",
         "parent": null,
         "transform": {
           "position": [
@@ -452,7 +452,7 @@
       },
       {
         "id": 20,
-        "name": "Ciclorama",
+        "name": "Cyclorama",
         "parent": null,
         "transform": {
           "position": [
@@ -482,7 +482,7 @@
       },
       {
         "id": 21,
-        "name": "Cortina de hilo",
+        "name": "String curtain",
         "parent": null,
         "transform": {
           "position": [
@@ -512,7 +512,7 @@
       },
       {
         "id": 22,
-        "name": "Pata izq +0.5",
+        "name": "Leg L +0.5",
         "parent": null,
         "transform": {
           "position": [
@@ -542,7 +542,7 @@
       },
       {
         "id": 23,
-        "name": "Pata dcha +0.5",
+        "name": "Leg R +0.5",
         "parent": null,
         "transform": {
           "position": [
@@ -572,7 +572,7 @@
       },
       {
         "id": 24,
-        "name": "Pata izq -2.2",
+        "name": "Leg L -2.2",
         "parent": null,
         "transform": {
           "position": [
@@ -602,7 +602,7 @@
       },
       {
         "id": 25,
-        "name": "Pata dcha -2.2",
+        "name": "Leg R -2.2",
         "parent": null,
         "transform": {
           "position": [
@@ -632,7 +632,7 @@
       },
       {
         "id": 26,
-        "name": "Riser batería",
+        "name": "Drum riser",
         "parent": null,
         "transform": {
           "position": [
@@ -659,7 +659,7 @@
       },
       {
         "id": 27,
-        "name": "Riser teclados",
+        "name": "Keys riser",
         "parent": null,
         "transform": {
           "position": [
@@ -686,7 +686,7 @@
       },
       {
         "id": 28,
-        "name": "Riser coros",
+        "name": "Backing vocals riser",
         "parent": null,
         "transform": {
           "position": [
@@ -805,7 +805,7 @@
       },
       {
         "id": 33,
-        "name": "Side fill izq",
+        "name": "Side fill L",
         "parent": null,
         "transform": {
           "position": [
@@ -828,7 +828,7 @@
       },
       {
         "id": 34,
-        "name": "Side fill top izq",
+        "name": "Side fill top L",
         "parent": null,
         "transform": {
           "position": [
@@ -851,7 +851,7 @@
       },
       {
         "id": 35,
-        "name": "Side fill dcha",
+        "name": "Side fill R",
         "parent": null,
         "transform": {
           "position": [
@@ -874,7 +874,7 @@
       },
       {
         "id": 36,
-        "name": "Side fill top dcha",
+        "name": "Side fill top R",
         "parent": null,
         "transform": {
           "position": [
@@ -897,7 +897,7 @@
       },
       {
         "id": 37,
-        "name": "Rampa de carga",
+        "name": "Loading ramp",
         "parent": null,
         "transform": {
           "position": [
@@ -922,7 +922,7 @@
       },
       {
         "id": 38,
-        "name": "Barandilla escenario izq",
+        "name": "Stage handrail L",
         "parent": null,
         "transform": {
           "position": [
@@ -946,7 +946,7 @@
       },
       {
         "id": 39,
-        "name": "Barandilla trasera",
+        "name": "Rear handrail",
         "parent": null,
         "transform": {
           "position": [
@@ -970,7 +970,7 @@
       },
       {
         "id": 40,
-        "name": "Torre PA izq",
+        "name": "PA tower L",
         "parent": null,
         "transform": {
           "position": [
@@ -994,7 +994,7 @@
       },
       {
         "id": 41,
-        "name": "PA izq",
+        "name": "PA L",
         "parent": null,
         "transform": {
           "position": [
@@ -1018,7 +1018,7 @@
       },
       {
         "id": 42,
-        "name": "Motor PA izq",
+        "name": "PA hoist L",
         "parent": null,
         "transform": {
           "position": [
@@ -1041,7 +1041,7 @@
       },
       {
         "id": 43,
-        "name": "Out fill izq",
+        "name": "Out fill L",
         "parent": null,
         "transform": {
           "position": [
@@ -1065,7 +1065,7 @@
       },
       {
         "id": 44,
-        "name": "Torre PA dcha",
+        "name": "PA tower R",
         "parent": null,
         "transform": {
           "position": [
@@ -1089,7 +1089,7 @@
       },
       {
         "id": 45,
-        "name": "PA dcha",
+        "name": "PA R",
         "parent": null,
         "transform": {
           "position": [
@@ -1113,7 +1113,7 @@
       },
       {
         "id": 46,
-        "name": "Motor PA dcha",
+        "name": "PA hoist R",
         "parent": null,
         "transform": {
           "position": [
@@ -1136,7 +1136,7 @@
       },
       {
         "id": 47,
-        "name": "Out fill dcha",
+        "name": "Out fill R",
         "parent": null,
         "transform": {
           "position": [
@@ -1390,7 +1390,7 @@
       },
       {
         "id": 58,
-        "name": "Valla antiavalancha",
+        "name": "Crowd barrier",
         "parent": null,
         "transform": {
           "position": [
@@ -1413,7 +1413,7 @@
       },
       {
         "id": 59,
-        "name": "Torre delay izq",
+        "name": "Delay tower L",
         "parent": null,
         "transform": {
           "position": [
@@ -1437,7 +1437,7 @@
       },
       {
         "id": 60,
-        "name": "Delay izq",
+        "name": "Delay L",
         "parent": null,
         "transform": {
           "position": [
@@ -1461,7 +1461,7 @@
       },
       {
         "id": 61,
-        "name": "Torre delay dcha",
+        "name": "Delay tower R",
         "parent": null,
         "transform": {
           "position": [
@@ -1485,7 +1485,7 @@
       },
       {
         "id": 62,
-        "name": "Delay dcha",
+        "name": "Delay R",
         "parent": null,
         "transform": {
           "position": [
@@ -1509,7 +1509,7 @@
       },
       {
         "id": 63,
-        "name": "Público",
+        "name": "Audience",
         "parent": null,
         "transform": {
           "position": [
@@ -1534,7 +1534,7 @@
       },
       {
         "id": 64,
-        "name": "Público fondo",
+        "name": "Rear audience",
         "parent": null,
         "transform": {
           "position": [
@@ -1559,7 +1559,7 @@
       },
       {
         "id": 65,
-        "name": "Carpa FOH",
+        "name": "FOH tent",
         "parent": null,
         "transform": {
           "position": [
@@ -1584,7 +1584,7 @@
       },
       {
         "id": 66,
-        "name": "Mesa FOH",
+        "name": "FOH desk",
         "parent": null,
         "transform": {
           "position": [
@@ -1636,7 +1636,7 @@
       },
       {
         "id": 68,
-        "name": "Valla FOH izq",
+        "name": "FOH barrier L",
         "parent": null,
         "transform": {
           "position": [
@@ -1659,7 +1659,7 @@
       },
       {
         "id": 69,
-        "name": "Valla FOH dcha",
+        "name": "FOH barrier R",
         "parent": null,
         "transform": {
           "position": [
@@ -1682,7 +1682,7 @@
       },
       {
         "id": 70,
-        "name": "Columna pórtico izq",
+        "name": "Portal column L",
         "parent": null,
         "transform": {
           "position": [
@@ -1706,7 +1706,7 @@
       },
       {
         "id": 71,
-        "name": "Columna pórtico dcha",
+        "name": "Portal column R",
         "parent": null,
         "transform": {
           "position": [
@@ -1730,7 +1730,7 @@
       },
       {
         "id": 72,
-        "name": "Lona pórtico",
+        "name": "Portal banner",
         "parent": null,
         "transform": {
           "position": [
@@ -1760,7 +1760,7 @@
       },
       {
         "id": 73,
-        "name": "Barra tubo pórtico",
+        "name": "Portal pipe",
         "parent": null,
         "transform": {
           "position": [
@@ -1784,7 +1784,7 @@
       },
       {
         "id": 74,
-        "name": "Tarima lateral",
+        "name": "Side platform",
         "parent": null,
         "transform": {
           "position": [
@@ -1811,7 +1811,7 @@
       },
       {
         "id": 75,
-        "name": "Gasa lateral",
+        "name": "Side scrim",
         "parent": null,
         "transform": {
           "position": [
@@ -1841,7 +1841,7 @@
       },
       {
         "id": 76,
-        "name": "Atril",
+        "name": "Lectern",
         "parent": null,
         "transform": {
           "position": [
@@ -1863,7 +1863,7 @@
       },
       {
         "id": 77,
-        "name": "Mesa ponentes",
+        "name": "Speakers table",
         "parent": null,
         "transform": {
           "position": [
@@ -1888,7 +1888,7 @@
       },
       {
         "id": 78,
-        "name": "Escalera tarima",
+        "name": "Platform stairs",
         "parent": null,
         "transform": {
           "position": [
@@ -1914,7 +1914,7 @@
       },
       {
         "id": 79,
-        "name": "Barandilla tarima",
+        "name": "Platform handrail",
         "parent": null,
         "transform": {
           "position": [
@@ -1938,7 +1938,7 @@
       },
       {
         "id": 80,
-        "name": "Trípode 1",
+        "name": "Tripod 1",
         "parent": null,
         "transform": {
           "position": [
@@ -1961,7 +1961,7 @@
       },
       {
         "id": 81,
-        "name": "PAR trípode 1a",
+        "name": "Tripod PAR 1a",
         "parent": null,
         "transform": {
           "position": [
@@ -2008,7 +2008,7 @@
       },
       {
         "id": 82,
-        "name": "PAR trípode 1b",
+        "name": "Tripod PAR 1b",
         "parent": null,
         "transform": {
           "position": [
@@ -2055,7 +2055,7 @@
       },
       {
         "id": 83,
-        "name": "Trípode 2",
+        "name": "Tripod 2",
         "parent": null,
         "transform": {
           "position": [
@@ -2078,7 +2078,7 @@
       },
       {
         "id": 84,
-        "name": "PAR trípode 2a",
+        "name": "Tripod PAR 2a",
         "parent": null,
         "transform": {
           "position": [
@@ -2125,7 +2125,7 @@
       },
       {
         "id": 85,
-        "name": "PAR trípode 2b",
+        "name": "Tripod PAR 2b",
         "parent": null,
         "transform": {
           "position": [
@@ -2172,7 +2172,7 @@
       },
       {
         "id": 86,
-        "name": "Altavoz lateral izq",
+        "name": "Side speaker L",
         "parent": null,
         "transform": {
           "position": [
@@ -2195,7 +2195,7 @@
       },
       {
         "id": 87,
-        "name": "Altavoz lateral dcha",
+        "name": "Side speaker R",
         "parent": null,
         "transform": {
           "position": [
@@ -2218,7 +2218,7 @@
       },
       {
         "id": 88,
-        "name": "Spot frontal 1",
+        "name": "Front spot 1",
         "parent": null,
         "transform": {
           "position": [
@@ -2265,7 +2265,7 @@
       },
       {
         "id": 89,
-        "name": "Spot frontal 2",
+        "name": "Front spot 2",
         "parent": null,
         "transform": {
           "position": [
@@ -2312,7 +2312,7 @@
       },
       {
         "id": 90,
-        "name": "Spot frontal 3",
+        "name": "Front spot 3",
         "parent": null,
         "transform": {
           "position": [
@@ -2359,7 +2359,7 @@
       },
       {
         "id": 91,
-        "name": "Spot frontal 4",
+        "name": "Front spot 4",
         "parent": null,
         "transform": {
           "position": [
@@ -2406,7 +2406,7 @@
       },
       {
         "id": 92,
-        "name": "Spot frontal 5",
+        "name": "Front spot 5",
         "parent": null,
         "transform": {
           "position": [
@@ -2453,7 +2453,7 @@
       },
       {
         "id": 93,
-        "name": "Spot frontal 6",
+        "name": "Front spot 6",
         "parent": null,
         "transform": {
           "position": [
@@ -2500,7 +2500,7 @@
       },
       {
         "id": 94,
-        "name": "Spot frontal 7",
+        "name": "Front spot 7",
         "parent": null,
         "transform": {
           "position": [
@@ -2547,7 +2547,7 @@
       },
       {
         "id": 95,
-        "name": "Spot frontal 8",
+        "name": "Front spot 8",
         "parent": null,
         "transform": {
           "position": [
@@ -2594,7 +2594,7 @@
       },
       {
         "id": 96,
-        "name": "Spot frontal 9",
+        "name": "Front spot 9",
         "parent": null,
         "transform": {
           "position": [
@@ -2641,7 +2641,7 @@
       },
       {
         "id": 97,
-        "name": "Spot frontal 10",
+        "name": "Front spot 10",
         "parent": null,
         "transform": {
           "position": [
@@ -2688,7 +2688,7 @@
       },
       {
         "id": 98,
-        "name": "Wash central 1",
+        "name": "Center wash 1",
         "parent": null,
         "transform": {
           "position": [
@@ -2735,7 +2735,7 @@
       },
       {
         "id": 99,
-        "name": "Wash central 2",
+        "name": "Center wash 2",
         "parent": null,
         "transform": {
           "position": [
@@ -2782,7 +2782,7 @@
       },
       {
         "id": 100,
-        "name": "Wash central 3",
+        "name": "Center wash 3",
         "parent": null,
         "transform": {
           "position": [
@@ -2829,7 +2829,7 @@
       },
       {
         "id": 101,
-        "name": "Wash central 4",
+        "name": "Center wash 4",
         "parent": null,
         "transform": {
           "position": [
@@ -2876,7 +2876,7 @@
       },
       {
         "id": 102,
-        "name": "Wash central 5",
+        "name": "Center wash 5",
         "parent": null,
         "transform": {
           "position": [
@@ -2923,7 +2923,7 @@
       },
       {
         "id": 103,
-        "name": "Wash central 6",
+        "name": "Center wash 6",
         "parent": null,
         "transform": {
           "position": [
@@ -2970,7 +2970,7 @@
       },
       {
         "id": 104,
-        "name": "Wash central 7",
+        "name": "Center wash 7",
         "parent": null,
         "transform": {
           "position": [
@@ -3017,7 +3017,7 @@
       },
       {
         "id": 105,
-        "name": "Wash central 8",
+        "name": "Center wash 8",
         "parent": null,
         "transform": {
           "position": [
@@ -3064,7 +3064,7 @@
       },
       {
         "id": 106,
-        "name": "Beam trasero 1",
+        "name": "Back beam 1",
         "parent": null,
         "transform": {
           "position": [
@@ -3111,7 +3111,7 @@
       },
       {
         "id": 107,
-        "name": "Beam trasero 2",
+        "name": "Back beam 2",
         "parent": null,
         "transform": {
           "position": [
@@ -3158,7 +3158,7 @@
       },
       {
         "id": 108,
-        "name": "Beam trasero 3",
+        "name": "Back beam 3",
         "parent": null,
         "transform": {
           "position": [
@@ -3205,7 +3205,7 @@
       },
       {
         "id": 109,
-        "name": "Beam trasero 4",
+        "name": "Back beam 4",
         "parent": null,
         "transform": {
           "position": [
@@ -3252,7 +3252,7 @@
       },
       {
         "id": 110,
-        "name": "Beam trasero 5",
+        "name": "Back beam 5",
         "parent": null,
         "transform": {
           "position": [
@@ -3299,7 +3299,7 @@
       },
       {
         "id": 111,
-        "name": "Beam trasero 6",
+        "name": "Back beam 6",
         "parent": null,
         "transform": {
           "position": [
@@ -3346,7 +3346,7 @@
       },
       {
         "id": 112,
-        "name": "Beam trasero 7",
+        "name": "Back beam 7",
         "parent": null,
         "transform": {
           "position": [
@@ -3393,7 +3393,7 @@
       },
       {
         "id": 113,
-        "name": "Beam trasero 8",
+        "name": "Back beam 8",
         "parent": null,
         "transform": {
           "position": [
@@ -3440,7 +3440,7 @@
       },
       {
         "id": 114,
-        "name": "Beam trasero 9",
+        "name": "Back beam 9",
         "parent": null,
         "transform": {
           "position": [
@@ -3487,7 +3487,7 @@
       },
       {
         "id": 115,
-        "name": "Beam trasero 10",
+        "name": "Back beam 10",
         "parent": null,
         "transform": {
           "position": [
@@ -3534,7 +3534,7 @@
       },
       {
         "id": 116,
-        "name": "Spot círculo 1",
+        "name": "Circle spot 1",
         "parent": null,
         "transform": {
           "position": [
@@ -3581,7 +3581,7 @@
       },
       {
         "id": 117,
-        "name": "Spot círculo 2",
+        "name": "Circle spot 2",
         "parent": null,
         "transform": {
           "position": [
@@ -3628,7 +3628,7 @@
       },
       {
         "id": 118,
-        "name": "Spot círculo 3",
+        "name": "Circle spot 3",
         "parent": null,
         "transform": {
           "position": [
@@ -3675,7 +3675,7 @@
       },
       {
         "id": 119,
-        "name": "Spot círculo 4",
+        "name": "Circle spot 4",
         "parent": null,
         "transform": {
           "position": [
@@ -3722,7 +3722,7 @@
       },
       {
         "id": 120,
-        "name": "Spot círculo 5",
+        "name": "Circle spot 5",
         "parent": null,
         "transform": {
           "position": [
@@ -3769,7 +3769,7 @@
       },
       {
         "id": 121,
-        "name": "Spot círculo 6",
+        "name": "Circle spot 6",
         "parent": null,
         "transform": {
           "position": [
@@ -3816,7 +3816,7 @@
       },
       {
         "id": 122,
-        "name": "Spot círculo 7",
+        "name": "Circle spot 7",
         "parent": null,
         "transform": {
           "position": [
@@ -3863,7 +3863,7 @@
       },
       {
         "id": 123,
-        "name": "Spot círculo 8",
+        "name": "Circle spot 8",
         "parent": null,
         "transform": {
           "position": [
@@ -3910,7 +3910,7 @@
       },
       {
         "id": 124,
-        "name": "Spot círculo 9",
+        "name": "Circle spot 9",
         "parent": null,
         "transform": {
           "position": [
@@ -3957,7 +3957,7 @@
       },
       {
         "id": 125,
-        "name": "Spot círculo 10",
+        "name": "Circle spot 10",
         "parent": null,
         "transform": {
           "position": [
@@ -4004,7 +4004,7 @@
       },
       {
         "id": 126,
-        "name": "Uplight ciclorama 1",
+        "name": "Cyclorama uplight 1",
         "parent": null,
         "transform": {
           "position": [
@@ -4051,7 +4051,7 @@
       },
       {
         "id": 127,
-        "name": "Uplight ciclorama 2",
+        "name": "Cyclorama uplight 2",
         "parent": null,
         "transform": {
           "position": [
@@ -4098,7 +4098,7 @@
       },
       {
         "id": 128,
-        "name": "Uplight ciclorama 3",
+        "name": "Cyclorama uplight 3",
         "parent": null,
         "transform": {
           "position": [
@@ -4145,7 +4145,7 @@
       },
       {
         "id": 129,
-        "name": "Uplight ciclorama 4",
+        "name": "Cyclorama uplight 4",
         "parent": null,
         "transform": {
           "position": [
@@ -4192,7 +4192,7 @@
       },
       {
         "id": 130,
-        "name": "Uplight ciclorama 5",
+        "name": "Cyclorama uplight 5",
         "parent": null,
         "transform": {
           "position": [
@@ -4239,7 +4239,7 @@
       },
       {
         "id": 131,
-        "name": "Uplight ciclorama 6",
+        "name": "Cyclorama uplight 6",
         "parent": null,
         "transform": {
           "position": [
@@ -4286,7 +4286,7 @@
       },
       {
         "id": 132,
-        "name": "Uplight ciclorama 7",
+        "name": "Cyclorama uplight 7",
         "parent": null,
         "transform": {
           "position": [
@@ -4333,7 +4333,7 @@
       },
       {
         "id": 133,
-        "name": "Uplight ciclorama 8",
+        "name": "Cyclorama uplight 8",
         "parent": null,
         "transform": {
           "position": [
@@ -4380,7 +4380,7 @@
       },
       {
         "id": 134,
-        "name": "Batten borde 1",
+        "name": "Edge batten 1",
         "parent": null,
         "transform": {
           "position": [
@@ -4427,7 +4427,7 @@
       },
       {
         "id": 135,
-        "name": "Batten borde 2",
+        "name": "Edge batten 2",
         "parent": null,
         "transform": {
           "position": [
@@ -4474,7 +4474,7 @@
       },
       {
         "id": 136,
-        "name": "Batten borde 3",
+        "name": "Edge batten 3",
         "parent": null,
         "transform": {
           "position": [
@@ -4521,7 +4521,7 @@
       },
       {
         "id": 137,
-        "name": "Batten borde 4",
+        "name": "Edge batten 4",
         "parent": null,
         "transform": {
           "position": [
@@ -4568,7 +4568,7 @@
       },
       {
         "id": 138,
-        "name": "Batten borde 5",
+        "name": "Edge batten 5",
         "parent": null,
         "transform": {
           "position": [
@@ -4615,7 +4615,7 @@
       },
       {
         "id": 139,
-        "name": "Batten borde 6",
+        "name": "Edge batten 6",
         "parent": null,
         "transform": {
           "position": [
@@ -4662,7 +4662,7 @@
       },
       {
         "id": 140,
-        "name": "Frontal delay 1",
+        "name": "Delay front 1",
         "parent": null,
         "transform": {
           "position": [
@@ -4709,7 +4709,7 @@
       },
       {
         "id": 141,
-        "name": "Frontal delay 2",
+        "name": "Delay front 2",
         "parent": null,
         "transform": {
           "position": [
@@ -4756,7 +4756,7 @@
       },
       {
         "id": 142,
-        "name": "Frontal delay 3",
+        "name": "Delay front 3",
         "parent": null,
         "transform": {
           "position": [
@@ -4803,7 +4803,7 @@
       },
       {
         "id": 143,
-        "name": "Frontal delay 4",
+        "name": "Delay front 4",
         "parent": null,
         "transform": {
           "position": [
@@ -4850,7 +4850,7 @@
       },
       {
         "id": 144,
-        "name": "Frontal delay 5",
+        "name": "Delay front 5",
         "parent": null,
         "transform": {
           "position": [
@@ -4897,7 +4897,7 @@
       },
       {
         "id": 145,
-        "name": "Frontal delay 6",
+        "name": "Delay front 6",
         "parent": null,
         "transform": {
           "position": [
@@ -4944,7 +4944,7 @@
       },
       {
         "id": 146,
-        "name": "Máquina de haze",
+        "name": "Haze machine",
         "parent": null,
         "transform": {
           "position": [
@@ -4969,7 +4969,7 @@
       },
       {
         "id": 147,
-        "name": "Humo bajo",
+        "name": "Low fog",
         "parent": null,
         "transform": {
           "position": [
@@ -5017,7 +5017,7 @@
       },
       {
         "id": 149,
-        "name": "Gran angular",
+        "name": "Wide angle",
         "parent": null,
         "transform": {
           "position": [
@@ -5040,7 +5040,7 @@
       },
       {
         "id": 150,
-        "name": "Lateral",
+        "name": "Side",
         "parent": null,
         "transform": {
           "position": [
@@ -5063,7 +5063,7 @@
       },
       {
         "id": 151,
-        "name": "Aérea",
+        "name": "Aerial",
         "parent": null,
         "transform": {
           "position": [
@@ -5086,7 +5086,7 @@
       },
       {
         "id": 152,
-        "name": "Tarima lateral",
+        "name": "Side platform",
         "parent": null,
         "transform": {
           "position": [
