@@ -2,6 +2,16 @@
 
 ## Sin publicar
 
+## 1.0.0 — 2026-12-21 — primera versión estable
+
+Unifica en `master` todo el trabajo de las fases 0–9, el render realista y fotorrealista (tecla R),
+las capturas gaussian splat de recintos y el apoyo sobre suelo irregular. Binarios para Windows,
+Linux y macOS.
+
+- Haze en vistas ortogonales (Planta, Alzado, Perfil): el cono de cada haz se resuelve desde el punto
+  del rayo más cercano al foco; con la cámara a cientos de metros la precisión de 32 bits oscurecía
+  el haze (−8 % a 500 m en Metal). Las vistas en perspectiva no cambian.
+
 - Corregido: la app mostraba las vistas 3D (principal, «Render realista» y biblioteca) más oscuras y
   saturadas que la imagen exportada, por decodificar el sRGB dos veces. Ahora coinciden; quien hubiera
   subido la exposición para compensarlo tendrá que bajarla.
