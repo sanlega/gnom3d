@@ -1,4 +1,18 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="14" fill="#7c3aed"/>
-  <text x="32" y="32" dy="0.35em" text-anchor="middle" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="32" font-weight="600" fill="#ffffff">G</text>
+  <defs>
+    <linearGradient id="beam" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ff9a52" stop-opacity="0.95"/>
+      <stop offset="1" stop-color="#eb601a" stop-opacity="0.08"/>
+    </linearGradient>
+    <radialGradient id="pool" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#ffb27a" stop-opacity="0.9"/>
+      <stop offset="1" stop-color="#eb601a" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="64" height="64" rx="14" fill="#0e0e10"/>
+  <rect x="9" y="10" width="46" height="3" rx="1.5" fill="#3a3a40"/>
+  <path d="M28 16 L36 16 L49 49 L15 49 Z" fill="url(#beam)"/>
+  <ellipse cx="32" cy="49.5" rx="18" ry="4.2" fill="url(#pool)"/>
+  <rect x="26" y="12" width="12" height="6" rx="2" fill="#f4f4f6"/>
+  <rect x="29" y="17.5" width="6" height="1.6" rx="0.8" fill="#eb601a"/>
 </svg>
