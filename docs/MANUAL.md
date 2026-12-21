@@ -65,9 +65,21 @@ GNOM3D **is not a console or a controller**. It has no cue lists and no show tim
 
 Tagged versions (`v*`) are published on [GitHub Releases](https://github.com/sanlega/gnom3d/releases):
 
-- **Windows (`x86_64`):** `gnom3d-<tag>-windows-x86_64.zip`
+- **Windows (`x86_64`):** installer `GNOM3D-<version>-windows-x64-setup.exe`, or the archive `gnom3d-<tag>-windows-x86_64.zip`
+- **macOS (Apple Silicon):** disk image `GNOM3D-<version>-macos-arm64.dmg`, or the archive `gnom3d-<tag>-macos-aarch64.tar.gz`
 - **Linux (`x86_64`):** `gnom3d-<tag>-linux-x86_64.tar.gz`
-- **macOS (`aarch64`):** `gnom3d-<tag>-macos-aarch64.tar.gz`
+
+**Windows installer.** Run it and follow the wizard (English or Spanish). It installs for the
+current user, or for everyone if you choose so, adds GNOM3D to the Start menu and, if you tick
+them, a desktop shortcut and the `.g3d` file association, so double-clicking a show opens it. It
+can be removed from *Settings › Apps*. The installer is not code-signed yet: if SmartScreen shows
+"Windows protected your PC", choose *More info › Run anyway*.
+
+**macOS disk image.** Open the `.dmg` and drag GNOM3D onto Applications. The app is not notarized
+yet, so the first time macOS refuses to open it: go to *System Settings › Privacy & Security* and
+press *Open Anyway* next to the GNOM3D message. macOS then asks once for permission to use the
+local network (Art-Net and sACN input) and, if you use LTC timecode, the microphone. When started
+from the Dock or Finder, the MCP server's root folder is `Documents/GNOM3D`.
 
 Each archive contains the three executables (`gnom3d`, `gnom3d-cli` and `gnom3d-mcp`), `README.md`, `ASSETS_LICENSES.md` and the license files (`LICENSE*`).
 

@@ -61,13 +61,21 @@ fn main() -> eframe::Result {
             ..base
         }
     });
+    let viewport = egui::ViewportBuilder::default()
+        .with_title("GNOM3D")
+        .with_inner_size([1400.0, 820.0])
+        .with_min_inner_size([900.0, 600.0])
+        .with_maximized(true);
+    // Window and taskbar icon. On macOS the bundle's .icns is used, and setting one here would
+    // replace it in the Dock.
+    #[cfg(not(target_os = "macos"))]
+    let viewport = match eframe::icon_data::from_png_bytes(include_bytes!("../../../assets/icon-256.png")) {
+        Ok(icon) => viewport.with_icon(icon),
+        Err(_) => viewport,
+    };
     let options = eframe::NativeOptions {
         wgpu_options: egui_wgpu::WgpuConfiguration { wgpu_setup: setup.into(), ..Default::default() },
-        viewport: egui::ViewportBuilder::default()
-            .with_title("GNOM3D")
-            .with_inner_size([1400.0, 820.0])
-            .with_min_inner_size([900.0, 600.0])
-            .with_maximized(true),
+        viewport,
         renderer: eframe::Renderer::Wgpu,
         ..Default::default()
     };
@@ -225,10 +233,12 @@ const AXES: [(Vec3, Color32); 3] =
 
 // shortcut: one autosave file per machine, so two open instances overwrite each other; use a per-session name if that matters.
 /// Folder for the MCP root when no show is opened: the current directory, except when the app is
-/// started from Finder or a desktop launcher, which leave it at `/`. Then `Documents/GNOM3D`, so
-/// an agent never gets the whole disk.
+/// started from Finder, a desktop launcher or a Start menu shortcut, which leave it at `/` or in
+/// the install folder. Then `Documents/GNOM3D`, so an agent never gets the whole disk or the
+/// program's own files.
 fn default_root() -> PathBuf {
-    let cwd = std::env::current_dir().ok().filter(|d| d.parent().is_some());
+    let exe_dir = std::env::current_exe().ok().and_then(|e| e.parent().map(PathBuf::from));
+    let cwd = std::env::current_dir().ok().filter(|d| d.parent().is_some() && Some(d) != exe_dir.as_ref());
     cwd.unwrap_or_else(|| {
         let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from);
         let dir = home.map_or_else(std::env::temp_dir, |h| h.join("Documents").join("GNOM3D"));

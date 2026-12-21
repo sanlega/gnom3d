@@ -2,10 +2,19 @@
 
 # Changelog
 
-## Unreleased
+## 1.1.0 — 2026-12-21 — English and installers
 
 - English interface (now the default), with Spanish available. The language follows the system's
   and can be changed in View › Language; reports and the CLI also come in both languages.
+- Installers: a drag-to-Applications DMG for macOS (GNOM3D.app, with permission texts for LTC
+  audio input and the local network) and a setup wizard for Windows (Start menu, optional desktop
+  shortcut and `.g3d` association, uninstaller). The zip and tar.gz archives are still available.
+- New app icon; on Windows and Linux the window and `gnom3d.exe` carry it too.
+- Opened from Finder, a desktop launcher or a Start menu shortcut (which start in `/` or in the
+  install folder), the MCP root is now `Documents/GNOM3D` instead of the whole disk or the
+  program's folder.
+- English user manual, README and docs, each with a Spanish version; the demo shows use English
+  object names.
 
 ## 1.0.0 — 2026-12-21 — first stable release
 

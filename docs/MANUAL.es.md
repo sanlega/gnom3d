@@ -65,9 +65,21 @@ GNOM3D **no es una consola ni un controlador**. No tiene listas de cues ni líne
 
 Las versiones etiquetadas (`v*`) se publican en [GitHub Releases](https://github.com/sanlega/gnom3d/releases):
 
-- **Windows (`x86_64`):** `gnom3d-<tag>-windows-x86_64.zip`
+- **Windows (`x86_64`):** instalador `GNOM3D-<versión>-windows-x64-setup.exe`, o el archivo `gnom3d-<tag>-windows-x86_64.zip`
+- **macOS (Apple Silicon):** imagen de disco `GNOM3D-<versión>-macos-arm64.dmg`, o el archivo `gnom3d-<tag>-macos-aarch64.tar.gz`
 - **Linux (`x86_64`):** `gnom3d-<tag>-linux-x86_64.tar.gz`
-- **macOS (`aarch64`):** `gnom3d-<tag>-macos-aarch64.tar.gz`
+
+**Instalador de Windows.** Ejecútalo y sigue el asistente (en castellano o inglés). Instala para el
+usuario actual, o para todos si lo eliges, añade GNOM3D al menú Inicio y, si los marcas, un acceso
+directo en el escritorio y la asociación de archivos `.g3d`, para abrir un show con doble clic. Se
+desinstala desde *Configuración › Aplicaciones*. El instalador aún no está firmado: si SmartScreen
+muestra «Windows protegió su PC», elige *Más información › Ejecutar de todas formas*.
+
+**Imagen de disco de macOS.** Abre el `.dmg` y arrastra GNOM3D a Aplicaciones. La app aún no está
+notarizada, así que la primera vez macOS no la abre: ve a *Ajustes del Sistema › Privacidad y
+seguridad* y pulsa *Abrir igualmente* junto al aviso de GNOM3D. Después macOS pide una vez permiso
+para la red local (entrada Art-Net y sACN) y, si usas timecode LTC, el micrófono. Abierta desde el
+Dock o Finder, la carpeta raíz del servidor MCP es `Documentos/GNOM3D`.
 
 Cada archivo contiene los tres ejecutables (`gnom3d`, `gnom3d-cli` y `gnom3d-mcp`), `README.md`, `ASSETS_LICENSES.md` y los ficheros de licencia (`LICENSE*`).
 

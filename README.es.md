@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/sanlega/gnom3d/releases/latest"><img alt="Última versión" src="https://img.shields.io/badge/versión-v1.0.0-eb601a"></a>
+  <a href="https://github.com/sanlega/gnom3d/releases/latest"><img alt="Última versión" src="https://img.shields.io/badge/versión-v1.1.0-eb601a"></a>
   <img alt="Plataformas" src="https://img.shields.io/badge/plataformas-Windows%20·%20macOS%20·%20Linux-1a1a1d">
   <img alt="Rust" src="https://img.shields.io/badge/rust-1.90%2B-1a1a1d?logo=rust">
   <a href="#licencia"><img alt="Licencia" src="https://img.shields.io/badge/licencia-MIT%20OR%20Apache--2.0-1a1a1d"></a>
@@ -110,14 +110,16 @@ Todo funciona en local, en tu equipo. Conectar un agente de IA mediante el servi
 
 Los binarios de cada versión están en la [página de Releases](https://github.com/sanlega/gnom3d/releases/latest):
 
-| Plataforma | Archivo | Notas |
+| Plataforma | Instalador | Notas |
 |---|---|---|
-| Windows 10/11 (x86_64) | `gnom3d-v1.0.0-windows-x86_64.zip` | Descomprime y ejecuta `gnom3d.exe`. SmartScreen puede avisar de una app sin firmar: *Más información › Ejecutar de todas formas*. |
-| macOS 13+ (Apple Silicon) | `gnom3d-v1.0.0-macos-aarch64.tar.gz` | Los binarios no están notarizados: tras extraer, ejecuta una vez `xattr -dr com.apple.quarantine gnom3d-*`. |
-| Linux (x86_64) | `gnom3d-v1.0.0-linux-x86_64.tar.gz` | glibc 2.35 o superior (Ubuntu 22.04+, Debian 12+, Fedora 36+). Necesita drivers Vulkan y ALSA. |
+| **Windows** 10/11 (x86_64) | `GNOM3D-1.1.0-windows-x64-setup.exe` | Asistente en castellano o inglés: menú Inicio, acceso directo en el escritorio y asociación de `.g3d` opcionales, desinstalador. Aún sin firma de código: si SmartScreen avisa, *Más información › Ejecutar de todas formas*. |
+| **macOS** 11+ (Apple Silicon) | `GNOM3D-1.1.0-macos-arm64.dmg` | Ábrelo y arrastra GNOM3D a Aplicaciones. Aún sin notarizar: la primera vez que macOS la bloquee, abre *Ajustes del Sistema › Privacidad y seguridad › Abrir igualmente*. |
+| **Linux** (x86_64) | `gnom3d-v1.1.0-linux-x86_64.tar.gz` | glibc 2.35 o superior (Ubuntu 22.04+, Debian 12+, Fedora 36+). Necesita drivers Vulkan y ALSA. |
 
-Cada archivo trae los tres programas — `gnom3d` (aplicación), `gnom3d-cli` (línea de comandos) y `gnom3d-mcp`
-(servidor MCP) — más el README y las licencias. Comprueba las descargas con `SHA256SUMS.txt`:
+También hay archivos sin instalador para cada sistema (`gnom3d-v1.1.0-windows-x86_64.zip`,
+`gnom3d-v1.1.0-macos-aarch64.tar.gz`; en macOS ejecuta una vez `xattr -dr com.apple.quarantine gnom3d-*`
+tras extraer). Cada descarga trae los tres programas — `gnom3d` (aplicación), `gnom3d-cli` (línea de comandos) y `gnom3d-mcp`
+(servidor MCP); los instaladores también los instalan (en macOS, dentro de `GNOM3D.app/Contents/MacOS`). Comprueba las descargas con `SHA256SUMS.txt`:
 
 ```sh
 shasum -a 256 -c SHA256SUMS.txt --ignore-missing      # macOS
@@ -125,7 +127,7 @@ sha256sum -c SHA256SUMS.txt --ignore-missing          # Linux
 ```
 
 ```powershell
-Get-FileHash .\gnom3d-v1.0.0-windows-x86_64.zip -Algorithm SHA256   # Windows: compáralo con SHA256SUMS.txt
+Get-FileHash .\GNOM3D-1.1.0-windows-x64-setup.exe -Algorithm SHA256   # Windows: compáralo con SHA256SUMS.txt
 ```
 
 ## Primeros pasos
