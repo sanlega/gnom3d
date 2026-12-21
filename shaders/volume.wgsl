@@ -149,7 +149,10 @@ fn fs_volume(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         let p = light.pos.xyz;
         let a = light.dir.xyz;
         let c2 = light.dir.w * light.dir.w;
-        let co = o - p;
+        // Solve the cone from the ray point closest to the lens, not from `o`: in orthographic views
+        // `o` sits on the camera plane hundreds of metres away and the f32 quadratic cancels badly.
+        let tc = dot(p - o, d);
+        let co = o + d * tc - p;
         let dv = dot(d, a);
         let cv = dot(co, a);
         let qa = dv * dv - c2;
@@ -164,7 +167,7 @@ fn fs_volume(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         if disc < 0.0 {
             // No crossing: the ray is entirely inside or entirely outside the double cone.
             if qa > 0.0 && cv > 0.0 && qc >= 0.0 {
-                t0 = 0.0;
+                t0 = -1e9;
                 t1 = 1e9;
             }
         } else {
@@ -186,9 +189,9 @@ fn fs_volume(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
                 t1 = lo;
             }
         }
-        let tc = dot(p - o, d);
-        t0 = max(t0, max(ground0, tc - light.pos.w));
-        t1 = min(t1, min(ground1, tc + light.pos.w));
+        // Roots are relative to the closest point; the ground clip keeps t0 >= 0.
+        t0 = max(t0 + tc, max(ground0, tc - light.pos.w));
+        t1 = min(t1 + tc, min(ground1, tc + light.pos.w));
         if t1 <= t0 {
             continue;
         }
