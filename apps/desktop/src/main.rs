@@ -224,6 +224,19 @@ const AXES: [(Vec3, Color32); 3] =
     [(Vec3::X, Color32::from_rgb(230, 70, 70)), (Vec3::Y, Color32::from_rgb(90, 210, 90)), (Vec3::Z, Color32::from_rgb(70, 130, 240))];
 
 // shortcut: one autosave file per machine, so two open instances overwrite each other; use a per-session name if that matters.
+/// Folder for the MCP root when no show is opened: the current directory, except when the app is
+/// started from Finder or a desktop launcher, which leave it at `/`. Then `Documents/GNOM3D`, so
+/// an agent never gets the whole disk.
+fn default_root() -> PathBuf {
+    let cwd = std::env::current_dir().ok().filter(|d| d.parent().is_some());
+    cwd.unwrap_or_else(|| {
+        let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from);
+        let dir = home.map_or_else(std::env::temp_dir, |h| h.join("Documents").join("GNOM3D"));
+        let _ = std::fs::create_dir_all(&dir);
+        dir
+    })
+}
+
 fn autosave_path() -> PathBuf {
     // Its own folder: the captures saved next to it are deleted with it.
     std::env::temp_dir().join("gnom3d-autosave").join("show.g3d")
@@ -481,10 +494,8 @@ impl App {
             None => Session::new(t!("Untitled show"), templates::concert(24)),
         };
         // A bare file name ("show.g3d") has an empty parent: that means the current directory.
-        let root = file
-            .as_ref()
-            .and_then(|p| p.parent().filter(|d| !d.as_os_str().is_empty()).map(PathBuf::from))
-            .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+        let root =
+            file.as_ref().and_then(|p| p.parent().filter(|d| !d.as_os_str().is_empty()).map(PathBuf::from)).unwrap_or_else(default_root);
         let mut mcp = Server::new(Config { root, read_only: false }, session);
         mcp.set_renderer(Renderer::new(rs.device.clone(), rs.queue.clone()));
         let renderer = Renderer::new(rs.device.clone(), rs.queue.clone());
