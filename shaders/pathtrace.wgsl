@@ -58,6 +58,9 @@ struct Inst {
 const NONE: u32 = 0xffffffffu;
 const FAR: f32 = 1e30;
 const MAX_DEPTH: u32 = 5u;
+// Longest haze history while the camera moves. Haze glow depends on the view direction, not on the
+// surface behind it, so reprojecting it with the surface leaves trails of the old beams.
+const HAZE_MOVING: f32 = 2.0;
 const HAZE_PICKS: u32 = 2u;
 // Spot lights weighed per bounce after the first (see `direct`).
 const BOUNCE_LIGHTS: u32 = 32u;
@@ -442,7 +445,8 @@ fn luma(c: vec3<f32>) -> f32 {
     return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
 }
 
-fn path(o0: vec3<f32>, d0: vec3<f32>, rng: ptr<function, u32>, first: ptr<function, vec4<f32>>) -> vec3<f32> {
+// Returns the light reflected by surfaces; `hz` gets the haze scattered along the primary ray.
+fn path(o0: vec3<f32>, d0: vec3<f32>, rng: ptr<function, u32>, first: ptr<function, vec4<f32>>, hz: ptr<function, vec3<f32>>) -> vec3<f32> {
     *first = vec4<f32>(0.0, 0.0, 0.0, -1.0);
     var o = o0;
     var d = d0;
@@ -516,7 +520,17 @@ fn path(o0: vec3<f32>, d0: vec3<f32>, rng: ptr<function, u32>, first: ptr<functi
         o = s.p + s.ng * (0.003 + 1e-5 * hit.t);
         d = nd;
     }
-    return rad * fog + haze(o0, d0, tprim, rng);
+    *hz = haze(o0, d0, tprim, rng);
+    return rad * fog;
+}
+
+// Whether a previous frame's first hit `pg` is the same surface as this one, `g`, seen at the
+// distance `expect` from the previous eye.
+fn same_hit(pg: vec4<f32>, g: vec4<f32>, expect: f32) -> bool {
+    if kind(pg.w) != kind(g.w) {
+        return false;
+    }
+    return kind(g.w) == 1 || (dot(pg.xyz, g.xyz) >= 0.8 && abs(hit_t(pg.w) - expect) <= 0.03 * expect + 0.05);
 }
 
 // 0 surface, 1 sky, 2 light-emitting face.
@@ -551,12 +565,16 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let o = select(pt.eye.xyz, near, pt.eye.w > 0.5);
     let dir = normalize(far - o);
     var g: vec4<f32>;
-    var c = path(o, dir, &rng, &g);
+    var hz: vec3<f32>;
+    var c = path(o, dir, &rng, &g, &hz);
     // A NaN or infinite sample would poison the pixel for good.
     if !(c.x >= 0.0 && c.y >= 0.0 && c.z >= 0.0 && c.x < FAR && c.y < FAR && c.z < FAR) {
         c = vec3<f32>(0.0);
     }
-    let cc = min(c, vec3<f32>(1e4)); // a lens squared stays far from f32 overflow
+    if !(hz.x >= 0.0 && hz.y >= 0.0 && hz.z >= 0.0 && hz.x < FAR && hz.y < FAR && hz.z < FAR) {
+        hz = vec3<f32>(0.0);
+    }
+    let cc = min(c + hz, vec3<f32>(1e4)); // a lens squared stays far from f32 overflow
 
     // Where this first hit was in the previous frame, and whether that pixel saw the same surface.
     let cur = pt.hist.x;
@@ -574,11 +592,42 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         let clip = pt.prev_view_proj * vec4<f32>(x, 1.0);
         if clip.w > 1e-6 || pt.eye.w > 0.5 {
             let q = clip.xy / clip.w;
-            let pp = vec2<i32>(floor(vec2<f32>(q.x * 0.5 + 0.5, 0.5 - q.y * 0.5) * vec2<f32>(pt.size.xy)));
+            let fp = vec2<f32>(q.x * 0.5 + 0.5, 0.5 - q.y * 0.5) * vec2<f32>(pt.size.xy);
+            let pp = vec2<i32>(floor(fp));
             let expect = select(distance(pt.prev_eye.xyz, x), hit_t(g.w), pt.eye.w > 0.5);
-            // The landing pixel or, at an edge, the neighbour that saw the same surface closest
-            // to where this hit should be (its own sample was jittered elsewhere in it).
-            var best = 1e30;
+            // Bilinear between the four pixel centres around the landing point when all of them saw
+            // this surface: taking the nearest one shifts the picture by up to half a pixel every
+            // frame, always the same way while orbiting, and the history drags behind the view.
+            let b = fp - 0.5;
+            let b0 = vec2<i32>(floor(b));
+            let f = b - floor(b);
+            var hb = vec4<f32>(0.0);
+            var mb = vec4<f32>(0.0);
+            var wb = 0.0;
+            for (var k = 0; k < 4; k++) {
+                let o2 = vec2<i32>(k & 1, k >> 1u);
+                let c2 = b0 + o2;
+                if any(c2 < vec2<i32>(0)) || any(c2 >= vec2<i32>(pt.size.xy)) {
+                    continue;
+                }
+                let pi = prev * npix + u32(c2.y) * pt.size.x + u32(c2.x);
+                if !same_hit(guide[pi], g, expect) {
+                    continue;
+                }
+                let wv = select(1.0 - f, f, vec2<f32>(o2) > vec2<f32>(0.5));
+                let w = wv.x * wv.y;
+                hb += accum[pi * 2u] * w;
+                mb += accum[pi * 2u + 1u] * w;
+                wb += w;
+            }
+            // Otherwise (an edge) the landing pixel or the neighbour that saw the same surface
+            // closest to where this hit should be (its own sample was jittered elsewhere in it).
+            var best = select(1e30, -1.0, wb > 0.999);
+            if wb > 0.999 {
+                h0 = hb / wb;
+                m0 = mb / wb;
+                len = h0.w;
+            }
             for (var dy = -1; dy <= 1; dy++) {
                 for (var dx = -1; dx <= 1; dx++) {
                     let c2 = pp + vec2<i32>(dx, dy);
@@ -615,9 +664,11 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     len = min(len + 1.0, f32(pt.hist.z));
     let a = 1.0 / len;
+    // Haze keeps only a couple of samples of the reprojected history while moving (see HAZE_MOVING).
+    let ah = 1.0 / select(len, min(len, HAZE_MOVING), pt.hist.w == 0u);
     let i = cur * npix + idx;
     accum[i * 2u] = vec4<f32>(mix(h0.xyz, c, a), len);
-    accum[i * 2u + 1u] = vec4<f32>(mix(m0.x, dot(cc, cc), a), 0.0, 0.0, 0.0);
+    accum[i * 2u + 1u] = vec4<f32>(mix(m0.x, dot(cc, cc), a), mix(m0.yzw, hz, ah));
     guide[i] = g;
 }
 
@@ -626,7 +677,9 @@ fn pixel(i: u32) -> vec4<f32> {
     let j = pt.hist.x * pt.size.x * pt.size.y + i;
     let h = accum[j * 2u];
     let m = accum[j * 2u + 1u];
-    return vec4<f32>(h.xyz, max(m.x - dot(h.xyz, h.xyz), 0.0) / max(h.w, 1.0));
+    // Surface light in `h.xyz`, haze in `m.yzw`; `m.x` is the second moment of their sum.
+    let mean = h.xyz + m.yzw;
+    return vec4<f32>(mean, max(m.x - dot(mean, mean), 0.0) / max(h.w, 1.0));
 }
 
 fn samples_at(i: u32) -> f32 {

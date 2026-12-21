@@ -958,6 +958,57 @@ mod tests {
         assert_eq!(r.render(&doc.scene, &moved, &opts).samples, 16);
     }
 
+    /// Orbiting through haze: the beams must follow the view, not trail behind it. Haze glow depends
+    /// on the view direction, so reprojecting it with the surface behind (as surfaces are) dragged
+    /// the old beams along for MOVING_HISTORY frames.
+    #[test]
+    fn orbiting_in_haze_leaves_no_trails() {
+        let (mut r, mut fresh) = match (crate::test_renderer(), crate::test_renderer()) {
+            (Ok(a), Ok(b)) => (a, b),
+            (Err(e), _) | (_, Err(e)) => {
+                eprintln!("SKIPPED: {e}");
+                return;
+            }
+        };
+        let scene = gnom3d_core::templates::concert(12);
+        let target = Vec3::new(0.0, 3.0, 0.0);
+        let cam_at = |deg: f32| {
+            let a = deg.to_radians();
+            Camera { eye: target + Vec3::new(18.0 * a.sin(), 4.0, 18.0 * a.cos()), target, fov_y_deg: 50.0, ortho_height: None }
+        };
+        let size = (192, 108);
+        let opts = RenderOptions {
+            mode: RenderMode::PathTraced,
+            width: size.0,
+            height: size.1,
+            grid: false,
+            bloom: 0.0,
+            path_spp: 1,
+            path_max_samples: 256,
+            path_denoise: false,
+            ..Default::default()
+        };
+        r.render(&scene, &cam_at(0.0), &RenderOptions { path_spp: 64, ..opts.clone() });
+        let steps = 30;
+        for i in 1..steps {
+            r.render(&scene, &cam_at(i as f32 * 1.5), &opts);
+        }
+        let end = cam_at(steps as f32 * 1.5);
+        let (moved, _) = r.capture(&scene, &end, &opts).unwrap();
+        let (truth, _) = fresh.capture(&scene, &end, &RenderOptions { path_spp: 32, path_max_samples: 32, ..opts.clone() }).unwrap();
+        // Mean luma difference of 12×12 blocks: blind to the noise, not to beams in the wrong place.
+        let block = |img: &image::RgbaImage, bx: u32, by: u32| {
+            (0..12).flat_map(|y| (0..12).map(move |x| (bx * 12 + x, by * 12 + y))).map(|p| luma(img, p)).sum::<f32>() / 144.0
+        };
+        let blocks = (size.0 / 12) * (size.1 / 12);
+        let err = (0..size.1 / 12)
+            .flat_map(|by| (0..size.0 / 12).map(move |bx| (bx, by)))
+            .map(|(bx, by)| (block(&moved, bx, by) - block(&truth, bx, by)).abs())
+            .sum::<f32>()
+            / blocks as f32;
+        assert!(err < 4.0, "orbiting leaves trails: mean block error {err}");
+    }
+
     /// A small camera move keeps what was traced: the first frame from the new spot is as good as
     /// the history it reprojects (capped at MOVING_HISTORY samples), not a fresh single sample.
     #[test]
