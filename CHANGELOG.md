@@ -2,6 +2,9 @@
 
 ## Sin publicar
 
+- Corregido: la app mostraba las vistas 3D (principal, «Render realista» y biblioteca) más oscuras y
+  saturadas que la imagen exportada, por decodificar el sRGB dos veces. Ahora coinciden; quien hubiera
+  subido la exposición para compensarlo tendrá que bajarla.
 - Apoyar en el suelo (tecla `G`, clic derecho, inspector, CLI `rest`, MCP `scene_rest_on_ground`):
   sobre una captura o una tarima, las estructuras quedan niveladas en el punto más alto y cada pata
   baja hasta su suelo; subgraves, cuñas y vallas se inclinan con la cuesta, y cada persona del público

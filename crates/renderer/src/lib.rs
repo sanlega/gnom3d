@@ -616,6 +616,8 @@ struct Targets {
     depth_view: wgpu::TextureView,
     output: wgpu::Texture,
     output_view: wgpu::TextureView,
+    /// `output` without the sRGB decode on sampling: what egui wants.
+    ui_view: wgpu::TextureView,
     depth_group: wgpu::BindGroup,
     hdr_group: wgpu::BindGroup,
     /// Half-resolution volumetric target (rgb = in-scattered light, a = view distance it was
@@ -1836,9 +1838,9 @@ impl Renderer {
         &self.device
     }
 
-    /// The last rendered frame (sRGB, output usage: texture binding + copy source).
+    /// The last rendered frame for egui: sampling it gives the sRGB-encoded values, not linear ones.
     pub fn output_view(&self) -> Option<&wgpu::TextureView> {
-        self.targets.as_ref().map(|t| &t.output_view)
+        self.targets.as_ref().map(|t| &t.ui_view)
     }
 
     fn ensure_targets(&mut self, w: u32, h: u32) {
@@ -1856,7 +1858,7 @@ impl Renderer {
                 dimension: wgpu::TextureDimension::D2,
                 format,
                 usage,
-                view_formats: &[],
+                view_formats: if format == OUTPUT_FORMAT { &[wgpu::TextureFormat::Rgba8Unorm] } else { &[] },
             })
         };
         let attach_and_bind = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
@@ -1880,6 +1882,11 @@ impl Renderer {
         let hdr_group = hdr_group_for(&hdr.create_view(&Default::default()));
         let depth_view = depth.create_view(&Default::default());
         let output_view = output.create_view(&Default::default());
+        let ui_view = output.create_view(&wgpu::TextureViewDescriptor {
+            format: Some(wgpu::TextureFormat::Rgba8Unorm),
+            usage: Some(wgpu::TextureUsages::TEXTURE_BINDING),
+            ..Default::default()
+        });
         let group = |layout, view| {
             self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: None,
@@ -1955,6 +1962,7 @@ impl Renderer {
             depth_view,
             output,
             output_view,
+            ui_view,
             depth_group,
             hdr_group,
             vol_view,
@@ -3168,6 +3176,42 @@ mod tests {
         assert!(b > 1.5 * r, "balancing for tungsten lifts blue over red: {:?}", g(3200.0));
         let [r, _, b] = g(9000.0);
         assert!(r > b, "balancing for a cold light warms the picture: {:?}", g(9000.0));
+    }
+
+    /// egui takes what it samples as already sRGB-encoded: an sRGB view would show every picture
+    /// in the app darker than the file it exports.
+    #[test]
+    fn the_app_samples_the_same_picture_that_is_exported() {
+        let mut r = match test_renderer() {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("SKIPPED: {e}");
+                return;
+            }
+        };
+        let opts = RenderOptions { width: 320, height: 180, ..Default::default() };
+        let (exported, _) = r.capture(&gnom3d_core::templates::concert(12), &Camera::default(), &opts).unwrap();
+        let shown = r.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("shown"),
+            size: wgpu::Extent3d { width: 320, height: 180, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let mut enc = r.device.create_command_encoder(&Default::default());
+        wgpu::util::TextureBlitter::new(&r.device, shown.format()).copy(
+            &r.device,
+            &mut enc,
+            r.output_view().unwrap(),
+            &shown.create_view(&Default::default()),
+        );
+        r.queue.submit([enc.finish()]);
+        r.targets.as_mut().unwrap().output = shown;
+        let (shown, exported) = (mean_luma(&r.read_output().unwrap()), mean_luma(&exported));
+        assert!(exported > 5.0 && (shown - exported).abs() < 0.5, "shown {shown} vs exported {exported}");
     }
 
     /// Needs a GPU (or a software adapter). Skips, loudly, when none is available.
