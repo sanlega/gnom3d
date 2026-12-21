@@ -679,7 +679,7 @@ Si `gnom3d-cli artnet-test` funciona en el mismo ordenador pero los paquetes des
 
 ## 14. Limitaciones conocidas
 
-Según [FEATURES.es.md](../FEATURES.es.md) y [ROADMAP.es.md](../ROADMAP.es.md), estas capacidades aún no están disponibles o son parciales en esta versión:
+Estas capacidades aún no están disponibles o son parciales en esta versión:
 
 - **Óptica y color:** colores partidos o giro continuo en ruedas de color, las máquinas de haze llenan la sala con ritmos estimados (sin viento ni corrientes de aire). En barras multipíxel con más de 16 celdas, los segmentos emisivos se dibujan todos pero las luces proyectadas se agrupan en 16 emisores.
 - **Focos GDTF:** al exportar GDTF no se escriben las imágenes de gobo. No se ha comprobado con un foco real si la imagen del gobo se proyecta espejada (la especificación no deja clara la orientación).

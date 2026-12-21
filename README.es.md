@@ -165,8 +165,7 @@ El [manual de usuario](docs/MANUAL.es.md) explica cada panel y opción.
 | **Alambre** | La estructura, para revisar geometría y gálibos. |
 
 La vista tiene además un **modo trabajo** rápido con luz de trabajo que ignora la niebla y el DMX. Los perfiles gráficos
-van de *Mínima* a *Ultra*; en una GPU de sobremesa el motor mueve 1.000 luces a 1080p en unos 7 ms
-(ver [PERFORMANCE.es.md](PERFORMANCE.es.md)).
+van de *Mínima* a *Ultra*; en una GPU de sobremesa el motor mueve 1.000 luces a 1080p en unos 7 ms.
 
 ## Entrada en directo
 
@@ -254,8 +253,7 @@ cargo run --release -p gnom3d-mcp -- --root .                    # servidor MCP 
 ```
 
 Antes de enviar cambios pasa `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`
-y `cargo test --workspace` (los tests de GPU imprimen `SKIPPED` si no hay adaptador). Las convenciones están en
-[AGENTS.es.md](AGENTS.es.md) y [STYLE.es.md](STYLE.es.md).
+y `cargo test --workspace` (los tests de GPU imprimen `SKIPPED` si no hay adaptador).
 
 ## Idioma
 
@@ -275,14 +273,8 @@ raíz, pide confirmación antes de borrar y por HTTP solo escucha en loopback sa
 | | Español | English |
 |---|---|---|
 | Manual de usuario | [docs/MANUAL.es.md](docs/MANUAL.es.md) | [docs/MANUAL.md](docs/MANUAL.md) |
-| Matriz de funciones (qué está verificado) | [FEATURES.es.md](FEATURES.es.md) | [FEATURES.md](FEATURES.md) |
 | Servidor MCP | [MCP.es.md](MCP.es.md) | [MCP.md](MCP.md) |
-| Arquitectura | [ARCHITECTURE.es.md](ARCHITECTURE.es.md) | [ARCHITECTURE.md](ARCHITECTURE.md) |
-| Rendimiento | [PERFORMANCE.es.md](PERFORMANCE.es.md) | [PERFORMANCE.md](PERFORMANCE.md) |
-| Hoja de ruta | [ROADMAP.es.md](ROADMAP.es.md) | [ROADMAP.md](ROADMAP.md) |
-| Guía de estilo de la interfaz | [STYLE.es.md](STYLE.es.md) | [STYLE.md](STYLE.md) |
 | Historial de cambios | [CHANGELOG.es.md](CHANGELOG.es.md) | [CHANGELOG.md](CHANGELOG.md) |
-| Decisiones de diseño (ADR) | [docs/adr](docs/adr) (`*.es.md`) | [docs/adr](docs/adr) |
 | Recursos de terceros | [ASSETS_LICENSES.es.md](ASSETS_LICENSES.es.md) | [ASSETS_LICENSES.md](ASSETS_LICENSES.md) |
 
 ## Estructura del proyecto

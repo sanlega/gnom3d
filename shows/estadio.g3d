@@ -1,12 +1,12 @@
 {
   "format": "gnom3d-project",
   "version": 1,
-  "name": "ESTADIO — gira mundial",
+  "name": "STADIUM — world tour",
   "scene": {
     "objects": [
       {
         "id": 1,
-        "name": "Pared fondo",
+        "name": "Back wall",
         "parent": null,
         "transform": {
           "position": [
@@ -38,7 +38,7 @@
       },
       {
         "id": 2,
-        "name": "Pared izquierda",
+        "name": "Left wall",
         "parent": null,
         "transform": {
           "position": [
@@ -70,7 +70,7 @@
       },
       {
         "id": 3,
-        "name": "Pared derecha",
+        "name": "Right wall",
         "parent": null,
         "transform": {
           "position": [
@@ -102,7 +102,7 @@
       },
       {
         "id": 4,
-        "name": "Pista",
+        "name": "Floor",
         "parent": null,
         "transform": {
           "position": [
@@ -134,7 +134,7 @@
       },
       {
         "id": 5,
-        "name": "Grada fondo",
+        "name": "Back stand",
         "parent": null,
         "transform": {
           "position": [
@@ -160,7 +160,7 @@
       },
       {
         "id": 6,
-        "name": "Grada izquierda",
+        "name": "Left stand",
         "parent": null,
         "transform": {
           "position": [
@@ -186,7 +186,7 @@
       },
       {
         "id": 7,
-        "name": "Grada derecha",
+        "name": "Right stand",
         "parent": null,
         "transform": {
           "position": [
@@ -212,7 +212,7 @@
       },
       {
         "id": 8,
-        "name": "Anillo grada izq",
+        "name": "Stand ring L",
         "parent": null,
         "transform": {
           "position": [
@@ -244,7 +244,7 @@
       },
       {
         "id": 9,
-        "name": "Anillo grada dcha",
+        "name": "Stand ring R",
         "parent": null,
         "transform": {
           "position": [
@@ -276,7 +276,7 @@
       },
       {
         "id": 10,
-        "name": "Escenario principal",
+        "name": "Main stage",
         "parent": null,
         "transform": {
           "position": [
@@ -301,7 +301,7 @@
       },
       {
         "id": 11,
-        "name": "Pasarela",
+        "name": "Runway",
         "parent": null,
         "transform": {
           "position": [
@@ -326,7 +326,7 @@
       },
       {
         "id": 12,
-        "name": "Escenario B",
+        "name": "B stage",
         "parent": null,
         "transform": {
           "position": [
@@ -351,7 +351,7 @@
       },
       {
         "id": 13,
-        "name": "Ala izq",
+        "name": "Wing L",
         "parent": null,
         "transform": {
           "position": [
@@ -376,7 +376,7 @@
       },
       {
         "id": 14,
-        "name": "Ala dcha",
+        "name": "Wing R",
         "parent": null,
         "transform": {
           "position": [
@@ -401,7 +401,7 @@
       },
       {
         "id": 15,
-        "name": "Escalera central",
+        "name": "Centre stairs",
         "parent": null,
         "transform": {
           "position": [
@@ -427,7 +427,7 @@
       },
       {
         "id": 16,
-        "name": "Balcón",
+        "name": "Balcony",
         "parent": null,
         "transform": {
           "position": [
@@ -459,7 +459,7 @@
       },
       {
         "id": 17,
-        "name": "Columna balcón 1",
+        "name": "Balcony column 1",
         "parent": null,
         "transform": {
           "position": [
@@ -491,7 +491,7 @@
       },
       {
         "id": 18,
-        "name": "Columna balcón 2",
+        "name": "Balcony column 2",
         "parent": null,
         "transform": {
           "position": [
@@ -523,7 +523,7 @@
       },
       {
         "id": 19,
-        "name": "Columna balcón 3",
+        "name": "Balcony column 3",
         "parent": null,
         "transform": {
           "position": [
@@ -555,7 +555,7 @@
       },
       {
         "id": 20,
-        "name": "Columna balcón 4",
+        "name": "Balcony column 4",
         "parent": null,
         "transform": {
           "position": [
@@ -587,7 +587,7 @@
       },
       {
         "id": 21,
-        "name": "Escalera balcón izq",
+        "name": "Balcony stairs L",
         "parent": null,
         "transform": {
           "position": [
@@ -613,7 +613,7 @@
       },
       {
         "id": 22,
-        "name": "Tarima izq",
+        "name": "Riser L",
         "parent": null,
         "transform": {
           "position": [
@@ -638,7 +638,7 @@
       },
       {
         "id": 23,
-        "name": "Bambalina izq",
+        "name": "Border drape L",
         "parent": null,
         "transform": {
           "position": [
@@ -670,7 +670,7 @@
       },
       {
         "id": 24,
-        "name": "PA principal izq",
+        "name": "Main PA L",
         "parent": null,
         "transform": {
           "position": [
@@ -702,7 +702,7 @@
       },
       {
         "id": 25,
-        "name": "PA lateral izq",
+        "name": "Side PA L",
         "parent": null,
         "transform": {
           "position": [
@@ -734,7 +734,7 @@
       },
       {
         "id": 26,
-        "name": "Delay izq",
+        "name": "Delay L",
         "parent": null,
         "transform": {
           "position": [
@@ -766,7 +766,7 @@
       },
       {
         "id": 27,
-        "name": "Torre delay izq",
+        "name": "Delay tower L",
         "parent": null,
         "transform": {
           "position": [
@@ -798,7 +798,7 @@
       },
       {
         "id": 28,
-        "name": "Sub izq 1",
+        "name": "Sub L 1",
         "parent": null,
         "transform": {
           "position": [
@@ -830,7 +830,7 @@
       },
       {
         "id": 29,
-        "name": "Sub izq 2",
+        "name": "Sub L 2",
         "parent": null,
         "transform": {
           "position": [
@@ -862,7 +862,7 @@
       },
       {
         "id": 30,
-        "name": "Sub izq 3",
+        "name": "Sub L 3",
         "parent": null,
         "transform": {
           "position": [
@@ -894,7 +894,7 @@
       },
       {
         "id": 31,
-        "name": "Sub izq 4",
+        "name": "Sub L 4",
         "parent": null,
         "transform": {
           "position": [
@@ -926,7 +926,7 @@
       },
       {
         "id": 32,
-        "name": "Valla izq",
+        "name": "Barrier L",
         "parent": null,
         "transform": {
           "position": [
@@ -958,7 +958,7 @@
       },
       {
         "id": 33,
-        "name": "Escalera balcón dcha",
+        "name": "Balcony stairs R",
         "parent": null,
         "transform": {
           "position": [
@@ -984,7 +984,7 @@
       },
       {
         "id": 34,
-        "name": "Tarima dcha",
+        "name": "Riser R",
         "parent": null,
         "transform": {
           "position": [
@@ -1009,7 +1009,7 @@
       },
       {
         "id": 35,
-        "name": "Bambalina dcha",
+        "name": "Border drape R",
         "parent": null,
         "transform": {
           "position": [
@@ -1041,7 +1041,7 @@
       },
       {
         "id": 36,
-        "name": "PA principal dcha",
+        "name": "Main PA R",
         "parent": null,
         "transform": {
           "position": [
@@ -1073,7 +1073,7 @@
       },
       {
         "id": 37,
-        "name": "PA lateral dcha",
+        "name": "Side PA R",
         "parent": null,
         "transform": {
           "position": [
@@ -1105,7 +1105,7 @@
       },
       {
         "id": 38,
-        "name": "Delay dcha",
+        "name": "Delay R",
         "parent": null,
         "transform": {
           "position": [
@@ -1137,7 +1137,7 @@
       },
       {
         "id": 39,
-        "name": "Torre delay dcha",
+        "name": "Delay tower R",
         "parent": null,
         "transform": {
           "position": [
@@ -1169,7 +1169,7 @@
       },
       {
         "id": 40,
-        "name": "Sub dcha 1",
+        "name": "Sub R 1",
         "parent": null,
         "transform": {
           "position": [
@@ -1201,7 +1201,7 @@
       },
       {
         "id": 41,
-        "name": "Sub dcha 2",
+        "name": "Sub R 2",
         "parent": null,
         "transform": {
           "position": [
@@ -1233,7 +1233,7 @@
       },
       {
         "id": 42,
-        "name": "Sub dcha 3",
+        "name": "Sub R 3",
         "parent": null,
         "transform": {
           "position": [
@@ -1265,7 +1265,7 @@
       },
       {
         "id": 43,
-        "name": "Sub dcha 4",
+        "name": "Sub R 4",
         "parent": null,
         "transform": {
           "position": [
@@ -1297,7 +1297,7 @@
       },
       {
         "id": 44,
-        "name": "Valla dcha",
+        "name": "Barrier R",
         "parent": null,
         "transform": {
           "position": [
@@ -1329,7 +1329,7 @@
       },
       {
         "id": 45,
-        "name": "Valla pasarela izq",
+        "name": "Runway barrier L",
         "parent": null,
         "transform": {
           "position": [
@@ -1361,7 +1361,7 @@
       },
       {
         "id": 46,
-        "name": "Valla pasarela dcha",
+        "name": "Runway barrier R",
         "parent": null,
         "transform": {
           "position": [
@@ -1393,7 +1393,7 @@
       },
       {
         "id": 47,
-        "name": "Mesa FOH",
+        "name": "FOH desk",
         "parent": null,
         "transform": {
           "position": [
@@ -1425,7 +1425,7 @@
       },
       {
         "id": 48,
-        "name": "Consola",
+        "name": "Console",
         "parent": null,
         "transform": {
           "position": [
@@ -1457,7 +1457,7 @@
       },
       {
         "id": 49,
-        "name": "Muro LED central",
+        "name": "Centre LED wall",
         "parent": null,
         "transform": {
           "position": [
@@ -1495,7 +1495,7 @@
       },
       {
         "id": 50,
-        "name": "Corona LED",
+        "name": "LED crown",
         "parent": null,
         "transform": {
           "position": [
@@ -1533,7 +1533,7 @@
       },
       {
         "id": 51,
-        "name": "Ala LED izq",
+        "name": "LED wing L",
         "parent": null,
         "transform": {
           "position": [
@@ -1571,7 +1571,7 @@
       },
       {
         "id": 52,
-        "name": "IMAG izq",
+        "name": "IMAG L",
         "parent": null,
         "transform": {
           "position": [
@@ -1609,7 +1609,7 @@
       },
       {
         "id": 53,
-        "name": "Columna LED izq 1",
+        "name": "LED column L 1",
         "parent": null,
         "transform": {
           "position": [
@@ -1647,7 +1647,7 @@
       },
       {
         "id": 54,
-        "name": "Columna LED izq 2",
+        "name": "LED column L 2",
         "parent": null,
         "transform": {
           "position": [
@@ -1685,7 +1685,7 @@
       },
       {
         "id": 55,
-        "name": "Columna LED izq 3",
+        "name": "LED column L 3",
         "parent": null,
         "transform": {
           "position": [
@@ -1723,7 +1723,7 @@
       },
       {
         "id": 56,
-        "name": "Ala LED dcha",
+        "name": "LED wing R",
         "parent": null,
         "transform": {
           "position": [
@@ -1761,7 +1761,7 @@
       },
       {
         "id": 57,
-        "name": "IMAG dcha",
+        "name": "IMAG R",
         "parent": null,
         "transform": {
           "position": [
@@ -1799,7 +1799,7 @@
       },
       {
         "id": 58,
-        "name": "Columna LED dcha 1",
+        "name": "LED column R 1",
         "parent": null,
         "transform": {
           "position": [
@@ -1837,7 +1837,7 @@
       },
       {
         "id": 59,
-        "name": "Columna LED dcha 2",
+        "name": "LED column R 2",
         "parent": null,
         "transform": {
           "position": [
@@ -1875,7 +1875,7 @@
       },
       {
         "id": 60,
-        "name": "Columna LED dcha 3",
+        "name": "LED column R 3",
         "parent": null,
         "transform": {
           "position": [
@@ -1913,7 +1913,7 @@
       },
       {
         "id": 61,
-        "name": "Frontal escenario",
+        "name": "Stage front",
         "parent": null,
         "transform": {
           "position": [
@@ -1951,7 +1951,7 @@
       },
       {
         "id": 62,
-        "name": "Frontal balcón",
+        "name": "Balcony front",
         "parent": null,
         "transform": {
           "position": [
@@ -1989,7 +1989,7 @@
       },
       {
         "id": 63,
-        "name": "Suelo LED B",
+        "name": "B stage LED floor",
         "parent": null,
         "transform": {
           "position": [
@@ -2027,7 +2027,7 @@
       },
       {
         "id": 64,
-        "name": "Torre del. izq",
+        "name": "Front tower L",
         "parent": null,
         "transform": {
           "position": [
@@ -2050,7 +2050,7 @@
       },
       {
         "id": 65,
-        "name": "Esquina del. izq",
+        "name": "Front corner L",
         "parent": null,
         "transform": {
           "position": [
@@ -2072,7 +2072,7 @@
       },
       {
         "id": 66,
-        "name": "Torre tras. izq",
+        "name": "Rear tower L",
         "parent": null,
         "transform": {
           "position": [
@@ -2095,7 +2095,7 @@
       },
       {
         "id": 67,
-        "name": "Esquina tras. izq",
+        "name": "Rear corner L",
         "parent": null,
         "transform": {
           "position": [
@@ -2117,7 +2117,7 @@
       },
       {
         "id": 68,
-        "name": "Torre del. dcha",
+        "name": "Front tower R",
         "parent": null,
         "transform": {
           "position": [
@@ -2140,7 +2140,7 @@
       },
       {
         "id": 69,
-        "name": "Esquina del. dcha",
+        "name": "Front corner R",
         "parent": null,
         "transform": {
           "position": [
@@ -2162,7 +2162,7 @@
       },
       {
         "id": 70,
-        "name": "Torre tras. dcha",
+        "name": "Rear tower R",
         "parent": null,
         "transform": {
           "position": [
@@ -2185,7 +2185,7 @@
       },
       {
         "id": 71,
-        "name": "Esquina tras. dcha",
+        "name": "Rear corner R",
         "parent": null,
         "transform": {
           "position": [
@@ -2345,7 +2345,7 @@
       },
       {
         "id": 78,
-        "name": "Truss lateral izq",
+        "name": "Side truss L",
         "parent": null,
         "transform": {
           "position": [
@@ -2368,7 +2368,7 @@
       },
       {
         "id": 79,
-        "name": "Truss en V izq",
+        "name": "V truss L",
         "parent": null,
         "transform": {
           "position": [
@@ -2391,7 +2391,7 @@
       },
       {
         "id": 80,
-        "name": "Truss lateral dcha",
+        "name": "Side truss R",
         "parent": null,
         "transform": {
           "position": [
@@ -2414,7 +2414,7 @@
       },
       {
         "id": 81,
-        "name": "Truss en V dcha",
+        "name": "V truss R",
         "parent": null,
         "transform": {
           "position": [
@@ -3377,7 +3377,7 @@
       },
       {
         "id": 102,
-        "name": "B-EYE frontal 1",
+        "name": "B-EYE front 1",
         "parent": null,
         "transform": {
           "position": [
@@ -3424,7 +3424,7 @@
       },
       {
         "id": 103,
-        "name": "B-EYE frontal 2",
+        "name": "B-EYE front 2",
         "parent": null,
         "transform": {
           "position": [
@@ -3471,7 +3471,7 @@
       },
       {
         "id": 104,
-        "name": "B-EYE frontal 3",
+        "name": "B-EYE front 3",
         "parent": null,
         "transform": {
           "position": [
@@ -3518,7 +3518,7 @@
       },
       {
         "id": 105,
-        "name": "B-EYE frontal 4",
+        "name": "B-EYE front 4",
         "parent": null,
         "transform": {
           "position": [
@@ -3565,7 +3565,7 @@
       },
       {
         "id": 106,
-        "name": "B-EYE frontal 5",
+        "name": "B-EYE front 5",
         "parent": null,
         "transform": {
           "position": [
@@ -3612,7 +3612,7 @@
       },
       {
         "id": 107,
-        "name": "B-EYE frontal 6",
+        "name": "B-EYE front 6",
         "parent": null,
         "transform": {
           "position": [
@@ -3659,7 +3659,7 @@
       },
       {
         "id": 108,
-        "name": "B-EYE frontal 7",
+        "name": "B-EYE front 7",
         "parent": null,
         "transform": {
           "position": [
@@ -3706,7 +3706,7 @@
       },
       {
         "id": 109,
-        "name": "B-EYE frontal 8",
+        "name": "B-EYE front 8",
         "parent": null,
         "transform": {
           "position": [
@@ -3753,7 +3753,7 @@
       },
       {
         "id": 110,
-        "name": "B-EYE frontal 9",
+        "name": "B-EYE front 9",
         "parent": null,
         "transform": {
           "position": [
@@ -3800,7 +3800,7 @@
       },
       {
         "id": 111,
-        "name": "B-EYE frontal 10",
+        "name": "B-EYE front 10",
         "parent": null,
         "transform": {
           "position": [
@@ -3847,7 +3847,7 @@
       },
       {
         "id": 112,
-        "name": "B-EYE frontal 11",
+        "name": "B-EYE front 11",
         "parent": null,
         "transform": {
           "position": [
@@ -3894,7 +3894,7 @@
       },
       {
         "id": 113,
-        "name": "B-EYE frontal 12",
+        "name": "B-EYE front 12",
         "parent": null,
         "transform": {
           "position": [
@@ -3941,7 +3941,7 @@
       },
       {
         "id": 114,
-        "name": "B-EYE frontal 13",
+        "name": "B-EYE front 13",
         "parent": null,
         "transform": {
           "position": [
@@ -3988,7 +3988,7 @@
       },
       {
         "id": 115,
-        "name": "B-EYE frontal 14",
+        "name": "B-EYE front 14",
         "parent": null,
         "transform": {
           "position": [
@@ -4035,7 +4035,7 @@
       },
       {
         "id": 116,
-        "name": "Cegadora 1",
+        "name": "Blinder 1",
         "parent": null,
         "transform": {
           "position": [
@@ -4082,7 +4082,7 @@
       },
       {
         "id": 117,
-        "name": "Cegadora 2",
+        "name": "Blinder 2",
         "parent": null,
         "transform": {
           "position": [
@@ -4129,7 +4129,7 @@
       },
       {
         "id": 118,
-        "name": "Cegadora 3",
+        "name": "Blinder 3",
         "parent": null,
         "transform": {
           "position": [
@@ -4176,7 +4176,7 @@
       },
       {
         "id": 119,
-        "name": "Cegadora 4",
+        "name": "Blinder 4",
         "parent": null,
         "transform": {
           "position": [
@@ -4223,7 +4223,7 @@
       },
       {
         "id": 120,
-        "name": "Cegadora 5",
+        "name": "Blinder 5",
         "parent": null,
         "transform": {
           "position": [
@@ -4270,7 +4270,7 @@
       },
       {
         "id": 121,
-        "name": "Cegadora 6",
+        "name": "Blinder 6",
         "parent": null,
         "transform": {
           "position": [
@@ -4317,7 +4317,7 @@
       },
       {
         "id": 122,
-        "name": "Cegadora 7",
+        "name": "Blinder 7",
         "parent": null,
         "transform": {
           "position": [
@@ -4364,7 +4364,7 @@
       },
       {
         "id": 123,
-        "name": "Cegadora 8",
+        "name": "Blinder 8",
         "parent": null,
         "transform": {
           "position": [
@@ -4411,7 +4411,7 @@
       },
       {
         "id": 124,
-        "name": "Cegadora 9",
+        "name": "Blinder 9",
         "parent": null,
         "transform": {
           "position": [
@@ -4458,7 +4458,7 @@
       },
       {
         "id": 125,
-        "name": "Cegadora 10",
+        "name": "Blinder 10",
         "parent": null,
         "transform": {
           "position": [
@@ -4505,7 +4505,7 @@
       },
       {
         "id": 126,
-        "name": "Cegadora 11",
+        "name": "Blinder 11",
         "parent": null,
         "transform": {
           "position": [
@@ -4552,7 +4552,7 @@
       },
       {
         "id": 127,
-        "name": "Cegadora 12",
+        "name": "Blinder 12",
         "parent": null,
         "transform": {
           "position": [
@@ -9675,7 +9675,7 @@
       },
       {
         "id": 236,
-        "name": "Viper trasero 1",
+        "name": "Rear Viper 1",
         "parent": null,
         "transform": {
           "position": [
@@ -9722,7 +9722,7 @@
       },
       {
         "id": 237,
-        "name": "Viper trasero 2",
+        "name": "Rear Viper 2",
         "parent": null,
         "transform": {
           "position": [
@@ -9769,7 +9769,7 @@
       },
       {
         "id": 238,
-        "name": "Viper trasero 3",
+        "name": "Rear Viper 3",
         "parent": null,
         "transform": {
           "position": [
@@ -9816,7 +9816,7 @@
       },
       {
         "id": 239,
-        "name": "Viper trasero 4",
+        "name": "Rear Viper 4",
         "parent": null,
         "transform": {
           "position": [
@@ -9863,7 +9863,7 @@
       },
       {
         "id": 240,
-        "name": "Viper trasero 5",
+        "name": "Rear Viper 5",
         "parent": null,
         "transform": {
           "position": [
@@ -9910,7 +9910,7 @@
       },
       {
         "id": 241,
-        "name": "Viper trasero 6",
+        "name": "Rear Viper 6",
         "parent": null,
         "transform": {
           "position": [
@@ -9957,7 +9957,7 @@
       },
       {
         "id": 242,
-        "name": "Viper trasero 7",
+        "name": "Rear Viper 7",
         "parent": null,
         "transform": {
           "position": [
@@ -10004,7 +10004,7 @@
       },
       {
         "id": 243,
-        "name": "Viper trasero 8",
+        "name": "Rear Viper 8",
         "parent": null,
         "transform": {
           "position": [
@@ -10051,7 +10051,7 @@
       },
       {
         "id": 244,
-        "name": "Viper trasero 9",
+        "name": "Rear Viper 9",
         "parent": null,
         "transform": {
           "position": [
@@ -10098,7 +10098,7 @@
       },
       {
         "id": 245,
-        "name": "Viper trasero 10",
+        "name": "Rear Viper 10",
         "parent": null,
         "transform": {
           "position": [
@@ -10145,7 +10145,7 @@
       },
       {
         "id": 246,
-        "name": "Viper trasero 11",
+        "name": "Rear Viper 11",
         "parent": null,
         "transform": {
           "position": [
@@ -10192,7 +10192,7 @@
       },
       {
         "id": 247,
-        "name": "Viper trasero 12",
+        "name": "Rear Viper 12",
         "parent": null,
         "transform": {
           "position": [
@@ -10239,7 +10239,7 @@
       },
       {
         "id": 248,
-        "name": "Viper trasero 13",
+        "name": "Rear Viper 13",
         "parent": null,
         "transform": {
           "position": [
@@ -10286,7 +10286,7 @@
       },
       {
         "id": 249,
-        "name": "Viper trasero 14",
+        "name": "Rear Viper 14",
         "parent": null,
         "transform": {
           "position": [
@@ -10333,7 +10333,7 @@
       },
       {
         "id": 250,
-        "name": "Viper trasero 15",
+        "name": "Rear Viper 15",
         "parent": null,
         "transform": {
           "position": [
@@ -10380,7 +10380,7 @@
       },
       {
         "id": 251,
-        "name": "Viper trasero 16",
+        "name": "Rear Viper 16",
         "parent": null,
         "transform": {
           "position": [
@@ -10427,7 +10427,7 @@
       },
       {
         "id": 252,
-        "name": "Viper trasero 17",
+        "name": "Rear Viper 17",
         "parent": null,
         "transform": {
           "position": [
@@ -10474,7 +10474,7 @@
       },
       {
         "id": 253,
-        "name": "Viper trasero 18",
+        "name": "Rear Viper 18",
         "parent": null,
         "transform": {
           "position": [
@@ -10521,7 +10521,7 @@
       },
       {
         "id": 254,
-        "name": "Viper trasero 19",
+        "name": "Rear Viper 19",
         "parent": null,
         "transform": {
           "position": [
@@ -10568,7 +10568,7 @@
       },
       {
         "id": 255,
-        "name": "Viper trasero 20",
+        "name": "Rear Viper 20",
         "parent": null,
         "transform": {
           "position": [
@@ -10615,7 +10615,7 @@
       },
       {
         "id": 256,
-        "name": "Aura lateral izq 1",
+        "name": "Aura side L 1",
         "parent": null,
         "transform": {
           "position": [
@@ -10662,7 +10662,7 @@
       },
       {
         "id": 257,
-        "name": "Aura lateral izq 2",
+        "name": "Aura side L 2",
         "parent": null,
         "transform": {
           "position": [
@@ -10709,7 +10709,7 @@
       },
       {
         "id": 258,
-        "name": "Aura lateral izq 3",
+        "name": "Aura side L 3",
         "parent": null,
         "transform": {
           "position": [
@@ -10756,7 +10756,7 @@
       },
       {
         "id": 259,
-        "name": "Aura lateral izq 4",
+        "name": "Aura side L 4",
         "parent": null,
         "transform": {
           "position": [
@@ -10803,7 +10803,7 @@
       },
       {
         "id": 260,
-        "name": "Aura lateral izq 5",
+        "name": "Aura side L 5",
         "parent": null,
         "transform": {
           "position": [
@@ -10850,7 +10850,7 @@
       },
       {
         "id": 261,
-        "name": "Aura lateral izq 6",
+        "name": "Aura side L 6",
         "parent": null,
         "transform": {
           "position": [
@@ -10897,7 +10897,7 @@
       },
       {
         "id": 262,
-        "name": "Aura lateral izq 7",
+        "name": "Aura side L 7",
         "parent": null,
         "transform": {
           "position": [
@@ -10944,7 +10944,7 @@
       },
       {
         "id": 263,
-        "name": "Aura lateral izq 8",
+        "name": "Aura side L 8",
         "parent": null,
         "transform": {
           "position": [
@@ -10991,7 +10991,7 @@
       },
       {
         "id": 264,
-        "name": "Aura lateral izq 9",
+        "name": "Aura side L 9",
         "parent": null,
         "transform": {
           "position": [
@@ -11038,7 +11038,7 @@
       },
       {
         "id": 265,
-        "name": "Cegadora lateral izq 1",
+        "name": "Side blinder L 1",
         "parent": null,
         "transform": {
           "position": [
@@ -11085,7 +11085,7 @@
       },
       {
         "id": 266,
-        "name": "Cegadora lateral izq 2",
+        "name": "Side blinder L 2",
         "parent": null,
         "transform": {
           "position": [
@@ -11132,7 +11132,7 @@
       },
       {
         "id": 267,
-        "name": "Cegadora lateral izq 3",
+        "name": "Side blinder L 3",
         "parent": null,
         "transform": {
           "position": [
@@ -11179,7 +11179,7 @@
       },
       {
         "id": 268,
-        "name": "Cegadora lateral izq 4",
+        "name": "Side blinder L 4",
         "parent": null,
         "transform": {
           "position": [
@@ -11226,7 +11226,7 @@
       },
       {
         "id": 269,
-        "name": "Sharpy V izq 1",
+        "name": "Sharpy V L 1",
         "parent": null,
         "transform": {
           "position": [
@@ -11273,7 +11273,7 @@
       },
       {
         "id": 270,
-        "name": "Sharpy V izq 2",
+        "name": "Sharpy V L 2",
         "parent": null,
         "transform": {
           "position": [
@@ -11320,7 +11320,7 @@
       },
       {
         "id": 271,
-        "name": "Sharpy V izq 3",
+        "name": "Sharpy V L 3",
         "parent": null,
         "transform": {
           "position": [
@@ -11367,7 +11367,7 @@
       },
       {
         "id": 272,
-        "name": "Sharpy V izq 4",
+        "name": "Sharpy V L 4",
         "parent": null,
         "transform": {
           "position": [
@@ -11414,7 +11414,7 @@
       },
       {
         "id": 273,
-        "name": "Sharpy V izq 5",
+        "name": "Sharpy V L 5",
         "parent": null,
         "transform": {
           "position": [
@@ -11461,7 +11461,7 @@
       },
       {
         "id": 274,
-        "name": "Sharpy V izq 6",
+        "name": "Sharpy V L 6",
         "parent": null,
         "transform": {
           "position": [
@@ -11508,7 +11508,7 @@
       },
       {
         "id": 275,
-        "name": "Sharpy V izq 7",
+        "name": "Sharpy V L 7",
         "parent": null,
         "transform": {
           "position": [
@@ -11555,7 +11555,7 @@
       },
       {
         "id": 276,
-        "name": "Sharpy V izq 8",
+        "name": "Sharpy V L 8",
         "parent": null,
         "transform": {
           "position": [
@@ -11602,7 +11602,7 @@
       },
       {
         "id": 277,
-        "name": "Sharpy V izq 9",
+        "name": "Sharpy V L 9",
         "parent": null,
         "transform": {
           "position": [
@@ -11649,7 +11649,7 @@
       },
       {
         "id": 278,
-        "name": "Sharpy V izq 10",
+        "name": "Sharpy V L 10",
         "parent": null,
         "transform": {
           "position": [
@@ -11696,7 +11696,7 @@
       },
       {
         "id": 279,
-        "name": "Aura lateral dcha 1",
+        "name": "Aura side R 1",
         "parent": null,
         "transform": {
           "position": [
@@ -11743,7 +11743,7 @@
       },
       {
         "id": 280,
-        "name": "Aura lateral dcha 2",
+        "name": "Aura side R 2",
         "parent": null,
         "transform": {
           "position": [
@@ -11790,7 +11790,7 @@
       },
       {
         "id": 281,
-        "name": "Aura lateral dcha 3",
+        "name": "Aura side R 3",
         "parent": null,
         "transform": {
           "position": [
@@ -11837,7 +11837,7 @@
       },
       {
         "id": 282,
-        "name": "Aura lateral dcha 4",
+        "name": "Aura side R 4",
         "parent": null,
         "transform": {
           "position": [
@@ -11884,7 +11884,7 @@
       },
       {
         "id": 283,
-        "name": "Aura lateral dcha 5",
+        "name": "Aura side R 5",
         "parent": null,
         "transform": {
           "position": [
@@ -11931,7 +11931,7 @@
       },
       {
         "id": 284,
-        "name": "Aura lateral dcha 6",
+        "name": "Aura side R 6",
         "parent": null,
         "transform": {
           "position": [
@@ -11978,7 +11978,7 @@
       },
       {
         "id": 285,
-        "name": "Aura lateral dcha 7",
+        "name": "Aura side R 7",
         "parent": null,
         "transform": {
           "position": [
@@ -12025,7 +12025,7 @@
       },
       {
         "id": 286,
-        "name": "Aura lateral dcha 8",
+        "name": "Aura side R 8",
         "parent": null,
         "transform": {
           "position": [
@@ -12072,7 +12072,7 @@
       },
       {
         "id": 287,
-        "name": "Aura lateral dcha 9",
+        "name": "Aura side R 9",
         "parent": null,
         "transform": {
           "position": [
@@ -12119,7 +12119,7 @@
       },
       {
         "id": 288,
-        "name": "Cegadora lateral dcha 1",
+        "name": "Side blinder R 1",
         "parent": null,
         "transform": {
           "position": [
@@ -12166,7 +12166,7 @@
       },
       {
         "id": 289,
-        "name": "Cegadora lateral dcha 2",
+        "name": "Side blinder R 2",
         "parent": null,
         "transform": {
           "position": [
@@ -12213,7 +12213,7 @@
       },
       {
         "id": 290,
-        "name": "Cegadora lateral dcha 3",
+        "name": "Side blinder R 3",
         "parent": null,
         "transform": {
           "position": [
@@ -12260,7 +12260,7 @@
       },
       {
         "id": 291,
-        "name": "Cegadora lateral dcha 4",
+        "name": "Side blinder R 4",
         "parent": null,
         "transform": {
           "position": [
@@ -12307,7 +12307,7 @@
       },
       {
         "id": 292,
-        "name": "Sharpy V dcha 1",
+        "name": "Sharpy V R 1",
         "parent": null,
         "transform": {
           "position": [
@@ -12354,7 +12354,7 @@
       },
       {
         "id": 293,
-        "name": "Sharpy V dcha 2",
+        "name": "Sharpy V R 2",
         "parent": null,
         "transform": {
           "position": [
@@ -12401,7 +12401,7 @@
       },
       {
         "id": 294,
-        "name": "Sharpy V dcha 3",
+        "name": "Sharpy V R 3",
         "parent": null,
         "transform": {
           "position": [
@@ -12448,7 +12448,7 @@
       },
       {
         "id": 295,
-        "name": "Sharpy V dcha 4",
+        "name": "Sharpy V R 4",
         "parent": null,
         "transform": {
           "position": [
@@ -12495,7 +12495,7 @@
       },
       {
         "id": 296,
-        "name": "Sharpy V dcha 5",
+        "name": "Sharpy V R 5",
         "parent": null,
         "transform": {
           "position": [
@@ -12542,7 +12542,7 @@
       },
       {
         "id": 297,
-        "name": "Sharpy V dcha 6",
+        "name": "Sharpy V R 6",
         "parent": null,
         "transform": {
           "position": [
@@ -12589,7 +12589,7 @@
       },
       {
         "id": 298,
-        "name": "Sharpy V dcha 7",
+        "name": "Sharpy V R 7",
         "parent": null,
         "transform": {
           "position": [
@@ -12636,7 +12636,7 @@
       },
       {
         "id": 299,
-        "name": "Sharpy V dcha 8",
+        "name": "Sharpy V R 8",
         "parent": null,
         "transform": {
           "position": [
@@ -12683,7 +12683,7 @@
       },
       {
         "id": 300,
-        "name": "Sharpy V dcha 9",
+        "name": "Sharpy V R 9",
         "parent": null,
         "transform": {
           "position": [
@@ -12730,7 +12730,7 @@
       },
       {
         "id": 301,
-        "name": "Sharpy V dcha 10",
+        "name": "Sharpy V R 10",
         "parent": null,
         "transform": {
           "position": [
@@ -12777,7 +12777,7 @@
       },
       {
         "id": 302,
-        "name": "Escalera truss 1",
+        "name": "Truss ladder 1",
         "parent": null,
         "transform": {
           "position": [
@@ -12800,7 +12800,7 @@
       },
       {
         "id": 303,
-        "name": "X4 Bar escalera 1.1",
+        "name": "X4 Bar stair 1.1",
         "parent": null,
         "transform": {
           "position": [
@@ -12847,7 +12847,7 @@
       },
       {
         "id": 304,
-        "name": "Aura escalera 1.1",
+        "name": "Aura stair 1.1",
         "parent": null,
         "transform": {
           "position": [
@@ -12894,7 +12894,7 @@
       },
       {
         "id": 305,
-        "name": "X4 Bar escalera 1.2",
+        "name": "X4 Bar stair 1.2",
         "parent": null,
         "transform": {
           "position": [
@@ -12941,7 +12941,7 @@
       },
       {
         "id": 306,
-        "name": "Aura escalera 1.2",
+        "name": "Aura stair 1.2",
         "parent": null,
         "transform": {
           "position": [
@@ -12988,7 +12988,7 @@
       },
       {
         "id": 307,
-        "name": "X4 Bar escalera 1.3",
+        "name": "X4 Bar stair 1.3",
         "parent": null,
         "transform": {
           "position": [
@@ -13035,7 +13035,7 @@
       },
       {
         "id": 308,
-        "name": "Aura escalera 1.3",
+        "name": "Aura stair 1.3",
         "parent": null,
         "transform": {
           "position": [
@@ -13082,7 +13082,7 @@
       },
       {
         "id": 309,
-        "name": "X4 Bar escalera 1.4",
+        "name": "X4 Bar stair 1.4",
         "parent": null,
         "transform": {
           "position": [
@@ -13129,7 +13129,7 @@
       },
       {
         "id": 310,
-        "name": "Aura escalera 1.4",
+        "name": "Aura stair 1.4",
         "parent": null,
         "transform": {
           "position": [
@@ -13176,7 +13176,7 @@
       },
       {
         "id": 311,
-        "name": "X4 Bar escalera 1.5",
+        "name": "X4 Bar stair 1.5",
         "parent": null,
         "transform": {
           "position": [
@@ -13223,7 +13223,7 @@
       },
       {
         "id": 312,
-        "name": "Escalera truss 2",
+        "name": "Truss ladder 2",
         "parent": null,
         "transform": {
           "position": [
@@ -13246,7 +13246,7 @@
       },
       {
         "id": 313,
-        "name": "X4 Bar escalera 2.1",
+        "name": "X4 Bar stair 2.1",
         "parent": null,
         "transform": {
           "position": [
@@ -13293,7 +13293,7 @@
       },
       {
         "id": 314,
-        "name": "Aura escalera 2.1",
+        "name": "Aura stair 2.1",
         "parent": null,
         "transform": {
           "position": [
@@ -13340,7 +13340,7 @@
       },
       {
         "id": 315,
-        "name": "X4 Bar escalera 2.2",
+        "name": "X4 Bar stair 2.2",
         "parent": null,
         "transform": {
           "position": [
@@ -13387,7 +13387,7 @@
       },
       {
         "id": 316,
-        "name": "Aura escalera 2.2",
+        "name": "Aura stair 2.2",
         "parent": null,
         "transform": {
           "position": [
@@ -13434,7 +13434,7 @@
       },
       {
         "id": 317,
-        "name": "X4 Bar escalera 2.3",
+        "name": "X4 Bar stair 2.3",
         "parent": null,
         "transform": {
           "position": [
@@ -13481,7 +13481,7 @@
       },
       {
         "id": 318,
-        "name": "Aura escalera 2.3",
+        "name": "Aura stair 2.3",
         "parent": null,
         "transform": {
           "position": [
@@ -13528,7 +13528,7 @@
       },
       {
         "id": 319,
-        "name": "X4 Bar escalera 2.4",
+        "name": "X4 Bar stair 2.4",
         "parent": null,
         "transform": {
           "position": [
@@ -13575,7 +13575,7 @@
       },
       {
         "id": 320,
-        "name": "Aura escalera 2.4",
+        "name": "Aura stair 2.4",
         "parent": null,
         "transform": {
           "position": [
@@ -13622,7 +13622,7 @@
       },
       {
         "id": 321,
-        "name": "X4 Bar escalera 2.5",
+        "name": "X4 Bar stair 2.5",
         "parent": null,
         "transform": {
           "position": [
@@ -13669,7 +13669,7 @@
       },
       {
         "id": 322,
-        "name": "Escalera truss 3",
+        "name": "Truss ladder 3",
         "parent": null,
         "transform": {
           "position": [
@@ -13692,7 +13692,7 @@
       },
       {
         "id": 323,
-        "name": "X4 Bar escalera 3.1",
+        "name": "X4 Bar stair 3.1",
         "parent": null,
         "transform": {
           "position": [
@@ -13739,7 +13739,7 @@
       },
       {
         "id": 324,
-        "name": "Aura escalera 3.1",
+        "name": "Aura stair 3.1",
         "parent": null,
         "transform": {
           "position": [
@@ -13786,7 +13786,7 @@
       },
       {
         "id": 325,
-        "name": "X4 Bar escalera 3.2",
+        "name": "X4 Bar stair 3.2",
         "parent": null,
         "transform": {
           "position": [
@@ -13833,7 +13833,7 @@
       },
       {
         "id": 326,
-        "name": "Aura escalera 3.2",
+        "name": "Aura stair 3.2",
         "parent": null,
         "transform": {
           "position": [
@@ -13880,7 +13880,7 @@
       },
       {
         "id": 327,
-        "name": "X4 Bar escalera 3.3",
+        "name": "X4 Bar stair 3.3",
         "parent": null,
         "transform": {
           "position": [
@@ -13927,7 +13927,7 @@
       },
       {
         "id": 328,
-        "name": "Aura escalera 3.3",
+        "name": "Aura stair 3.3",
         "parent": null,
         "transform": {
           "position": [
@@ -13974,7 +13974,7 @@
       },
       {
         "id": 329,
-        "name": "X4 Bar escalera 3.4",
+        "name": "X4 Bar stair 3.4",
         "parent": null,
         "transform": {
           "position": [
@@ -14021,7 +14021,7 @@
       },
       {
         "id": 330,
-        "name": "Aura escalera 3.4",
+        "name": "Aura stair 3.4",
         "parent": null,
         "transform": {
           "position": [
@@ -14068,7 +14068,7 @@
       },
       {
         "id": 331,
-        "name": "X4 Bar escalera 3.5",
+        "name": "X4 Bar stair 3.5",
         "parent": null,
         "transform": {
           "position": [
@@ -14115,7 +14115,7 @@
       },
       {
         "id": 332,
-        "name": "Escalera truss 4",
+        "name": "Truss ladder 4",
         "parent": null,
         "transform": {
           "position": [
@@ -14138,7 +14138,7 @@
       },
       {
         "id": 333,
-        "name": "X4 Bar escalera 4.1",
+        "name": "X4 Bar stair 4.1",
         "parent": null,
         "transform": {
           "position": [
@@ -14185,7 +14185,7 @@
       },
       {
         "id": 334,
-        "name": "Aura escalera 4.1",
+        "name": "Aura stair 4.1",
         "parent": null,
         "transform": {
           "position": [
@@ -14232,7 +14232,7 @@
       },
       {
         "id": 335,
-        "name": "X4 Bar escalera 4.2",
+        "name": "X4 Bar stair 4.2",
         "parent": null,
         "transform": {
           "position": [
@@ -14279,7 +14279,7 @@
       },
       {
         "id": 336,
-        "name": "Aura escalera 4.2",
+        "name": "Aura stair 4.2",
         "parent": null,
         "transform": {
           "position": [
@@ -14326,7 +14326,7 @@
       },
       {
         "id": 337,
-        "name": "X4 Bar escalera 4.3",
+        "name": "X4 Bar stair 4.3",
         "parent": null,
         "transform": {
           "position": [
@@ -14373,7 +14373,7 @@
       },
       {
         "id": 338,
-        "name": "Aura escalera 4.3",
+        "name": "Aura stair 4.3",
         "parent": null,
         "transform": {
           "position": [
@@ -14420,7 +14420,7 @@
       },
       {
         "id": 339,
-        "name": "X4 Bar escalera 4.4",
+        "name": "X4 Bar stair 4.4",
         "parent": null,
         "transform": {
           "position": [
@@ -14467,7 +14467,7 @@
       },
       {
         "id": 340,
-        "name": "Aura escalera 4.4",
+        "name": "Aura stair 4.4",
         "parent": null,
         "transform": {
           "position": [
@@ -14514,7 +14514,7 @@
       },
       {
         "id": 341,
-        "name": "X4 Bar escalera 4.5",
+        "name": "X4 Bar stair 4.5",
         "parent": null,
         "transform": {
           "position": [
@@ -14561,7 +14561,7 @@
       },
       {
         "id": 342,
-        "name": "Sol 1",
+        "name": "Sun 1",
         "parent": null,
         "transform": {
           "position": [
@@ -14608,7 +14608,7 @@
       },
       {
         "id": 343,
-        "name": "Sol 2",
+        "name": "Sun 2",
         "parent": null,
         "transform": {
           "position": [
@@ -14655,7 +14655,7 @@
       },
       {
         "id": 344,
-        "name": "Sol 3",
+        "name": "Sun 3",
         "parent": null,
         "transform": {
           "position": [
@@ -14702,7 +14702,7 @@
       },
       {
         "id": 345,
-        "name": "Sol 4",
+        "name": "Sun 4",
         "parent": null,
         "transform": {
           "position": [
@@ -14749,7 +14749,7 @@
       },
       {
         "id": 346,
-        "name": "Sol 5",
+        "name": "Sun 5",
         "parent": null,
         "transform": {
           "position": [
@@ -14796,7 +14796,7 @@
       },
       {
         "id": 347,
-        "name": "Sol 6",
+        "name": "Sun 6",
         "parent": null,
         "transform": {
           "position": [
@@ -14843,7 +14843,7 @@
       },
       {
         "id": 348,
-        "name": "Sol 7",
+        "name": "Sun 7",
         "parent": null,
         "transform": {
           "position": [
@@ -14890,7 +14890,7 @@
       },
       {
         "id": 349,
-        "name": "Sol 8",
+        "name": "Sun 8",
         "parent": null,
         "transform": {
           "position": [
@@ -14937,7 +14937,7 @@
       },
       {
         "id": 350,
-        "name": "Sol 9",
+        "name": "Sun 9",
         "parent": null,
         "transform": {
           "position": [
@@ -14984,7 +14984,7 @@
       },
       {
         "id": 351,
-        "name": "Sol 10",
+        "name": "Sun 10",
         "parent": null,
         "transform": {
           "position": [
@@ -15031,7 +15031,7 @@
       },
       {
         "id": 352,
-        "name": "Sol 11",
+        "name": "Sun 11",
         "parent": null,
         "transform": {
           "position": [
@@ -15078,7 +15078,7 @@
       },
       {
         "id": 353,
-        "name": "Sol 12",
+        "name": "Sun 12",
         "parent": null,
         "transform": {
           "position": [
@@ -15125,7 +15125,7 @@
       },
       {
         "id": 354,
-        "name": "Sol 13",
+        "name": "Sun 13",
         "parent": null,
         "transform": {
           "position": [
@@ -15172,7 +15172,7 @@
       },
       {
         "id": 355,
-        "name": "Sol 14",
+        "name": "Sun 14",
         "parent": null,
         "transform": {
           "position": [
@@ -15219,7 +15219,7 @@
       },
       {
         "id": 356,
-        "name": "Sol 15",
+        "name": "Sun 15",
         "parent": null,
         "transform": {
           "position": [
@@ -15266,7 +15266,7 @@
       },
       {
         "id": 357,
-        "name": "Sharpy suelo 1",
+        "name": "Floor Sharpy 1",
         "parent": null,
         "transform": {
           "position": [
@@ -15313,7 +15313,7 @@
       },
       {
         "id": 358,
-        "name": "Sharpy suelo 2",
+        "name": "Floor Sharpy 2",
         "parent": null,
         "transform": {
           "position": [
@@ -15360,7 +15360,7 @@
       },
       {
         "id": 359,
-        "name": "Sharpy suelo 3",
+        "name": "Floor Sharpy 3",
         "parent": null,
         "transform": {
           "position": [
@@ -15407,7 +15407,7 @@
       },
       {
         "id": 360,
-        "name": "Sharpy suelo 4",
+        "name": "Floor Sharpy 4",
         "parent": null,
         "transform": {
           "position": [
@@ -15454,7 +15454,7 @@
       },
       {
         "id": 361,
-        "name": "Sharpy suelo 5",
+        "name": "Floor Sharpy 5",
         "parent": null,
         "transform": {
           "position": [
@@ -15501,7 +15501,7 @@
       },
       {
         "id": 362,
-        "name": "Sharpy suelo 6",
+        "name": "Floor Sharpy 6",
         "parent": null,
         "transform": {
           "position": [
@@ -15548,7 +15548,7 @@
       },
       {
         "id": 363,
-        "name": "Sharpy suelo 7",
+        "name": "Floor Sharpy 7",
         "parent": null,
         "transform": {
           "position": [
@@ -15595,7 +15595,7 @@
       },
       {
         "id": 364,
-        "name": "Sharpy suelo 8",
+        "name": "Floor Sharpy 8",
         "parent": null,
         "transform": {
           "position": [
@@ -15642,7 +15642,7 @@
       },
       {
         "id": 365,
-        "name": "Truss pasarela izq",
+        "name": "Runway truss L",
         "parent": null,
         "transform": {
           "position": [
@@ -15665,7 +15665,7 @@
       },
       {
         "id": 366,
-        "name": "LEDBeam pasarela izq 1",
+        "name": "LEDBeam runway L 1",
         "parent": null,
         "transform": {
           "position": [
@@ -15712,7 +15712,7 @@
       },
       {
         "id": 367,
-        "name": "LEDBeam pasarela izq 2",
+        "name": "LEDBeam runway L 2",
         "parent": null,
         "transform": {
           "position": [
@@ -15759,7 +15759,7 @@
       },
       {
         "id": 368,
-        "name": "LEDBeam pasarela izq 3",
+        "name": "LEDBeam runway L 3",
         "parent": null,
         "transform": {
           "position": [
@@ -15806,7 +15806,7 @@
       },
       {
         "id": 369,
-        "name": "LEDBeam pasarela izq 4",
+        "name": "LEDBeam runway L 4",
         "parent": null,
         "transform": {
           "position": [
@@ -15853,7 +15853,7 @@
       },
       {
         "id": 370,
-        "name": "LEDBeam pasarela izq 5",
+        "name": "LEDBeam runway L 5",
         "parent": null,
         "transform": {
           "position": [
@@ -15900,7 +15900,7 @@
       },
       {
         "id": 371,
-        "name": "LEDBeam pasarela izq 6",
+        "name": "LEDBeam runway L 6",
         "parent": null,
         "transform": {
           "position": [
@@ -15947,7 +15947,7 @@
       },
       {
         "id": 372,
-        "name": "LEDBeam pasarela izq 7",
+        "name": "LEDBeam runway L 7",
         "parent": null,
         "transform": {
           "position": [
@@ -15994,7 +15994,7 @@
       },
       {
         "id": 373,
-        "name": "LEDBeam pasarela izq 8",
+        "name": "LEDBeam runway L 8",
         "parent": null,
         "transform": {
           "position": [
@@ -16041,7 +16041,7 @@
       },
       {
         "id": 374,
-        "name": "LEDBeam pasarela izq 9",
+        "name": "LEDBeam runway L 9",
         "parent": null,
         "transform": {
           "position": [
@@ -16088,7 +16088,7 @@
       },
       {
         "id": 375,
-        "name": "LEDBeam pasarela izq 10",
+        "name": "LEDBeam runway L 10",
         "parent": null,
         "transform": {
           "position": [
@@ -16135,7 +16135,7 @@
       },
       {
         "id": 376,
-        "name": "Truss pasarela dcha",
+        "name": "Runway truss R",
         "parent": null,
         "transform": {
           "position": [
@@ -16158,7 +16158,7 @@
       },
       {
         "id": 377,
-        "name": "LEDBeam pasarela dcha 1",
+        "name": "LEDBeam runway R 1",
         "parent": null,
         "transform": {
           "position": [
@@ -16205,7 +16205,7 @@
       },
       {
         "id": 378,
-        "name": "LEDBeam pasarela dcha 2",
+        "name": "LEDBeam runway R 2",
         "parent": null,
         "transform": {
           "position": [
@@ -16252,7 +16252,7 @@
       },
       {
         "id": 379,
-        "name": "LEDBeam pasarela dcha 3",
+        "name": "LEDBeam runway R 3",
         "parent": null,
         "transform": {
           "position": [
@@ -16299,7 +16299,7 @@
       },
       {
         "id": 380,
-        "name": "LEDBeam pasarela dcha 4",
+        "name": "LEDBeam runway R 4",
         "parent": null,
         "transform": {
           "position": [
@@ -16346,7 +16346,7 @@
       },
       {
         "id": 381,
-        "name": "LEDBeam pasarela dcha 5",
+        "name": "LEDBeam runway R 5",
         "parent": null,
         "transform": {
           "position": [
@@ -16393,7 +16393,7 @@
       },
       {
         "id": 382,
-        "name": "LEDBeam pasarela dcha 6",
+        "name": "LEDBeam runway R 6",
         "parent": null,
         "transform": {
           "position": [
@@ -16440,7 +16440,7 @@
       },
       {
         "id": 383,
-        "name": "LEDBeam pasarela dcha 7",
+        "name": "LEDBeam runway R 7",
         "parent": null,
         "transform": {
           "position": [
@@ -16487,7 +16487,7 @@
       },
       {
         "id": 384,
-        "name": "LEDBeam pasarela dcha 8",
+        "name": "LEDBeam runway R 8",
         "parent": null,
         "transform": {
           "position": [
@@ -16534,7 +16534,7 @@
       },
       {
         "id": 385,
-        "name": "LEDBeam pasarela dcha 9",
+        "name": "LEDBeam runway R 9",
         "parent": null,
         "transform": {
           "position": [
@@ -16581,7 +16581,7 @@
       },
       {
         "id": 386,
-        "name": "LEDBeam pasarela dcha 10",
+        "name": "LEDBeam runway R 10",
         "parent": null,
         "transform": {
           "position": [
@@ -16651,7 +16651,7 @@
       },
       {
         "id": 388,
-        "name": "Halo unión 1",
+        "name": "Halo joint 1",
         "parent": null,
         "transform": {
           "position": [
@@ -16743,7 +16743,7 @@
       },
       {
         "id": 391,
-        "name": "Halo unión 2",
+        "name": "Halo joint 2",
         "parent": null,
         "transform": {
           "position": [
@@ -16835,7 +16835,7 @@
       },
       {
         "id": 394,
-        "name": "Halo unión 3",
+        "name": "Halo joint 3",
         "parent": null,
         "transform": {
           "position": [
@@ -16927,7 +16927,7 @@
       },
       {
         "id": 397,
-        "name": "Halo unión 4",
+        "name": "Halo joint 4",
         "parent": null,
         "transform": {
           "position": [
@@ -17019,7 +17019,7 @@
       },
       {
         "id": 400,
-        "name": "Halo unión 5",
+        "name": "Halo joint 5",
         "parent": null,
         "transform": {
           "position": [
@@ -17111,7 +17111,7 @@
       },
       {
         "id": 403,
-        "name": "Halo unión 6",
+        "name": "Halo joint 6",
         "parent": null,
         "transform": {
           "position": [
@@ -17203,7 +17203,7 @@
       },
       {
         "id": 406,
-        "name": "Halo unión 7",
+        "name": "Halo joint 7",
         "parent": null,
         "transform": {
           "position": [
@@ -17295,7 +17295,7 @@
       },
       {
         "id": 409,
-        "name": "Halo unión 8",
+        "name": "Halo joint 8",
         "parent": null,
         "transform": {
           "position": [
@@ -17387,7 +17387,7 @@
       },
       {
         "id": 412,
-        "name": "Halo unión 9",
+        "name": "Halo joint 9",
         "parent": null,
         "transform": {
           "position": [
@@ -17479,7 +17479,7 @@
       },
       {
         "id": 415,
-        "name": "Halo unión 10",
+        "name": "Halo joint 10",
         "parent": null,
         "transform": {
           "position": [
@@ -17571,7 +17571,7 @@
       },
       {
         "id": 418,
-        "name": "Halo unión 11",
+        "name": "Halo joint 11",
         "parent": null,
         "transform": {
           "position": [
@@ -17663,7 +17663,7 @@
       },
       {
         "id": 421,
-        "name": "Halo unión 12",
+        "name": "Halo joint 12",
         "parent": null,
         "transform": {
           "position": [
@@ -17755,7 +17755,7 @@
       },
       {
         "id": 424,
-        "name": "Halo unión 13",
+        "name": "Halo joint 13",
         "parent": null,
         "transform": {
           "position": [
@@ -17847,7 +17847,7 @@
       },
       {
         "id": 427,
-        "name": "Halo unión 14",
+        "name": "Halo joint 14",
         "parent": null,
         "transform": {
           "position": [
@@ -17939,7 +17939,7 @@
       },
       {
         "id": 430,
-        "name": "Halo unión 15",
+        "name": "Halo joint 15",
         "parent": null,
         "transform": {
           "position": [
@@ -18031,7 +18031,7 @@
       },
       {
         "id": 433,
-        "name": "Halo unión 16",
+        "name": "Halo joint 16",
         "parent": null,
         "transform": {
           "position": [
@@ -19134,7 +19134,7 @@
       },
       {
         "id": 457,
-        "name": "SixBar muro 1",
+        "name": "SixBar wall 1",
         "parent": null,
         "transform": {
           "position": [
@@ -19181,7 +19181,7 @@
       },
       {
         "id": 458,
-        "name": "SixBar muro 2",
+        "name": "SixBar wall 2",
         "parent": null,
         "transform": {
           "position": [
@@ -19228,7 +19228,7 @@
       },
       {
         "id": 459,
-        "name": "SixBar muro 3",
+        "name": "SixBar wall 3",
         "parent": null,
         "transform": {
           "position": [
@@ -19275,7 +19275,7 @@
       },
       {
         "id": 460,
-        "name": "SixBar muro 4",
+        "name": "SixBar wall 4",
         "parent": null,
         "transform": {
           "position": [
@@ -19322,7 +19322,7 @@
       },
       {
         "id": 461,
-        "name": "SixBar muro 5",
+        "name": "SixBar wall 5",
         "parent": null,
         "transform": {
           "position": [
@@ -19369,7 +19369,7 @@
       },
       {
         "id": 462,
-        "name": "SixBar muro 6",
+        "name": "SixBar wall 6",
         "parent": null,
         "transform": {
           "position": [
@@ -19416,7 +19416,7 @@
       },
       {
         "id": 463,
-        "name": "SixBar muro 7",
+        "name": "SixBar wall 7",
         "parent": null,
         "transform": {
           "position": [
@@ -19463,7 +19463,7 @@
       },
       {
         "id": 464,
-        "name": "SixBar muro 8",
+        "name": "SixBar wall 8",
         "parent": null,
         "transform": {
           "position": [
@@ -19510,7 +19510,7 @@
       },
       {
         "id": 465,
-        "name": "SixBar muro 9",
+        "name": "SixBar wall 9",
         "parent": null,
         "transform": {
           "position": [
@@ -19557,7 +19557,7 @@
       },
       {
         "id": 466,
-        "name": "SixBar muro 10",
+        "name": "SixBar wall 10",
         "parent": null,
         "transform": {
           "position": [
@@ -19604,7 +19604,7 @@
       },
       {
         "id": 467,
-        "name": "SixBar muro 11",
+        "name": "SixBar wall 11",
         "parent": null,
         "transform": {
           "position": [
@@ -19651,7 +19651,7 @@
       },
       {
         "id": 468,
-        "name": "SixBar muro 12",
+        "name": "SixBar wall 12",
         "parent": null,
         "transform": {
           "position": [
@@ -19698,7 +19698,7 @@
       },
       {
         "id": 469,
-        "name": "SixBar muro 13",
+        "name": "SixBar wall 13",
         "parent": null,
         "transform": {
           "position": [
@@ -19745,7 +19745,7 @@
       },
       {
         "id": 470,
-        "name": "SixBar muro 14",
+        "name": "SixBar wall 14",
         "parent": null,
         "transform": {
           "position": [
@@ -19792,7 +19792,7 @@
       },
       {
         "id": 471,
-        "name": "SixBar muro 15",
+        "name": "SixBar wall 15",
         "parent": null,
         "transform": {
           "position": [
@@ -19839,7 +19839,7 @@
       },
       {
         "id": 472,
-        "name": "SixBar muro 16",
+        "name": "SixBar wall 16",
         "parent": null,
         "transform": {
           "position": [
@@ -19886,7 +19886,7 @@
       },
       {
         "id": 473,
-        "name": "Uplight B 1",
+        "name": "B stage uplight 1",
         "parent": null,
         "transform": {
           "position": [
@@ -19933,7 +19933,7 @@
       },
       {
         "id": 474,
-        "name": "Uplight B 2",
+        "name": "B stage uplight 2",
         "parent": null,
         "transform": {
           "position": [
@@ -19980,7 +19980,7 @@
       },
       {
         "id": 475,
-        "name": "Uplight B 3",
+        "name": "B stage uplight 3",
         "parent": null,
         "transform": {
           "position": [
@@ -20027,7 +20027,7 @@
       },
       {
         "id": 476,
-        "name": "Uplight B 4",
+        "name": "B stage uplight 4",
         "parent": null,
         "transform": {
           "position": [
@@ -20074,7 +20074,7 @@
       },
       {
         "id": 477,
-        "name": "Uplight B 5",
+        "name": "B stage uplight 5",
         "parent": null,
         "transform": {
           "position": [
@@ -20121,7 +20121,7 @@
       },
       {
         "id": 478,
-        "name": "Uplight B 6",
+        "name": "B stage uplight 6",
         "parent": null,
         "transform": {
           "position": [
@@ -20168,7 +20168,7 @@
       },
       {
         "id": 479,
-        "name": "Uplight B 7",
+        "name": "B stage uplight 7",
         "parent": null,
         "transform": {
           "position": [
@@ -20215,7 +20215,7 @@
       },
       {
         "id": 480,
-        "name": "Uplight B 8",
+        "name": "B stage uplight 8",
         "parent": null,
         "transform": {
           "position": [
@@ -20262,7 +20262,7 @@
       },
       {
         "id": 481,
-        "name": "Uplight B 9",
+        "name": "B stage uplight 9",
         "parent": null,
         "transform": {
           "position": [
@@ -20309,7 +20309,7 @@
       },
       {
         "id": 482,
-        "name": "Uplight B 10",
+        "name": "B stage uplight 10",
         "parent": null,
         "transform": {
           "position": [
@@ -20544,7 +20544,7 @@
       },
       {
         "id": 487,
-        "name": "Atomic borde 1",
+        "name": "Atomic edge 1",
         "parent": null,
         "transform": {
           "position": [
@@ -20591,7 +20591,7 @@
       },
       {
         "id": 488,
-        "name": "Atomic borde 2",
+        "name": "Atomic edge 2",
         "parent": null,
         "transform": {
           "position": [
@@ -20638,7 +20638,7 @@
       },
       {
         "id": 489,
-        "name": "Atomic borde 3",
+        "name": "Atomic edge 3",
         "parent": null,
         "transform": {
           "position": [
@@ -20685,7 +20685,7 @@
       },
       {
         "id": 490,
-        "name": "Atomic borde 4",
+        "name": "Atomic edge 4",
         "parent": null,
         "transform": {
           "position": [
@@ -20732,7 +20732,7 @@
       },
       {
         "id": 491,
-        "name": "Atomic borde 5",
+        "name": "Atomic edge 5",
         "parent": null,
         "transform": {
           "position": [
@@ -20779,7 +20779,7 @@
       },
       {
         "id": 492,
-        "name": "Atomic borde 6",
+        "name": "Atomic edge 6",
         "parent": null,
         "transform": {
           "position": [
@@ -20826,7 +20826,7 @@
       },
       {
         "id": 493,
-        "name": "Atomic borde 7",
+        "name": "Atomic edge 7",
         "parent": null,
         "transform": {
           "position": [
@@ -20873,7 +20873,7 @@
       },
       {
         "id": 494,
-        "name": "Atomic borde 8",
+        "name": "Atomic edge 8",
         "parent": null,
         "transform": {
           "position": [
@@ -20920,7 +20920,7 @@
       },
       {
         "id": 495,
-        "name": "Atomic borde 9",
+        "name": "Atomic edge 9",
         "parent": null,
         "transform": {
           "position": [
@@ -20967,7 +20967,7 @@
       },
       {
         "id": 496,
-        "name": "Atomic borde 10",
+        "name": "Atomic edge 10",
         "parent": null,
         "transform": {
           "position": [
@@ -21014,7 +21014,7 @@
       },
       {
         "id": 497,
-        "name": "Atomic borde 11",
+        "name": "Atomic edge 11",
         "parent": null,
         "transform": {
           "position": [
@@ -21061,7 +21061,7 @@
       },
       {
         "id": 498,
-        "name": "Atomic borde 12",
+        "name": "Atomic edge 12",
         "parent": null,
         "transform": {
           "position": [
@@ -21789,7 +21789,7 @@
       },
       {
         "id": 514,
-        "name": "Seguidor 1",
+        "name": "Followspot 1",
         "parent": null,
         "transform": {
           "position": [
@@ -21836,7 +21836,7 @@
       },
       {
         "id": 515,
-        "name": "Seguidor 2",
+        "name": "Followspot 2",
         "parent": null,
         "transform": {
           "position": [
@@ -21883,7 +21883,7 @@
       },
       {
         "id": 516,
-        "name": "Seguidor 3",
+        "name": "Followspot 3",
         "parent": null,
         "transform": {
           "position": [
@@ -21930,7 +21930,7 @@
       },
       {
         "id": 517,
-        "name": "Seguidor 4",
+        "name": "Followspot 4",
         "parent": null,
         "transform": {
           "position": [
@@ -21977,7 +21977,7 @@
       },
       {
         "id": 518,
-        "name": "Seguidor 5",
+        "name": "Followspot 5",
         "parent": null,
         "transform": {
           "position": [
@@ -22024,7 +22024,7 @@
       },
       {
         "id": 519,
-        "name": "Seguidor 6",
+        "name": "Followspot 6",
         "parent": null,
         "transform": {
           "position": [
@@ -22071,7 +22071,7 @@
       },
       {
         "id": 520,
-        "name": "Seguidor 7",
+        "name": "Followspot 7",
         "parent": null,
         "transform": {
           "position": [
@@ -22118,7 +22118,7 @@
       },
       {
         "id": 521,
-        "name": "Seguidor 8",
+        "name": "Followspot 8",
         "parent": null,
         "transform": {
           "position": [
@@ -22165,7 +22165,7 @@
       },
       {
         "id": 522,
-        "name": "SkyPanel público izq 1",
+        "name": "SkyPanel audience L 1",
         "parent": null,
         "transform": {
           "position": [
@@ -22212,7 +22212,7 @@
       },
       {
         "id": 523,
-        "name": "SkyPanel público izq 2",
+        "name": "SkyPanel audience L 2",
         "parent": null,
         "transform": {
           "position": [
@@ -22259,7 +22259,7 @@
       },
       {
         "id": 524,
-        "name": "SkyPanel público izq 3",
+        "name": "SkyPanel audience L 3",
         "parent": null,
         "transform": {
           "position": [
@@ -22306,7 +22306,7 @@
       },
       {
         "id": 525,
-        "name": "SkyPanel público dcha 1",
+        "name": "SkyPanel audience R 1",
         "parent": null,
         "transform": {
           "position": [
@@ -22353,7 +22353,7 @@
       },
       {
         "id": 526,
-        "name": "SkyPanel público dcha 2",
+        "name": "SkyPanel audience R 2",
         "parent": null,
         "transform": {
           "position": [
@@ -22400,7 +22400,7 @@
       },
       {
         "id": 527,
-        "name": "SkyPanel público dcha 3",
+        "name": "SkyPanel audience R 3",
         "parent": null,
         "transform": {
           "position": [
@@ -22447,7 +22447,7 @@
       },
       {
         "id": 528,
-        "name": "Máquina de haze 1",
+        "name": "Haze machine 1",
         "parent": null,
         "transform": {
           "position": [
@@ -22475,7 +22475,7 @@
       },
       {
         "id": 529,
-        "name": "Máquina de haze 2",
+        "name": "Haze machine 2",
         "parent": null,
         "transform": {
           "position": [
@@ -22503,7 +22503,7 @@
       },
       {
         "id": 530,
-        "name": "Máquina de haze 3",
+        "name": "Haze machine 3",
         "parent": null,
         "transform": {
           "position": [
@@ -22531,7 +22531,7 @@
       },
       {
         "id": 531,
-        "name": "Máquina de haze 4",
+        "name": "Haze machine 4",
         "parent": null,
         "transform": {
           "position": [
@@ -22559,7 +22559,7 @@
       },
       {
         "id": 532,
-        "name": "Máquina de haze 5",
+        "name": "Haze machine 5",
         "parent": null,
         "transform": {
           "position": [
@@ -22587,7 +22587,7 @@
       },
       {
         "id": 533,
-        "name": "Humo bajo 1",
+        "name": "Low fog 1",
         "parent": null,
         "transform": {
           "position": [
@@ -22615,7 +22615,7 @@
       },
       {
         "id": 534,
-        "name": "Humo bajo 2",
+        "name": "Low fog 2",
         "parent": null,
         "transform": {
           "position": [
@@ -22643,7 +22643,7 @@
       },
       {
         "id": 535,
-        "name": "Haze escenario",
+        "name": "Stage haze",
         "parent": null,
         "transform": {
           "position": [
@@ -22671,7 +22671,7 @@
       },
       {
         "id": 536,
-        "name": "Público pista izq",
+        "name": "Floor audience L",
         "parent": null,
         "transform": {
           "position": [
@@ -22696,7 +22696,7 @@
       },
       {
         "id": 537,
-        "name": "Público pista dcha",
+        "name": "Floor audience R",
         "parent": null,
         "transform": {
           "position": [
@@ -22721,7 +22721,7 @@
       },
       {
         "id": 538,
-        "name": "Público fondo",
+        "name": "Back audience",
         "parent": null,
         "transform": {
           "position": [
@@ -22769,7 +22769,7 @@
       },
       {
         "id": 540,
-        "name": "Gran angular",
+        "name": "Wide angle",
         "parent": null,
         "transform": {
           "position": [
@@ -22792,7 +22792,7 @@
       },
       {
         "id": 541,
-        "name": "Pasarela",
+        "name": "Runway",
         "parent": null,
         "transform": {
           "position": [
@@ -22815,7 +22815,7 @@
       },
       {
         "id": 542,
-        "name": "Lateral escenario",
+        "name": "Stage side",
         "parent": null,
         "transform": {
           "position": [
@@ -22838,7 +22838,7 @@
       },
       {
         "id": 543,
-        "name": "Aérea",
+        "name": "Aerial",
         "parent": null,
         "transform": {
           "position": [

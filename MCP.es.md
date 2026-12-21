@@ -47,7 +47,7 @@ Nombres `area_accion` (los clientes rechazan puntos). Todas devuelven `structure
 | fixture.import_gdtf | `fixture_type_import_gdtf` (`.gdtf` dentro de la raíz; devuelve `type_id` y lo no simulado) |
 | fixture.export_gdtf | `fixture_type_export_gdtf` (`type_id` integrado o importado → `.gdtf` dentro de la raíz; sobrescribir pide `confirm:true`) |
 
-**No implementadas todavía** (ver [ROADMAP.es.md](ROADMAP.es.md)): project.list/snapshot/restore/export/get_statistics,
+**No implementadas todavía**: project.list/snapshot/restore/export/get_statistics,
 scene.group/find/get_bounds, venue.* (paredes, gradas, escaleras, import de planos,
 colisiones), fixture.replace/create_group, lighting.analyse_coverage/heatmap,
 atmosphere volúmenes locales y airflow, audio.*, video.*, show.*, camera.set/list,

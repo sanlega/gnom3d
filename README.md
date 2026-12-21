@@ -160,8 +160,7 @@ The full [user manual](docs/MANUAL.md) covers every panel and option.
 | **Wireframe** | The structure, for checking geometry and clearances. |
 
 The viewport also has a fast **work mode** with a work light that ignores the haze and the DMX. Graphics profiles go
-from *Lowest* to *Ultra*; on a desktop GPU the renderer handles 1,000 lights at 1080p in about 7 ms
-(see [PERFORMANCE.md](PERFORMANCE.md)).
+from *Lowest* to *Ultra*; on a desktop GPU the renderer handles 1,000 lights at 1080p in about 7 ms.
 
 ## Live input
 
@@ -248,8 +247,7 @@ cargo run --release -p gnom3d-mcp -- --root .                    # MCP server ov
 ```
 
 Before sending changes run `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`
-and `cargo test --workspace` (GPU tests print `SKIPPED` without an adapter). See [AGENTS.md](AGENTS.md) and
-[STYLE.md](STYLE.md) for conventions.
+and `cargo test --workspace` (GPU tests print `SKIPPED` without an adapter).
 
 ## Language
 
@@ -269,14 +267,8 @@ confirmation before deleting, and over HTTP only listens on loopback unless a to
 | | English | Español |
 |---|---|---|
 | User manual | [docs/MANUAL.md](docs/MANUAL.md) | [docs/MANUAL.es.md](docs/MANUAL.es.md) |
-| Feature matrix (what is verified) | [FEATURES.md](FEATURES.md) | [FEATURES.es.md](FEATURES.es.md) |
 | MCP server | [MCP.md](MCP.md) | [MCP.es.md](MCP.es.md) |
-| Architecture | [ARCHITECTURE.md](ARCHITECTURE.md) | [ARCHITECTURE.es.md](ARCHITECTURE.es.md) |
-| Performance | [PERFORMANCE.md](PERFORMANCE.md) | [PERFORMANCE.es.md](PERFORMANCE.es.md) |
-| Roadmap | [ROADMAP.md](ROADMAP.md) | [ROADMAP.es.md](ROADMAP.es.md) |
-| UI style guide | [STYLE.md](STYLE.md) | [STYLE.es.md](STYLE.es.md) |
 | Changelog | [CHANGELOG.md](CHANGELOG.md) | [CHANGELOG.es.md](CHANGELOG.es.md) |
-| Design decisions (ADRs) | [docs/adr](docs/adr) | [docs/adr](docs/adr) (`*.es.md`) |
 | Third-party assets | [ASSETS_LICENSES.md](ASSETS_LICENSES.md) | [ASSETS_LICENSES.es.md](ASSETS_LICENSES.es.md) |
 
 ## Project layout

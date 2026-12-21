@@ -680,7 +680,7 @@ If `gnom3d-cli artnet-test` works on the same computer but packets from an exter
 
 ## 14. Known limitations
 
-According to [FEATURES.md](../FEATURES.md) and [ROADMAP.md](../ROADMAP.md), these capabilities are not available yet, or only partly, in this version:
+These capabilities are not available yet, or only partly, in this version:
 
 - **Optics and color:** split colors or continuous rotation on color wheels; haze machines fill the room at estimated rates (no wind or air currents). On multi-pixel bars with more than 16 cells, all the emissive segments are drawn but the projected lights are grouped into 16 emitters.
 - **GDTF fixtures:** GDTF export does not write gobo images. Whether the gobo image is projected mirrored has not been checked against a real fixture (the specification is not clear about the orientation).

@@ -47,7 +47,7 @@ Names follow `area_action` (clients reject dots). When they modify something, th
 | fixture.import_gdtf | `fixture_type_import_gdtf` (`.gdtf` inside the root; returns `type_id` and what is not simulated) |
 | fixture.export_gdtf | `fixture_type_export_gdtf` (built-in or imported `type_id` → `.gdtf` inside the root; overwriting requires `confirm:true`) |
 
-**Not implemented yet** (see [ROADMAP.md](ROADMAP.md)): project.list/snapshot/restore/export/get_statistics,
+**Not implemented yet**: project.list/snapshot/restore/export/get_statistics,
 scene.group/find/get_bounds, venue.* (walls, risers, stairs, floor plan import,
 collisions), fixture.replace/create_group, lighting.analyse_coverage/heatmap,
 atmosphere local volumes and airflow, audio.*, video.*, show.*, camera.set/list,
